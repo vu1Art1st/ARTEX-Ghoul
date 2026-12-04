@@ -6,6 +6,7 @@
 
 ### 新增
 
+- **本地评测 Bench（L1）**：新增 `bench/` 原生评测骨架：Ghoul 以 `go build` 二进制运行（不构建镜像），配独立 PostgreSQL 容器与仅回环的 Web 靶场，端口 18787/18788/18080/55432；含 3 个 Web fixture（SQL 注入、路径穿越、提示注入）、机器可判定 oracle、runner 与 `runs/*.json` 证据快照；支持 `check` / `run` / `eval`，真实 LLM 复用现有 provider 配置。
 - **Toshell C2 接入（Phase 3-6）**：新增只读会话同步、任务/监听器/事件账本、审批式 Confirm/Danger 操作、C2 证据物化、Finding 证据关联、C2 审批中心与操作详情页。
 - **C2 安全边界**：API Key 仅支持 `env:` / `file:` secret reference；默认 loopback sidecar，远程连接要求 HTTPS + host allowlist；Danger 双阶段审批，令牌短 TTL、参数哈希和任务/session 快照绑定；输出脱敏、限流、幂等和危险操作禁止自动重试。
 - **高级 C2 与半自主**：`c2_recon` 白名单只读执行、`c2_exec` Danger 工具、`c2_tunnel` 显式开关、`c2-operations` Skill，以及 Planner/Worker token A/B 基线。
@@ -19,6 +20,11 @@
 - **截图运行时修复与证据分级**：`playwright-cli run-code` 不再依赖不可用的 Node `process`/`Buffer`，配置直接嵌入生成脚本并从 `### Result` 解析 manifest；拆分 `native_action`、`navigation_replay`、`raw_http_exchange` 三种模式，原始 HTTP 证据明确标注来源，不再冒充原页面截图。Agent 自存的 `unverified_file` 只作为待核验附件，不自动进入报告。
 - **恢复 ARTEX 0.3.15 长程探索**：Worker 默认 `max_turns=0`、`run_seconds=1200`，无增量熔断默认关闭；显式启用时支持 `advisory`（只提醒）和 `enforce`（完整回合边界才可收尾），不会在同一批并行工具调用中从提醒直接取消。新增 15 回合多工具回归测试和任务 221 证据回填命令。
 - **DOCX 公文样式统一**：一级标题黑体三号、二级楷体三号加粗、三级及以下仿宋-GB2312 三号加粗，正文仿宋-GB2312 三号、首行缩进 2 字符、固定行距 28 磅；Markdown 标题自动归一为“一、（一）、1.、（1）”，并补齐字体别名表。
+
+### 变更
+
+- **文档结构统一**：根目录只保留 `README.md` / `CHANGELOG.md`，其余文档收敛到 `docs/`（`architecture/`、`plans/`、`decisions/`、`research/`、`migration/`、`archive/`），新增 `docs/README.md` 索引、`docs/NEXT_ITERATION_PLAN.md` 统一迭代计划与 `docs/PROJECT_HISTORY.md`；docs 纳入 Git 跟踪，链接与路径同步修正。
+- **移除废弃的 TSec bench 入口**：根目录 `docker-compose.bench.yml` 依赖已不在仓库的 `Dockerfile.bench`，无法复跑；本地评测改走 `bench/compose.yml`，旧 harness 保留在 git 历史 `1029c4a^`。
 
 ### 安全
 

@@ -1,0 +1,57 @@
+# Ghoul 文档索引
+
+> 更新：2026-12-04
+> 说明：`docs/` 已纳入 Git 跟踪。根目录 `README.md` 只描述已落地能力，计划与设计只在 `docs/` 维护。
+
+## 权威顺序
+
+1. `README.md`：安装、运行、配置与当前已落地能力。
+2. `docs/NEXT_ITERATION_PLAN.md`：**唯一迭代计划入口**，定义批次、优先级、验收与排期。
+3. `docs/PROJECT_HISTORY.md`：已完成能力、迁移记录与经验，不再指导新实现。
+4. `docs/architecture/`：当前架构、历史基线与能力说明。
+5. `docs/plans/`：尚未启动或正在推进的专项详细设计，必须服从统一计划。
+6. `docs/decisions/`：架构决策记录（ADR），不可被计划文档覆盖。
+7. `docs/research/`、`docs/migration/`、`docs/archive/`：调研、一次性迁移记录和归档，不指导新实现。
+
+## 当前文档
+
+| 文档 | 作用 | 状态 |
+| --- | --- | --- |
+| `README.md`（根目录） | 安装、运行、配置、已落地能力 | 现行 |
+| `NEXT_ITERATION_PLAN.md` | 统一迭代计划（I0～I7） | 现行，唯一计划入口 |
+| `PROJECT_HISTORY.md` | 已完成能力与演进记录 | 现行 |
+| `architecture/host-env-shared-space.md` | 宿主环境与共享空间能力说明 | 现行 |
+| `architecture/traffic-evidence.md` | 漏洞流量证据、绑定与报告版本行为 | 现行 |
+| `architecture/shared-runtime.md` | 共享运行时设计、阶段与验收 | 已落地/收尾 |
+| `architecture/agent-comparison.md` | 同类 Agent 对比与提升建议（I1/I5/I7 依据） | 依据文档 |
+| `architecture/artex-history-analysis.md` | ARTEX 历史问题定位与整改顺序 | 历史基线 |
+| `plans/artex-ld-workflow.md` | LD 五能力吸收详细设计（I2/I3） | 设计完成，未实现 |
+| `plans/webshell-management.md` | WebShell 管理详细设计（I4/I6/I7） | Draft v2，未实现 |
+| `decisions/0001-c2-toshell-sidecar.md` | C2 使用 Toshell sidecar，不原生重写 | 已实施 |
+| `decisions/0002-docs-governance.md` | 文档纳入版本管理与单一计划入口 | 已生效 |
+| `decisions/0003-native-deployment-topology.md` | Ghoul 原生 + PostgreSQL 容器 + Toshell 原生 | 已实施 |
+| `migration/artex-manual-migration.md` | 面向用户的 ARTEX → Ghoul 迁移指引 | 现行 |
+| `migration/artex-data-migration.md` | 2026-12-03 迁移设计、执行记录与验收 | 已完成 |
+| `research/webshell-survey.md` | WebShell 参考项目源码调研 | 调研依据 |
+| [`../bench/README.md`](../bench/README.md) | 本地评测 bench（I1）：原生启动、fixture、oracle、runner | L1 骨架 |
+
+## 归档
+
+| 文档 | 说明 |
+| --- | --- |
+| `archive/c2-native-embed-plan.md` | Toshell 全量内嵌备选方案，已被 `decisions/0001` 取代 |
+| `archive/c2-phase-0-6-notes.md` | C2 集成 Phase 0～6 开发备忘，已完成 |
+| `archive/toshell-merge-plan.md` | Ghoul × Toshell 合并执行计划，已完成 |
+
+归档文档只保留历史决策与实施细节，不再更新；新需求写进统一计划或新的 ADR。
+
+## 维护规则
+
+1. **单一计划入口**：新增方向先改 `NEXT_ITERATION_PLAN.md`；专项细节放 `docs/plans/`，不得另起“XX 计划”。
+2. **完成即归档**：批次完成后，把结论并入 `PROJECT_HISTORY.md`，删除或归档独立计划副本，不保留两份“当前计划”。
+3. **状态分开标注**：实现状态与目标状态必须分别写清；不得把过渡实现写成产品终态。
+4. **架构决策走 ADR**：影响边界、事实源、部署形态的决定写入 `docs/decisions/`，编号递增，旧 ADR 只标记“被取代”，不改写历史。
+5. **README 只写已落地能力**：规划、评估和未实现设计只出现在 `docs/`。
+6. **新增目录或忽略规则**：同步更新本索引与 `.gitignore`；运行期产物、密钥、凭据不得入库。
+7. **迁移记录复核**：`docs/migration/` 含环境特定信息，外发或公开仓库前逐份复核；凭据、Token、密码永不写入文档。
+8. **每批收口**：更新统一计划的勾选状态、实际差异和验收结果，不另写完成报告。
