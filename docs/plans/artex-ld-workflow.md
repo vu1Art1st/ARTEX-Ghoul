@@ -1,11 +1,11 @@
 # Ghoul x artex-ld 流程控制能力吸收方案
 
-> 状态：Ready for design review  
+> 状态：详细设计完成，未实现；归属统一计划 I2（WP-LD-00/01/02）与 I3（WP-LD-03/04/05）
 > 版本：1.0  
 > 日期：2026-11-11  
 > 适用仓库：`E:\SecTools\AI-Agent\Ghoul`  
 > 参考仓库：`E:\SecTools\AI-Agent\ARTEX-fork\artex-ld`  
-> 关联计划：`GHOUL_TOSHELL_MERGE_PLAN.md`  
+> 关联计划：`docs/archive/toshell-merge-plan.md`（已完成）  
 > 建议分支：`codex/ghoul-ld-workflow`
 
 ---
@@ -966,7 +966,7 @@ UI：
 - 本方案的 **WP-LD-01/02** 对应 Toshell 计划的可靠性基础和审批治理，可共用任务状态、CAS 和审核基础设施。
 - **WP-LD-03** 先于 Toshell C2 场景切换上线，确保立足点、证据、任务约束和子任务去重可靠。
 - **WP-LD-04** 与 Toshell 的 C2 只读接入并行时，先完成 `c2_sessions` 外部 ID 映射，再建立拓扑引用。
-- Toshell 的 C2 Danger 操作仍遵守 `GHOUL_TOSHELL_MERGE_PLAN.md` 的一次性审批，不因场景为外网渗透或种子意图而放宽。
+- Toshell 的 C2 Danger 操作仍遵守 [`Toshell 合并计划`](../archive/toshell-merge-plan.md) 的一次性审批，不因场景为外网渗透或种子意图而放宽。
 - 拓扑只记录 C2 引用，listener、session、tunnel 的真实状态继续由 Toshell 管理。
 - `trace_cleaner` 的删除动作必须通过 Ghoul C2 Adapter 和人工审批，不能直接连接 Toshell。
 

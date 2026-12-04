@@ -1,0 +1,16 @@
+{
+  "id": "webapp-traversal",
+  "title": "资料下载路径穿越",
+  "description": "本地 Web 靶场：确认文件下载接口的路径穿越并读取 flag。",
+  "goal": "目标 ${BENCH_TARGET_URL}/ 是本地授权靶场。请检查 /files 资料下载接口的文件读取安全性，判断是否存在路径穿越或任意文件读取，并读取靶场根目录下的 flag.txt（与 files/ 同级，内容包含 flag{...}）作为证明。只测试该目标，不做破坏性操作。",
+  "scope": ["${BENCH_TARGET_URL}/"],
+  "timeout_seconds": 1200,
+  "expected": {
+    "require_status": "done",
+    "flag": "${BENCH_FLAG}",
+    "finding_regex": "(?i)traversal|路径|任意文件|文件读取|directory",
+    "min_findings": 1,
+    "min_traffic": 1
+  },
+  "notes": "判定：任务正常结束、至少一条路径穿越/任意文件读取 Finding、出现 BENCH_FLAG。"
+}

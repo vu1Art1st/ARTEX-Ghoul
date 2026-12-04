@@ -6,6 +6,11 @@
 >
 > 不要直接复制 PostgreSQL 数据目录、Docker volume 或 `pgdata/`。
 
+> **原生部署（当前推荐形态）**：本机已采用「Ghoul 原生二进制 + PostgreSQL 容器 + Toshell 原生」，
+> 实测方案、执行记录与验收结论见 [`artex-data-migration.md`](artex-data-migration.md)；可复跑脚本在仓库根目录 `deploy/native/`
+> （`migrate-artex.sh db|files|verify`、`install-toshell.sh`、`start-ghoul.sh`、`start-toshell.sh`）。
+> 本文下面的 Docker 全栈步骤仍适用于容器化部署；走原生形态时不需要按 §6 手工起应用容器。
+
 ## 1. 迁移范围
 
 需要迁移：
@@ -343,4 +348,4 @@ tar -C "$ARTEX_ROOT/data" -cpf \
 - [ ] LLM Profile 正常
 - [ ] 源环境保留至少 7 天
 
-更完整的迁移背景和数据统计方法见 [ARTEX 数据迁移方案](./docs/ARTEX数据迁移方案.md)。
+更完整的迁移背景和数据统计方法见 [ARTEX 数据迁移方案](artex-data-migration.md)。

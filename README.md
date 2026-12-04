@@ -49,7 +49,7 @@ Ghoul 面向**授权范围内的安全测试、靶场验证与本地研究**。�
 - Docker 部署会启动 PostgreSQL、Toshell、宿主回环代理和 Ghoul；本地源码模式只启动 Ghoul，C2 与宿主能力需要自行提供对应依赖。
 - C2 写操作继续由 Ghoul Adapter 管理审批和证据；监听器高级配置、插件、AV-Ops、驱动与注入等能力保留在 Toshell 控制台。
 - 当前执行面提供每意图工作目录、流量记录代理、命令审批与范围校验；**每任务独立容器、网络命名空间和强制 egress 网关仍属于后续规划**。
-- README 只描述当前代码已落地的能力。`docs/` 下的评估、比较和开发计划材料仅供本地开发参考，默认不纳入版本管理。
+- README 只描述当前代码已落地的能力；迭代计划、未实现设计与历史记录见 [`docs/README.md`](docs/README.md)。
 
 ## 目录
 
@@ -63,6 +63,7 @@ Ghoul 面向**授权范围内的安全测试、靶场验证与本地研究**。�
 - [PoC、赛题与任务关联](#poc赛题与任务关联)
 - [系统技术架构](#系统技术架构)
 - [开发](#开发)
+- [文档索引](docs/README.md)
 - [许可与免责声明](#许可与免责声明)
 
 ## 截图预览
@@ -432,7 +433,7 @@ Docker 模式默认设置 `GHOUL_C2_ENABLED=true`，因此只读会话、MCP 和
 
 更完整的 sidecar 模板、契约快照和升级步骤见 [`integrations/toshell/README.md`](integrations/toshell/README.md)。
 
-阶段性开发记录、测试基线和实施细节不再放入 README，统一保存在 `docs/` 下的本地开发备忘中，不纳入版本管理。
+阶段性开发记录、测试基线和实施细节不再放入 README，统一保存在 [`docs/`](docs/README.md) 中。
 
 ## 共享空间与运行时
 
@@ -464,7 +465,7 @@ Docker 模式默认设置 `GHOUL_C2_ENABLED=true`，因此只读会话、MCP 和
 - Windows/macOS 提供体检与手工安装指引，不提供系统工具一键安装。
 - 安装代理独立于目标流量代理，支持 http/https/socks5/socks5h 保存与连通性测试。
 
-完整行为说明见 [`HOST_ENV_SHARED_SPACE.md`](HOST_ENV_SHARED_SPACE.md)。
+完整行为说明见 [`docs/architecture/host-env-shared-space.md`](docs/architecture/host-env-shared-space.md)。
 
 ## PoC、赛题与任务关联
 
@@ -530,7 +531,7 @@ pnpm --dir web exec tsc --noEmit
 pnpm --dir web exec biome check src
 ```
 
-> `docs/` 下的 C2 评估、方案对比和开发计划材料仅用于本地开发参考，默认不纳入版本管理；README 与代码仓库只发布已落地能力。
+> `docs/` 为受版本管理的计划、设计与历史入口，见 [`docs/README.md`](docs/README.md)；根 README 只发布已落地能力。
 
 ---
 

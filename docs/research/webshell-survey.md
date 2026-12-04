@@ -2,7 +2,7 @@
 
 > 调研日期：2026-11-10
 > 访问方式：通过 `http://127.0.0.1:12306` 代理访问 GitHub 并浅克隆默认分支
-> 用途：为 `WEBSHELL_MANAGEMENT_PLAN.md` 提供事实依据，不作为运行时依赖清单
+> 用途：为 [`WebShell 管理功能规划`](../plans/webshell-management.md) 提供事实依据，不作为运行时依赖清单
 
 ## 1. 调研范围
 

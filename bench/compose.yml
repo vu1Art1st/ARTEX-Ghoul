@@ -1,0 +1,36 @@
+# Local evaluation dependencies for Ghoul's I1 bench.
+#
+# Ghoul itself is NOT containerised here. It runs as the native binary built
+# from this checkout (`go build -o bench/bin/ghoul ./cmd/ghoul`), matching the
+# deployment topology in docs/decisions/0003-native-deployment-topology.md.
+#
+# This compose file only provides an isolated PostgreSQL for the bench. The
+# deliberately vulnerable target runs as a loopback-only Python process.
+#
+#   ./bench/scripts/up.sh
+#   python3 bench/runner/run.py check
+#   python3 bench/runner/run.py run --all --tag baseline
+#   ./bench/scripts/down.sh
+
+name: ghoul-bench
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: bench
+      POSTGRES_PASSWORD: bench-only-password
+      POSTGRES_DB: ghoul_bench
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bench -d ghoul_bench"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - bench_pgdata:/var/lib/postgresql/data
+    restart: "no"
+
+volumes:
+  bench_pgdata:

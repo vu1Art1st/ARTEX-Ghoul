@@ -1,9 +1,9 @@
 # Ghoul WebShell 管理功能规划
 
-> 状态：Draft v2
+> 状态：Draft v2，未实现；归属统一计划 I4（Phase 0-2）、I6（Phase 3-4）、I7（Phase 5-6）
 > 日期：2026-11-10
 > 定位：Agent-first、Headless-first、UI-optional 的 WebShell 会话与操作管理能力
-> 调研依据：见 [WEBSHELL_RESEARCH_NOTES.md](./WEBSHELL_RESEARCH_NOTES.md)
+> 调研依据：见 [WebShell 参考项目源码调研](../research/webshell-survey.md)
 
 ## 1. 结论摘要
 
@@ -41,7 +41,7 @@ Agent 选择 payload
 
 ## 2. 调研结论
 
-本轮通过 `http://127.0.0.1:12306` 代理实际拉取并检查了参考项目的默认分支和关键源码。完整 commit、许可证和问题记录见 [WEBSHELL_RESEARCH_NOTES.md](./WEBSHELL_RESEARCH_NOTES.md)。
+本轮通过 `http://127.0.0.1:12306` 代理实际拉取并检查了参考项目的默认分支和关键源码。完整 commit、许可证和问题记录见 [WebShell 参考项目源码调研](../research/webshell-survey.md)。
 
 ### 2.1 可借鉴
 
