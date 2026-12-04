@@ -26,8 +26,11 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/session"
 	"github.com/Autumn-27/artex/shared"
+	stagepkg "github.com/Autumn-27/artex/stage"
 	"github.com/Autumn-27/artex/traffic"
+	"github.com/Autumn-27/artex/tunnel"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -45,8 +48,14 @@ type Server struct {
 	engine *Engine
 	ctx    context.Context
 
-	skillDir  string // root directory for skill subdirectories
-	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
+	skillDir  string              // root directory for skill subdirectories
+	jwtKey    []byte              // HS256 signing key loaded from / generated into dataDir/jwt.key
+	stage     *stagepkg.Manager   // 受管文件投递暂存(F13,见 stage.go);nil = 降级关闭
+	sessReg   *session.Registry   // 立足点会话注册表(期 1a,见 session.go);nil = DB 未就绪
+	sessStore *db.SessionStore    // 会话落库访问层(secret AES-GCM,密钥由 jwtKey 派生)
+	credStore *db.CredentialStore // 凭据落库访问层(期 2,secret AES-GCM,与 sessions 不同域标签)
+	reverse   *PenelopeHandler    // 反弹 shell handler(期 5,见 reverse.go);nil = DB 未就绪
+	tunnels   *tunnel.Manager     // 多层代理隧道(期 3a,见 tunnel.go);nil = DB 未就绪
 	basicAuth basicAuthGate
 	vulnIntel *vulnIntelService
 	c2        *c2Service
@@ -260,6 +269,18 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedToshellMCP()
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
+		s.initStage(dataDir)       // F13 受管文件投递暂存;失败降级为关闭
+		s.initSessions()           // 期 1a 立足点会话:Registry + 启动恢复
+		s.seedSessionTools()
+		s.initCredentials() // 期 2 凭据一等实体
+		s.seedCredentialTools()
+		if err := s.seedFindingVerifier(); err != nil { // 反证验证 agent(需求二方案甲)
+			log.Printf("[verifier] seed 失败: %v", err)
+		}
+		s.initReverse(dataDir) // 期 5 反弹 handler:penelope 受管进程 + 上期 reverse 会话诚实标 dead
+		s.seedReverseTools()
+		s.initTunnels(dataDir) // 期 3a:chisel/suo5 受管隧道 + 健康巡检
+		s.seedTunnelTools()
 		if err := m.pg.RecoverInterruptedFindingMergeJobs(ctx); err != nil {
 			log.Printf("[finding-merger] 恢复中断任务失败: %v", err)
 		}
@@ -294,6 +315,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
 	s.restoreTaskRuntimes()
+	// 批 5 B2 出口审查:启动时向进程级共享 EgressGuard 注册平台敏感指纹。
+	s.registerEgressFingerprints()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
@@ -450,6 +473,20 @@ func (s *Server) webSearchFor(key string) agent.WebSearchOpts {
 	return o
 }
 
+// uaForTask 返回本任务稳定分配的客户端 UA(批 5 B4):池子读 settings 键
+// web_ua_pool(JSON 字符串数组,每次 run 现读、改池即时生效),未配置用默认池;
+// 选择是 hash(taskID) % len(pool),同一任务永远同一个。
+func (s *Server) uaForTask(taskID int64) string {
+	if s.m == nil || s.m.pg == nil {
+		return agent.PickUA(nil, taskID)
+	}
+	raw, _, err := s.m.pg.GetSetting(settingWebUAPool)
+	if err != nil {
+		raw = ""
+	}
+	return agent.PickUA(agent.UAPoolFromSetting(raw), taskID)
+}
+
 // nonStreamingResolver returns a resolver capturing a profile's streaming choice.
 // The agents read it per run; a profile change rebuilds the agents (applyLLM),
 // so the captured value is always the one in effect for this build.
@@ -522,6 +559,8 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.llmOn = true
 	s.cfgMu.Unlock()
 	s.invalidateTaskAgents()
+	// 批 5 B2:applyLLM 是 LLM profile 变更的唯一漏斗,在这里整体刷新 llm_api_key 指纹。
+	s.registerEgressFingerprints()
 
 	// wake the active task so a task created while idle starts exploring.
 	if t := s.m.ActiveTask(); t != nil {
@@ -1045,6 +1084,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/intercept/pending/{id}/decide", s.interceptDecide)
 	mux.HandleFunc("GET /api/intercept/history", s.interceptHistory)
 	mux.HandleFunc("GET /api/intercept/history/{id}", s.interceptDetail)
+	// 一键放行(guard auto-allow):带时限的 ask 审批自动放行开关
+	mux.HandleFunc("GET /api/exploration/findings/{id}/checks", s.listFindingChecks)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/checks", s.startFindingCheck)
+	mux.HandleFunc("GET /api/guard/auto-allow", s.guardAutoAllowGet)
+	mux.HandleFunc("PUT /api/guard/auto-allow", s.guardAutoAllowSet)
 	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
 	mux.HandleFunc("GET /api/intercept/task/{taskID}", s.interceptListTaskItems)
 	mux.HandleFunc("GET /api/intercept/tool-config", s.interceptGetToolConfig)
@@ -1053,12 +1097,35 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
 
+	// 内网作战:会话台账 / 人工 exec / 文件列读写删(F1)
+	mux.HandleFunc("GET /api/sessions", s.intranetListSessions)
+	mux.HandleFunc("GET /api/sessions/{id}", s.intranetGetSession)
+	mux.HandleFunc("POST /api/sessions/{id}/exec", s.intranetExec)
+	mux.HandleFunc("POST /api/sessions/{id}/probe", s.intranetProbeSession)
+	mux.HandleFunc("POST /api/sessions/{id}/list", s.intranetListDir)
+	mux.HandleFunc("POST /api/sessions/{id}/read", s.intranetReadFile)
+	mux.HandleFunc("POST /api/sessions/{id}/write", s.intranetWriteFile)
+	mux.HandleFunc("DELETE /api/sessions/{id}", s.intranetDeleteSession)
+	mux.HandleFunc("POST /api/sessions/{id}/handoff", s.sessionHandoff) // 期 4:外网→内网任务移交
+	mux.HandleFunc("GET /api/tunnels", s.intranetListTunnels)
+	mux.HandleFunc("POST /api/tunnels/{id}/teardown", s.intranetTeardownTunnel)
+	mux.HandleFunc("GET /api/credentials", s.intranetListCredentials)
+	mux.HandleFunc("GET /api/intranet/topology", s.intranetTopology)
+	mux.HandleFunc("POST /api/stage", s.stageCreate)
+	mux.HandleFunc("GET /api/stage", s.stageList)
+	mux.HandleFunc("DELETE /api/stage/{token}", s.stageDelete)
+	// 期 4:被动侦察发现的未授权网段,人工批准后才扩 scope
+	mux.HandleFunc("GET /api/tasks/{id}/pending-scope", s.pendingScopeList)
+	mux.HandleFunc("POST /api/pending-scope/{id}/decide", s.pendingScopeDecide)
+
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
 	api := cors(s.requireAuth(mux))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
+	// 受管暂存下载面(F13):目标机 curl/wget 直取,无 JWT,靠随机 token + 一致性 404。
+	root.HandleFunc("GET /s/{token}/{name}", s.stageDownload)
 	root.Handle("/", s.webuiHandler())
 	return s.requireBasicAuth(root)
 }
@@ -1704,6 +1771,8 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 	// live slot and postpones an unavailable task's pause/queue transition until
 	// the call returns; a nudge lets an idle running task resume promptly.
 	t.Notify()
+	// 批 5 B2 出口审查:启动时向进程级共享 EgressGuard 注册平台敏感指纹。
+	s.registerEgressFingerprints()
 	go s.reconcileConcurrency()
 	llmState := t.llmStateSnapshot()
 	result := map[string]any{
@@ -3641,6 +3710,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// 立即协调一次:关闭时放行全部排队,调高上限时补位启动,不必等下一个 tick。
+		// 批 5 B2 出口审查:启动时向进程级共享 EgressGuard 注册平台敏感指纹。
+		s.registerEgressFingerprints()
 		go s.reconcileConcurrency()
 	}
 	if req.PythonInterp != nil {

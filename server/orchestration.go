@@ -41,7 +41,12 @@ func jsonResult(v any) (actool.Result, error) {
 func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
-	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
+	tools = append(tools, s.platformTools()...)   // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
+	tools = append(tools, s.sessionTools()...)    // 立足点会话工具(期 1a),默认绑 worker
+	tools = append(tools, s.credentialTools()...) // 凭据工具(期 2),默认绑 worker
+	tools = append(tools, s.reverseTools()...)    // 反弹监听工具(期 5),默认绑 worker
+	tools = append(tools, s.tunnelTools()...)     // 隧道工具(期 3a),默认绑 worker
+	tools = append(tools, s.stageShareTool())     // 受管文件投递(期 3a),默认绑 worker
 	tools = append(tools, s.c2Tools()...)
 	tools = append(tools, s.runtimeTools()...)
 	tools = append(tools, s.knowledgeTools()...)

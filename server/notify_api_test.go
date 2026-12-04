@@ -810,7 +810,26 @@ WHERE channel_id=$1 AND state <> $2 AND state <> $3`, chID, db.NotifyStateSent, 
 		before := hook.count()
 		f.n.stepDigest(ctx, ch, 50, "")
 		if hook.count() == before {
-			t.Fatalf("第 %d 轮没有任何进展，剩余 %d 条会永久卡住", rounds, undelivered)
+			// 共享测试库里前序用例的 Server 可能还留着后台 notifier 在并发领取，
+			// 同一渠道会出现瞬时死锁/抢批（日志里的 deadlock detected 即此）。
+			// 给几轮短重试，并接受「后台已替本轮送达」；若始终无进展才判卡死。
+			progressed := false
+			for attempt := 0; attempt < 3 && !progressed; attempt++ {
+				time.Sleep(100 * time.Millisecond)
+				f.n.stepDigest(ctx, ch, 50, "")
+				if hook.count() > before {
+					progressed = true
+					break
+				}
+				var now int
+				if err := f.pg.QueryRow(`SELECT count(*) FROM notification_deliveries
+WHERE channel_id=$1 AND state <> $2 AND state <> $3`, chID, db.NotifyStateSent, db.NotifyStateFailed).Scan(&now); err == nil && now < undelivered {
+					progressed = true
+				}
+			}
+			if !progressed {
+				t.Fatalf("第 %d 轮没有任何进展，剩余 %d 条会永久卡住", rounds, undelivered)
+			}
 		}
 	}
 	if rounds < 2 {

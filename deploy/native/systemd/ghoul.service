@@ -1,0 +1,24 @@
+[Unit]
+Description=Ghoul (native binary) - AI red-team orchestration console
+Documentation=file:///home/kali/Desktop/Ghoul/deploy/native/README.md
+After=network-online.target
+Wants=network-online.target
+# 数据库是 Docker 容器（ghoul-db）：开启时它必须已经在跑。
+# 若容器没起，start-ghoul.sh 会直接失败退出，Restart=on-failure 会持续重试。
+
+[Service]
+Type=simple
+WorkingDirectory=/home/kali/Desktop/Ghoul
+ExecStart=/home/kali/Desktop/Ghoul/deploy/native/start-ghoul.sh
+# systemd --user 默认 PATH 很短：保留登录 shell 的 PATH，否则 nmap/uv/playwright-cli 会找不到。
+Environment=HOME=/home/kali
+Environment=PATH=/home/kali/.local/share/mise/shims:/home/kali/.local/share/mise/installs/node/26.13.0/bin:/home/kali/.local/share/mise/installs/uv/latest/uv-x86_64-unknown-linux-musl:/home/kali/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+# 录制代理与 UI 都只绑回环（可在此覆盖）
+Environment=GHOUL_ADDR=127.0.0.1:9787
+Environment=GHOUL_PROXY=127.0.0.1:9788
+
+[Install]
+WantedBy=default.target

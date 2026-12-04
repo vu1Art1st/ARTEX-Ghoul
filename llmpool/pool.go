@@ -228,12 +228,22 @@ func statusOf(err error) int {
 // task-level timeout, and burning a backup key on it would both waste credit and
 // pollute the run's termination diagnosis. Never on 400 either: a malformed or
 // over-long request fails identically everywhere.
+//
+// DeadlineExceeded is the one nuance: if the CALLER's ctx is still alive, the
+// deadline came from a derived context below us — the per-call hard wall clock
+// (agent/calltimeout.go, normalized to call_timeout) or the SDK's per-attempt
+// timeout. That is a hung/transient transport failure, so it fails over with a
+// soft breaker count. When the caller's own ctx has expired, the first branch
+// already returns false and burning a backup key is avoided.
 func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true // call_timeout: caller alive, timeout from a derived ctx → transient
 	}
 	switch code := statusOf(err); {
 	case code == 0:

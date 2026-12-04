@@ -27,6 +27,7 @@
 | `architecture/artex-history-analysis.md` | ARTEX 历史问题定位与整改顺序 | 历史基线 |
 | `plans/artex-ld-workflow.md` | LD 五能力吸收详细设计（I2/I3） | 设计完成，未实现 |
 | `plans/webshell-management.md` | WebShell 管理详细设计（I4/I6/I7） | Draft v2，未实现 |
+| `plans/ymh-absorption.md` | artex-ymh 二开能力函数级移植的落点、批次与冲突纪律 | 进行中，B1 已落地 |
 | `decisions/0001-c2-toshell-sidecar.md` | C2 使用 Toshell sidecar，不原生重写 | 已实施 |
 | `decisions/0002-docs-governance.md` | 文档纳入版本管理与单一计划入口 | 已生效 |
 | `decisions/0003-native-deployment-topology.md` | Ghoul 原生 + PostgreSQL 容器 + Toshell 原生 | 已实施 |

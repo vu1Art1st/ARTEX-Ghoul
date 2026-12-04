@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,11 +17,14 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/config"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
+	"github.com/Autumn-27/artex/honeydetect"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
+	"github.com/Autumn-27/artex/tunnel"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -221,8 +225,12 @@ type Manager struct {
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
+	taskProxy   *taskProxyManager      // 期 3b 按任务 MITM 实例管理器;nil = 关闭
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
+	// egress 是批 5 B2 出口审查的进程级敏感指纹集合(见 guard/egress.go):每任务
+	// 的 Guard 都引用这同一份,server 在启动与 LLM profile 变更时注册指纹。
+	egress *guard.EgressGuard
 
 	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
@@ -264,8 +272,12 @@ const (
 	// only routes the search backend) and the per-profile LLM proxy.
 	settingGlobalProxy     = "global_proxy"
 	settingEgressProxyPool = "egress_proxy_pool"
-	settingWorkers         = "workers"
-	settingLLMRecord       = "llm_record"
+	// settingTarpitFetchBudget 是批 5 B3 tarpit 熔断的每 host 抓取预算(默认 40);
+	// settingWebUAPool 是批 5 B4 的客户端 UA 池(JSON 字符串数组,空则用默认池)。
+	settingTarpitFetchBudget = "tarpit_fetch_budget"
+	settingWebUAPool         = "web_ua_pool"
+	settingWorkers           = "workers"
+	settingLLMRecord         = "llm_record"
 	// LLM 轮询(故障转移)。默认关闭——开启后走「全局激活配置」的 agent 在当前配置
 	// 不可用(余额不足/key 失效/限流/服务异常)时自动切到下一个配置。
 	// settingLLMPoolBindFallback 仅在轮询开启时有意义:默认关闭,即 agent/任务显式
@@ -377,7 +389,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := pg.EnsureLLMUsageTable(); err != nil {
 		log.Printf("[llmusage] create table: %v", err)
 	}
-	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
+	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg), egress: guard.NewEgressGuard()}
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
 		if err != nil {
@@ -450,6 +462,17 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
+	// 期 3b:按任务懒建 MITM(worker 流量 → 任务实例 → 任务隧道 socks → 内网,
+	// 留痕链不断)。GHOUL_TASK_PROXY=off 关闭;端口池 GHOUL_TASK_PROXY_PORT_RANGE。
+	if config.TaskProxyEnabled() {
+		if pmin, pmax, err := tunnel.ParsePortRange(config.TaskProxyPortRange()); err != nil {
+			log.Printf("[taskproxy] 端口池非法,按任务 MITM 关闭: %v", err)
+		} else {
+			m.taskProxy = newTaskProxyManager(dir, pgdb.NewTunnelStore(pg), m.GlobalProxy, pmin, pmax)
+		}
+	}
+	// 蜜罐签名库:内嵌默认 + data/signatures/honeypot.json 热更新(失败保留内嵌)。
+	honeydetect.SetSignaturesPath(filepath.Join(dir, "signatures", "honeypot.json"))
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
@@ -809,9 +832,45 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 			return err
 		}
 	}
+	// 无隧道任务的 MITM 实例以全局代理为回落上游——全局代理变了它们一起换。
+	if m.taskProxy != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		m.taskProxy.RefreshAll(ctx)
+		cancel()
+	}
 	// Keep the browser MCP's egress in sync with the new global proxy too.
 	m.syncBrowserMCPProxy()
 	return nil
+}
+
+// TaskProxyForTask is the worker's per-task proxy resolver (期 3b): when capture
+// is on and the task-proxy feature is enabled it lazily builds/returns the task's
+// own MITM instance (addr + CA); "" → the worker falls back to the global proxy.
+func (m *Manager) TaskProxyForTask(taskID int64) (addr, caCert string) {
+	if m.taskProxy == nil || !m.TrafficEnabled() {
+		return "", ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return m.taskProxy.ForTask(ctx, taskID)
+}
+
+// RefreshTaskProxy re-resolves one task's MITM upstream after a tunnel state
+// change (tunnel.Manager.OnStateChange). No-op when the feature is off.
+func (m *Manager) RefreshTaskProxy(taskID int64) {
+	if m.taskProxy == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	m.taskProxy.Refresh(ctx, taskID)
+}
+
+// CloseTaskProxy destroys a task's MITM instance (task deleted/archived).
+func (m *Manager) CloseTaskProxy(taskID int64) {
+	if m.taskProxy != nil {
+		m.taskProxy.CloseTask(taskID)
+	}
 }
 
 func (m *Manager) ProxyPool() []string {
@@ -854,6 +913,9 @@ func (m *Manager) SetProxyPool(pool []string) error {
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.taskProxy != nil {
+		m.taskProxy.Close()
+	}
 	if m.traffic != nil {
 		m.traffic.Close()
 	}
@@ -879,7 +941,34 @@ func unixNanoOrZero(t *time.Time) int64 {
 	return t.UnixNano()
 }
 
-func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Interceptor) *Task {
+// newTarpitConfig 装配批 5 B3 tarpit 熔断:预算读 settings 键 tarpit_fetch_budget
+// (每次调用现读,改设置即时生效;非法/<=0 由 guard 回落默认 40);熔断回调写一条
+// hint 节点进探索图——planner 每轮 graph overview 必读 hints。
+func newTarpitConfig(pg *pgdb.DB, store *pgdb.ExplorationStore) guard.TarpitConfig {
+	return guard.TarpitConfig{
+		Budget: func() int {
+			v, _, err := pg.GetSetting(settingTarpitFetchBudget)
+			if err != nil {
+				return 0
+			}
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			return n
+		},
+		Hint: func(host string, count int) {
+			if store == nil {
+				return
+			}
+			if _, err := store.AddNode(pgdb.KindHint, map[string]any{
+				"text": fmt.Sprintf("【tarpit 熔断】host %s 的抓取调用已达 %d 次,超过预算,疑似 tarpit 迷宫(Nepenthes/AI Labyrinth 类反爬虫陷阱)。请停止向该 host 派发抓取/爬虫类意图,改走其他侦察面;平台侧已对该 host 转为 warn 放行计数。", host, count),
+				"kind": "tarpit", "host": host, "count": count,
+			}, 0, "active", "guard", nil); err != nil {
+				log.Printf("[guard][tarpit] 写 hint 失败: %v", err)
+			}
+		},
+	}
+}
+
+func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Interceptor, pg *pgdb.DB, eg *guard.EgressGuard) *Task {
 	return &Task{
 		ID: strconv.FormatInt(pt.ID, 10), ExpID: pt.ExplorationID,
 		Name:       pt.Name,
@@ -897,7 +986,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
-		Store: store, Guard: guard.NewWithInterceptor(ic), notify: make(chan struct{}, 1),
+		Store: store, Guard: taskGuard(ic, pg), notify: make(chan struct{}, 1),
 	}
 }
 
@@ -948,7 +1037,7 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 	if err != nil {
 		return nil, err
 	}
-	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
+	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor, m.pg, m.egress)
 	m.mu.Lock()
 	m.tasks[t.ID] = t
 	m.active = t.ID
@@ -1147,7 +1236,7 @@ func (m *Manager) LoadExisting() []*Task {
 		if _, ok := m.tasks[id]; ok {
 			continue
 		}
-		t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
+		t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor, m.pg, m.egress)
 		m.tasks[id] = t
 		loaded = append(loaded, t)
 	}

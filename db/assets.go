@@ -40,15 +40,18 @@ type Asset struct {
 	AppDescription string `json:"app_description,omitempty"`
 	AppICP         string `json:"app_icp,omitempty"`
 	// service fields
-	URL           string           `json:"url,omitempty"`
-	ServiceType   string           `json:"service_type,omitempty"`
-	ServiceName   string           `json:"service_name,omitempty"`
-	FaviconMMH3   string           `json:"favicon_mmh3,omitempty"`
-	StatusCode    *int             `json:"status_code,omitempty"`
-	ContentLength *int64           `json:"content_length,omitempty"`
-	PageTitle     string           `json:"page_title,omitempty"`
-	Technologies  []string         `json:"technologies,omitempty"`
-	Auth          []map[string]any `json:"auth,omitempty"`
+	URL           string `json:"url,omitempty"`
+	ServiceType   string `json:"service_type,omitempty"`
+	ServiceName   string `json:"service_name,omitempty"`
+	FaviconMMH3   string `json:"favicon_mmh3,omitempty"`
+	StatusCode    *int   `json:"status_code,omitempty"`
+	ContentLength *int64 `json:"content_length,omitempty"`
+	PageTitle     string `json:"page_title,omitempty"`
+	// 批 6 L1 蜜罐静态签名:评分(0-1)与命中证据(JSON 数组文本)。
+	HoneypotScore    float64          `json:"honeypot_score,omitempty"`
+	HoneypotEvidence string           `json:"honeypot_evidence,omitempty"`
+	Technologies     []string         `json:"technologies,omitempty"`
+	Auth             []map[string]any `json:"auth,omitempty"`
 	// endpoint fields
 	Method string           `json:"method,omitempty"`
 	Params []map[string]any `json:"params,omitempty"`
@@ -1080,7 +1083,7 @@ SELECT id, type, company_id, array_to_json(task_ids)::text,
        COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
        COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
        COALESCE(favicon_mmh3,''), status_code, content_length,
-       COALESCE(page_title,''), array_to_json(technologies)::text, array_to_json(auth)::text,
+       COALESCE(page_title,''), honeypot_score, COALESCE(honeypot_evidence,''), array_to_json(technologies)::text, array_to_json(auth)::text,
        COALESCE(method,''), array_to_json(params)::text, extra, last_seen::text
 FROM assets
 WHERE type = $1
@@ -1111,7 +1114,7 @@ func (s *AssetStore) QueryByCompany(companyID int64, typ string, limit, offset i
        COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
        COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
        COALESCE(favicon_mmh3,''), status_code, content_length,
-       COALESCE(page_title,''), array_to_json(technologies)::text, array_to_json(auth)::text,
+       COALESCE(page_title,''), honeypot_score, COALESCE(honeypot_evidence,''), array_to_json(technologies)::text, array_to_json(auth)::text,
        COALESCE(method,''), array_to_json(params)::text, extra, last_seen::text
 FROM assets WHERE company_id = $1`
 	args := []any{companyID}
@@ -1163,7 +1166,7 @@ func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([
        COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
        COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
        COALESCE(favicon_mmh3,''), status_code, content_length,
-       COALESCE(page_title,''), array_to_json(technologies)::text, array_to_json(auth)::text,
+       COALESCE(page_title,''), honeypot_score, COALESCE(honeypot_evidence,''), array_to_json(technologies)::text, array_to_json(auth)::text,
        COALESCE(method,''), array_to_json(params)::text, extra, last_seen::text
 FROM assets WHERE $1 = ANY(task_ids)`
 	args := []any{taskID}
@@ -1396,7 +1399,7 @@ const assetSelectCols = `SELECT id, type, company_id, array_to_json(task_ids)::t
        COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
        COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
        COALESCE(favicon_mmh3,''), status_code, content_length,
-       COALESCE(page_title,''), array_to_json(technologies)::text, array_to_json(auth)::text,
+       COALESCE(page_title,''), honeypot_score, COALESCE(honeypot_evidence,''), array_to_json(technologies)::text, array_to_json(auth)::text,
        COALESCE(method,''), array_to_json(params)::text, extra, last_seen::text
 FROM assets`
 
@@ -1519,7 +1522,7 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			&a.Category, &a.AppDescription, &a.AppICP,
 			&a.URL, &a.ServiceType, &a.ServiceName,
 			&a.FaviconMMH3, &statusCode, &contentLength,
-			&a.PageTitle, &techsRaw, &authRaw,
+			&a.PageTitle, &a.HoneypotScore, &a.HoneypotEvidence, &techsRaw, &authRaw,
 			&a.Method, &paramsRaw, &extraRaw, &a.LastSeen,
 		); err != nil {
 			return nil, err

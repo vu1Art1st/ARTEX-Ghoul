@@ -23,6 +23,29 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
 	defer m.Close()
+	// 共享测试库可能被前序用例留下默认 LLM profile（base_url 指向外部/不可达端点）。
+	// 目标拆解会真发一次调用，把本用例 3s 的轮询窗口耗光，表现为「goal 节点为 0」。
+	// 本用例只验证建任务/播种/删除级联，先临时摘掉默认 profile，结束前原样恢复。
+	pg := m.PG()
+	var defaultProfiles []int64
+	if rows, qerr := pg.Query(`SELECT id FROM llm_profiles WHERE is_default`); qerr == nil {
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				defaultProfiles = append(defaultProfiles, id)
+			}
+		}
+		rows.Close()
+	}
+	if len(defaultProfiles) > 0 {
+		_, _ = pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE is_default`)
+		// 注册在 defer m.Close() 之后 → 先恢复、后关库。
+		defer func() {
+			for _, id := range defaultProfiles {
+				_, _ = pg.Exec(`UPDATE llm_profiles SET is_default=true WHERE id=$1`, id)
+			}
+		}()
+	}
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
 	h := s.Handler()

@@ -1,0 +1,19 @@
+[Unit]
+Description=Toshell (native) - C2 team server for Ghoul
+Documentation=file:///home/kali/Desktop/Ghoul/deploy/native/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/kali/Desktop/Ghoul/toshell
+ExecStart=/home/kali/Desktop/Ghoul/deploy/native/start-toshell.sh
+# 载荷构建要调用 go 与 mingw，保留登录 shell 的 PATH。
+Environment=HOME=/home/kali
+Environment=PATH=/home/kali/.local/share/mise/shims:/home/kali/.local/share/mise/installs/go/1.26.4/bin:/home/kali/.local/share/mise/installs/node/26.13.0/bin:/home/kali/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

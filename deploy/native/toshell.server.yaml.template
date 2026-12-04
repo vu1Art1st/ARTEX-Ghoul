@@ -1,0 +1,100 @@
+# Ghoul 原生部署用的 Toshell 配置模板。
+# 由 deploy/native/install-toshell.sh 渲染为 toshell/configs/server.yaml（0600）。
+#
+# 设计约定：
+#   * API / MCP / listener / payload 全部绑回环，默认不对局域网暴露；
+#     要给靶机下发植入端时，再显式改 listener.host + public_host。
+#   * jwt_key / encryption_key 留空：首次启动由 toserver 生成并写回本文件
+#     （与 Docker 侧行为一致），因此不要重复渲染覆盖，除非确认要新密钥。
+auth:
+  admin_password: "${TOSHELL_ADMIN_PASSWORD}"
+  admin_username: "${TOSHELL_ADMIN_USERNAME}"
+  api_key_enabled: true
+  api_keys:
+    - "${TOSHELL_API_KEY}"
+  enabled: true
+  jwt_enabled: true
+  jwt_expire: 24
+  jwt_key: ""
+
+database:
+  type: sqlite
+  path: "${TOSHELL_ROOT}/data/toshell.db"
+
+implant:
+  interval: 60
+  jitter: 20
+  retry_count: 3
+  retry_wait: 5
+  startup_delay_min: 2
+  startup_delay_max: 10
+  output_dir: "${TOSHELL_ROOT}/implants"
+
+listener:
+  enabled: true
+  host: "${TOSHELL_LISTENER_HOST}"
+  port: ${TOSHELL_LISTENER_PORT}
+  protocol: tcp
+  public_host: "${TOSHELL_PUBLIC_HOST}"
+  encryption_key: ""
+  heartbeat_timeout: 240s
+  payload_host_enabled: true
+  payload_host_port: ${TOSHELL_PAYLOAD_PORT}
+  payload_host_prefix: s
+
+server:
+  api_host: "${TOSHELL_API_HOST}"
+  api_port: ${TOSHELL_API_PORT}
+  host: "${TOSHELL_API_HOST}"
+  port: ${TOSHELL_API_PORT}
+
+logging:
+  level: info
+  format: json
+  output: stdout
+
+ai:
+  enabled: false
+
+# 控制台本身不做二次认证（与既有 Docker 部署一致），安全边界靠"只绑回环"。
+web:
+  basic_auth_enabled: false
+  unauth_mode: basic
+
+mcp:
+  enabled: true
+  bind: "${TOSHELL_MCP_BIND}"
+  token: "${TOSHELL_MCP_TOKEN}"
+  allowed_tools:
+    - attack_suggest
+    - intel_query
+    - playbook_status
+    - plugin_list
+    - result_read
+    - session_context
+    - session_list
+    - task_result
+    - task_wait
+    - tool_download_status
+    - tool_list
+    - tunnel_list
+    - web_search
+  allowed_origins: []
+  allowed_cidrs: []
+  max_rpm: 120
+  max_concurrent: 4
+  max_pending_handles: 32
+  inline_limit: 8192
+  result_dir: "${TOSHELL_ROOT}/data/mcp-results"
+  result_ttl: 24h
+  audit_path: "${TOSHELL_ROOT}/logs/mcp-audit.jsonl"
+  fail_closed: true
+
+task:
+  output_max_bytes: 262144
+
+avops:
+  allow_l2: false
+  allow_l3: false
+  allow_l4: false
+  require_confirm: true

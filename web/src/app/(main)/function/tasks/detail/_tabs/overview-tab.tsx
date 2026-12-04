@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { PendingScopeCard } from "./pending-scope-card";
 import { api } from "@/lib/api";
 import type {
   AssetInterceptKind,
@@ -891,6 +892,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
+      <PendingScopeCard taskId={taskId} onApproved={() => void loadScope()} />
       {/* Heartbeat */}
       <Card>
         <CardHeader>

@@ -174,6 +174,9 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 		if e.NodeID > maxID {
 			maxID = e.NodeID
 		}
+		// 漏洞反证验证(需求二方案甲):每个新 finding 都进 finding_checks 管线,
+		// 与 on_finding 触发器是否启用无关;开关与 finding_id 反查都在内部。
+		sc.s.dispatchFindingVerify(e)
 		if len(want) == 0 {
 			continue
 		}
@@ -208,6 +211,9 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		}
 		fired[e.NodeID] = true
 		changed = true
+		// 漏洞反证验证(需求二方案甲):每个新 finding 都进 finding_checks 管线,
+		// 与 on_finding 触发器是否启用无关;开关与 finding_id 反查都在内部。
+		sc.s.dispatchFindingVerify(e)
 		if len(want) == 0 {
 			continue
 		}

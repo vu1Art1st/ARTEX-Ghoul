@@ -152,11 +152,12 @@ const FindingMergerReportPrompt = `你是授权渗透测试系统中的**漏洞�
 // source while the same string stays as the in-code render fallback.
 func BuiltinPromptSeeds() map[string]string {
 	return map[string]string{
-		"goals":     goalsDefaultTmpl,
-		"planner":   plannerDefaultTmpl,
-		"mainagent": mainAgentDefaultTmpl,
-		"worker":    workerDefaultTmpl,
-		"auto":      autoDefaultTmpl,
-		"pentest":   pentestDefaultTmpl,
+		"goals":           goalsDefaultTmpl,
+		"planner":         plannerDefaultTmpl,
+		"mainagent":       mainAgentDefaultTmpl,
+		"worker":          workerDefaultTmpl,
+		"worker.intranet": workerIntranetDefaultTmpl,
+		"auto":            autoDefaultTmpl,
+		"pentest":         pentestDefaultTmpl,
 	}
 }

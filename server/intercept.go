@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
@@ -22,10 +23,69 @@ import (
 // calls, so judge spend can be queried apart from the worker/planner/main lanes.
 const judgeWorkerLane = "judge"
 
+// settingRoEEnforcement is the settings 键 for the RoE scope-enforcement mode:
+// "off" | "warn"(默认) | "strict". See guard.RoEConfig.
+const settingRoEEnforcement = "roe_enforcement"
+
 // chatGuard returns a guard wired with the manager's interceptor, used for chat
 // conversations. Called once per applyLLM so a new LLM config always gets a fresh guard.
 func (s *Server) chatGuard() *guard.Guard {
-	return guard.NewWithInterceptor(s.m.interceptor)
+	return taskGuard(s.m.interceptor, s.m.pg)
+}
+
+// taskGuard builds a guard with RoE scope enforcement wired to pg. Ported from
+// vu1Art1st/artex-ymh@48adc7f server/intercept.go.
+func taskGuard(ic *intercept.Interceptor, pg *db.DB) *guard.Guard {
+	g := guard.NewWithInterceptor(ic)
+	g.SetRoE(newRoEConfig(pg))
+	return g
+}
+
+// newRoEConfig builds the guard RoE wiring backed by pg: mode from the
+// roe_enforcement settings 键, scope rules lazily read from task_scope per call
+// (范围随 add_task_scope 即时生效,guard 不缓存)。
+func newRoEConfig(pg *db.DB) guard.RoEConfig {
+	return guard.RoEConfig{
+		Mode: func() string {
+			v, _, _ := pg.GetSetting(settingRoEEnforcement)
+			return v
+		},
+		Scope: func(taskID int64) []guard.ScopeRule {
+			rows, err := pg.Assets().ListTaskScope(taskID)
+			if err != nil {
+				// 读取失败按未登记范围处理(Unknown → 放行),与覆盖度 fail-open 一致。
+				return nil
+			}
+			return scopeRulesFromRows(rows)
+		},
+		TaskIDOf: func(ctx context.Context) int64 {
+			return agent.RunInfoFrom(ctx).TaskID
+		},
+	}
+}
+
+// scopeRulesFromRows normalizes db task_scope rows into guard scope rules:
+// root_domain/subdomain → domain;ip/cidr → cidr;icp 原样;company/keyword 无可匹配
+// 的主机值,跳过(keyword 本来就是死规则)。
+func scopeRulesFromRows(rows []db.TaskScope) []guard.ScopeRule {
+	out := make([]guard.ScopeRule, 0, len(rows))
+	for _, r := range rows {
+		switch r.Kind {
+		case "root_domain", "subdomain":
+			if r.Domain != "" {
+				out = append(out, guard.ScopeRule{Kind: "domain", Value: r.Domain})
+			}
+		case "ip", "cidr":
+			if r.Net != "" {
+				out = append(out, guard.ScopeRule{Kind: "cidr", Value: r.Net})
+			}
+		case "icp":
+			if r.Value != "" {
+				out = append(out, guard.ScopeRule{Kind: "icp", Value: r.Value})
+			}
+		}
+	}
+	return out
 }
 
 // wireInterceptReviewer installs the LLM fallback judge into the interceptor. The
@@ -573,4 +633,30 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"conversation_id": target.ConversationID, "task_id": target.TaskID, "session": target.Session, "seq": target.Seq, "items": activityDTOs(target.Items)})
+}
+
+// --- guard auto-allow (一键放行) ---
+
+// guardAutoAllowGet returns the current auto-allow status, including the
+// remaining validity seconds. Expiry is enforced lazily on read.
+func (s *Server) guardAutoAllowGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.m.interceptor.AutoAllowStatus())
+}
+
+// guardAutoAllowSet enables/disables the one-click auto-allow switch. When
+// enabling, hours 夹逼到 {2,4,8};when disabling, hours is ignored.
+func (s *Server) guardAutoAllowSet(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+		Hours   int  `json:"hours"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.m.interceptor.SetAutoAllow(req.Enabled, req.Hours); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, s.m.interceptor.AutoAllowStatus())
 }
