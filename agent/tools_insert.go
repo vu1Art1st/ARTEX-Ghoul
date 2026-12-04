@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/honeydetect"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -104,6 +105,7 @@ type assetInputItem struct {
 	StatusCode    *int             `json:"status_code"`
 	ContentLength *int64           `json:"content_length"`
 	PageTitle     string           `json:"page_title"`
+	Banner        string           `json:"banner"` // 原始 banner（蜜罐静态签名用）
 	FaviconMMH3   string           `json:"favicon_mmh3"`
 	Auth          []map[string]any `json:"auth"`
 	ServiceName   string           `json:"service_name"`
@@ -308,6 +310,12 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 							IP:            svcIP,
 							TaskID:        taskID,
 						})
+						if err == nil {
+							// 批 6 L1:落库后跑蜜罐静态签名(title/banner;httpx 回写同路径)。
+							t.evaluateHoneypot(id, honeydetect.ServiceView{
+								Port: urlPort(item.URL), Banner: item.Banner, Title: item.PageTitle,
+							})
+						}
 					} else {
 						id, err = t.as.UpsertOtherService(db.UpsertOtherServiceReq{
 							Domain:      item.Domain,
@@ -317,6 +325,12 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 							Auth:        item.Auth,
 							TaskID:      taskID,
 						})
+						if err == nil {
+							// 批 6 L1:落库后跑蜜罐静态签名(port/banner)。
+							t.evaluateHoneypot(id, honeydetect.ServiceView{
+								Port: item.Port, Banner: item.Banner,
+							})
+						}
 					}
 
 				case "endpoint":

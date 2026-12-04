@@ -144,6 +144,10 @@ var defaultEnabledTools = []string{
 	"Bash", "WebFetch", "web_search",
 	"shell_open", "shell_send",
 	"Write", "Edit", "MultiEdit",
+	// 立足点会话工具(期 1a):登记 webshell 与目标侧命令/文件操作,默认进拦截规则体系。
+	"register_session", "session_exec", "session_read", "session_write",
+	// 反弹监听是显式高风险动作,默认进审批。
+	"reverse_listen",
 }
 
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
@@ -313,7 +317,7 @@ const (
 // Judge default values.
 const (
 	defaultJudgeTimeoutSecs      = 15
-	defaultJudgeFailAction       = "allow"
+	defaultJudgeFailAction       = "ask"
 	defaultJudgeAskTimeoutSecs   = 300
 	defaultJudgeAskTimeoutAction = "deny"
 )
@@ -582,6 +586,14 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 // page shows it and the sidebar badge lights up. The worker thread blocks just
 // like in a chat session — the user must visit the approvals page to unblock it.
 func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision, toolName string, input []byte) bool {
+	// 一键放行(带时限):启用中直接放行,不进 pending;历史记 decision_source=
+	// "auto_allow"。每次裁决前 AutoAllowStatus 做惰性到期检查,过期自动关闭。
+	// 仅作用于 ask 审批;deny 规则在 guard 的 deny 分支拦截,不经过这里。
+	if i.AutoAllowStatus().Enabled {
+		i.autoAllowApprove(ctx, convID, dec, toolName, input)
+		return true
+	}
+
 	ruleID := dec.RuleID
 	taskID, agentName := taskInfoFromCtx(ctx)
 	taskEmit := taskEmitFromCtx(ctx)

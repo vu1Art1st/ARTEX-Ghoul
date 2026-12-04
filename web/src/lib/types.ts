@@ -246,6 +246,8 @@ export interface Asset {
   status_code?: number;
   content_length?: number;
   page_title?: string;
+  honeypot_score?: number;
+  honeypot_evidence?: string;
   technologies?: string[];
   auth?: Record<string, unknown>[];
   method?: string;
@@ -2200,4 +2202,115 @@ export interface C2Security {
   warnings?: string[];
   notes?: string[];
   policy?: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// 内网作战（/intranet）：拓扑 / 会话（webshell) / 隧道 / 凭据。
+// 形状与后端契约一一对应；Go 侧 nil slice 序列化为 null,api 层统一 arr() 兜底。
+// ---------------------------------------------------------------------------
+
+/** GET /api/intranet/topology 的主机节点。 */
+export interface IntranetNode {
+  id: string;
+  ip: string;
+  segment: string;
+  has_session: boolean;
+  alive_sessions: number;
+  is_callback: boolean;
+}
+
+export interface IntranetEdge {
+  id: string;
+  kind: string;
+  from: string;
+  to: string;
+  state: string;
+}
+
+export interface IntranetSegment {
+  name: string;
+  color_key: string;
+}
+
+export interface IntranetTopology {
+  nodes: IntranetNode[];
+  edges: IntranetEdge[];
+  segments: IntranetSegment[];
+}
+
+/** GET /api/sessions 的会话（webshell）记录。status: alive / dead。 */
+export interface ShellSession {
+  id: string;
+  kind: string;
+  url: string;
+  lang: string;
+  platform: string;
+  host_asset_id: string;
+  status: string;
+  last_beat: string;
+  created_by_task?: number;
+}
+
+export interface SessionExecResult {
+  stdout: string;
+  stderr: string;
+  ms: number;
+  timed_out: boolean;
+  error?: string;
+}
+
+export interface SessionFsEntry {
+  name: string;
+  is_dir: boolean;
+  size: number;
+}
+
+export interface SessionReadResult {
+  content?: string;
+  content_base64?: string;
+  truncated: boolean;
+}
+
+export interface TunnelInfo {
+  id: string;
+  task_id: number;
+  kind: string;
+  state: string;
+  listen_host: string;
+  listen_port: number;
+  target_host?: string;
+  target_port?: number;
+  via_session_id: string;
+  last_check: string;
+  error?: string;
+}
+
+export interface Credential {
+  id: string;
+  cred_type: string;
+  username: string;
+  domain: string;
+  secret_masked: string;
+  source: string;
+  verified: boolean;
+  created_at: string;
+  task_id?: number;
+}
+
+export interface AutoAllowState {
+  enabled: boolean;
+  expires_at: number;
+  remaining_seconds: number;
+}
+
+export interface PendingScopeRow {
+  id: number;
+  task_id: number;
+  kind: string;
+  value: string;
+  status: "pending" | "approved" | "dismissed";
+  hits: number;
+  first_seen: string;
+  last_seen: string;
+  decided_at?: string;
 }

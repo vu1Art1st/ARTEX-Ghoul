@@ -54,9 +54,43 @@ type C2Config struct {
 
 // Config is the on-disk config file shape.
 type Config struct {
-	Database Database `json:"database"`
-	SkillDir string   `json:"skill_dir"`
-	C2       C2Config `json:"c2"`
+	Database           Database `json:"database"`
+	SkillDir           string   `json:"skill_dir"`
+	C2                 C2Config `json:"c2"`
+	CallbackAddr       string   `json:"callback_addr"`
+	TunnelPortRange    string   `json:"tunnel_port_range"`     // 隧道端口池 "min-max"(期 3a)
+	TaskProxyPortRange string   `json:"task_proxy_port_range"` // 按任务 MITM 端口池(期 3b)
+}
+
+// TunnelPortRange resolves the tunnel port pool ("min-max") with precedence:
+// env GHOUL_TUNNEL_PORT_RANGE / ARTEX_TUNNEL_PORT_RANGE > config file > "20000-21000".
+func TunnelPortRange() string {
+	if v := strings.TrimSpace(envcompat.Get("GHOUL_TUNNEL_PORT_RANGE", "ARTEX_TUNNEL_PORT_RANGE")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(Load().TunnelPortRange); v != "" {
+		return v
+	}
+	return "20000-21000"
+}
+
+// TaskProxyEnabled reports whether per-task MITM instances (期 3b) are on.
+// Default on; GHOUL_TASK_PROXY=off/0/false disables.
+func TaskProxyEnabled() bool {
+	v := strings.TrimSpace(envcompat.Get("GHOUL_TASK_PROXY", "ARTEX_TASK_PROXY"))
+	return !(strings.EqualFold(v, "off") || v == "0" || strings.EqualFold(v, "false"))
+}
+
+// TaskProxyPortRange resolves the per-task MITM port pool with precedence:
+// env GHOUL_TASK_PROXY_PORT_RANGE > config file > "21100-21199".
+func TaskProxyPortRange() string {
+	if v := strings.TrimSpace(envcompat.Get("GHOUL_TASK_PROXY_PORT_RANGE", "ARTEX_TASK_PROXY_PORT_RANGE")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(Load().TaskProxyPortRange); v != "" {
+		return v
+	}
+	return "21100-21199"
 }
 
 // BaseDir is the directory that anchors all runtime artifacts (config.json and
@@ -69,6 +103,18 @@ type Config struct {
 // (cache hit → run from $GOCACHE/.../...-d). We detect both and fall back to the
 // current working directory so dev artifacts (data/, transcripts) and config
 // resolve against the project dir, not the throwaway binary's location.
+// CallbackAddr resolves the address reverse shells and tunnels dial back to
+// (platform listener). Precedence: env GHOUL_CALLBACK_ADDR / ARTEX_CALLBACK_ADDR >
+// config file (callback_addr). Empty means the feature is unavailable.
+//
+// Ported from vu1Art1st/artex-ymh@48adc7f config/config.go.
+func CallbackAddr() string {
+	if v := strings.TrimSpace(envcompat.Get("GHOUL_CALLBACK_ADDR", "ARTEX_CALLBACK_ADDR")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(Load().CallbackAddr)
+}
+
 func BaseDir() string {
 	exe, err := os.Executable()
 	if err != nil {

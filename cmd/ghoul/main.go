@@ -51,6 +51,11 @@ func main() {
 }
 
 func run() int {
+	// `ghoul doctor` 部署预检:只读检查,在解析服务 flag / 起任何子系统之前分流。
+	if len(os.Args) > 1 && os.Args[1] == "doctor" {
+		return runDoctor(os.Args[2:])
+	}
+
 	var (
 		addr    = flag.String("addr", ":8787", "HTTP listen address")
 		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "runtime data directory (default: data/ next to the executable)")
@@ -113,9 +118,15 @@ func run() int {
 	}
 	log.Printf("[config] skill 目录: %s", skillDir)
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
+	srv.SetStageBaseURL(*addr)
+	// 伪装门控：最外层，先于 basic auth / JWT；未开启时是 nil 直通。
+	gate, gerr := server.NewGate(*addr, *dataDir, config.BaseDir())
+	if gerr != nil {
+		log.Fatalf("gate: %v", gerr)
+	}
 	httpSrv := &http.Server{
 		Addr:              *addr,
-		Handler:           srv.Handler(),
+		Handler:           gate.Wrap(srv.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

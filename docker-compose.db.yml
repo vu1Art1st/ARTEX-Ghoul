@@ -1,0 +1,26 @@
+# 仅 PostgreSQL 的部署单元：原生 Ghoul 二进制连接本容器，应用本身不在 Docker 里。
+# 启动：docker compose -f docker-compose.db.yml up -d
+# 首次启动前：sudo install -d -o 70 -g 70 -m 700 pgdata
+#   （postgres:16-alpine 的 postgres 用户是 uid/gid 70，宿主 bind 目录必须对齐）
+name: ghoul-db
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ghoul}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-ghoul}
+    ports:
+      # 只绑回环：原生 Ghoul 在同一台机器的 127.0.0.1 上连接，不对局域网暴露。
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # 数据目录留在项目根，便于整目录打包/回滚；不要与主 compose 的 pgdata 同时使用。
+      - ./pgdata:/var/lib/postgresql/data
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ghoul} -d ${POSTGRES_DB:-ghoul}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped

@@ -309,6 +309,20 @@ func (t *Traffic) ProxyAddr() string {
 	return "http://" + t.addr
 }
 
+// ProxyAddrRedacted is ProxyAddr with credentials masked. Ghoul's MITM has no
+// proxy auth yet, so it is currently identical; logs must use this accessor so
+// adding auth later cannot leak secrets through log lines.
+func (t *Traffic) ProxyAddrRedacted() string { return t.ProxyAddr() }
+
+// UpstreamProxy returns the currently configured global egress proxy URL ("" =
+// direct). Used by task-proxy upstream selection and tests.
+func (t *Traffic) UpstreamProxy() string {
+	if u := t.upstream.Load(); u != nil {
+		return u.String()
+	}
+	return ""
+}
+
 // SetUpstreamProxy points every captured request at a global egress proxy
 // (http/https/socks5, optional user:pass in the URL). An empty raw string clears
 // it, restoring direct dialing. The change is atomic and takes effect on the next
@@ -368,7 +382,13 @@ func (t *Traffic) Close() error {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
 	t.reaping.Wait()
-	return t.db.Close()
+	// Close the listener too: without this the MITM port stays bound after
+	// Close (task proxy teardown / shutdown), so a relaunch can't rebind it.
+	err := t.proxy.Close()
+	if derr := t.db.Close(); err == nil {
+		err = derr
+	}
+	return err
 }
 
 // stopping reports whether Close has been called. A nil channel (the zero value)

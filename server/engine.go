@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agent/chainskel"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/harness"
@@ -97,12 +98,13 @@ type Engine struct {
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
-	started  sync.Map // taskID -> bool, so Run is idempotent per task
-	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
-	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
-	paused   sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
-	deleting sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
-	dropCnt  sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
+	started    sync.Map // taskID -> bool, so Run is idempotent per task
+	lastAct    sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
+	p0Reported sync.Map // taskID -> *sync.Map(intentID -> bool), P0 未领取只上报一次 (intent_watchdog.go)
+	llmCalls   sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
+	paused     sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	deleting   sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	dropCnt    sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
@@ -540,6 +542,12 @@ type steerHooks struct {
 	limit int
 	// label 形如 "worker-1 · #42"，只用于日志。
 	label string
+	// det 是同响应停滞检测器（chains L1）：PostToolUse 喂入每步 tool_result，
+	// 判定「信息梯度为零」后经 PreToolUse drain 注入转向指令。指针、建在重跑循环
+	// 外，一条意图的冷却/上限跨重跑共享。nil = 关闭。
+	det *agent.StuckDetector
+	// onStuck 在检测器触发时回调（写 system activity + hint 挂探索图）。
+	onStuck func(ev *agent.StuckEvent)
 	// repeats detects the exact same tool call repeated back-to-back. nil keeps
 	// the historical behavior.
 	repeats *repeatTracker
@@ -637,6 +645,16 @@ func steerMatchesCurrentAction(msg, tool string, input []byte) bool {
 }
 
 func (h steerHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	// chains L1:每步 tool_result 先喂停滞检测器（纯函数，~0 成本）；触发时注入消息
+	// 已由检测器排入 pending（下一次 PreToolUse drain），这里只负责留痕回调。
+	if h.det != nil {
+		if ev := h.det.Observe(name, string(result), isErr); ev != nil {
+			log.Printf("[work %s] 停滞检测触发（%s，连续 %d 次，签名 %s，第 %d 次）", h.label, ev.Kind, ev.Count, ev.Signature, ev.N)
+			if h.onStuck != nil {
+				h.onStuck(ev)
+			}
+		}
+	}
 	if h.inner != nil {
 		h.inner.PostToolUse(ctx, name, input, result, isErr)
 	}
@@ -691,6 +709,19 @@ func (e *Engine) KillWork(intentID int64) error {
 		return fmt.Errorf("意图 %d 当前没有运行中的 work（可能已结束或未被领取）", intentID)
 	}
 	run.cancel(agent.AbortKilledByPlanner)
+	return nil
+}
+
+// KillWorkAs cancels in-flight work with a caller-supplied abort cause (mainagent
+// kill_work vs planner kill_work), so the terminal reason distinguishes who acted.
+func (e *Engine) KillWorkAs(intentID int64, cause *agent.AbortCause) error {
+	e.workMu.Lock()
+	run := e.work[intentID]
+	e.workMu.Unlock()
+	if run == nil {
+		return fmt.Errorf("意图 %d 当前没有运行中的 work（可能已结束或未被领取）", intentID)
+	}
+	run.cancel(cause)
 	return nil
 }
 
@@ -866,6 +897,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	// 触发第一轮规划。之后每次唤醒(边沿/心跳)都重臂 = 距上次任意规划触发的时长。
 	heartbeat := time.NewTimer(interval)
 	defer heartbeat.Stop()
+	p0tick := time.NewTicker(p0WatchInterval)
+	defer p0tick.Stop()
 
 	// runRound 跑一轮规划(含 debounce 合并 + 各 guard)。src 仅用于日志区分触发来源。
 	runRound := func(src string) {
@@ -969,6 +1002,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case <-heartbeat.C:
 			// 周期兜底:死锁兜底 + 唤醒去监督飞行中的 worker(steer/kill) + 周期复查。
 			runRound("heartbeat")
+		case <-p0tick.C:
+			// P0 意图超时未领取上报(只写 hint,不触发 LLM),见 intent_watchdog.go。
+			e.reportOverdueP0Intents(t)
 		}
 		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
 		resetPlannerTimer(heartbeat, interval)
@@ -1090,6 +1126,22 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		repeats: newRepeatTracker(),
 		idle:    idle,
 		cancel:  workCancel,
+	}
+	// chains L1 停滞检测器：建在 model_error 重跑循环外，冷却/上限按「这条意图」计。
+	hooks.det = agent.NewStuckDetector(agent.DefaultStuckConfig())
+	// chains L3 → L1：停滞触发时附类别化转向建议（按意图 chain_tags）。
+	hooks.det.PivotHint = chainskel.PivotHintsForIntent(intent.Payload, 3)
+	hooks.onStuck = func(ev *agent.StuckEvent) {
+		taskEmit(db.Activity{Kind: "system", Tool: ev.Tool,
+			Summary: fmt.Sprintf("停滞检测：连续 %d 次同质响应（%s，签名 %s）", ev.Count, ev.Kind, ev.Signature),
+			Detail:  agent.StuckIntervention(*ev)})
+		if t.Store != nil {
+			if _, err := t.Store.AddNode(db.KindHint, map[string]any{"text": fmt.Sprintf(
+				"【停滞检测】意图 #%d 的 worker 连续 %d 次同质/相似失败响应（签名 %s，工具 %s），信息梯度为零，平台已注入转向指令（第 %d 次）。规划时请避开同轴方向（换参数/信道/漏洞类/入口），或确认该方向已榨干再收尾。",
+				iid, ev.Count, ev.Signature, ev.Tool, ev.N)}, 0, "active", "system", nil); err != nil {
+				log.Printf("[work %s] 停滞检测 hint 写图失败： %v", label, err)
+			}
+		}
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	e.BeginLLMCall(t.ID)

@@ -460,7 +460,13 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 	if _, err = s.m.traffic.DeleteHost("evidence.local"); err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.toolUpdateFindingReport().Call(ctx, json.RawMessage(fmt.Sprintf(`{"finding_id":%d,"evidence_version":1,"report":"## 证据报告\n\n证据 #%d：已验证完整请求响应"}`, f.NodeID, list.Bindings[0].ID)), nil)
+	// 交付结构门禁要求报告含固定章节；用契约测试的合法报告模板，避免用旧格式断言新规则。
+	reportBody, _ := json.Marshal(map[string]any{
+		"finding_id":       f.NodeID,
+		"evidence_version": 1,
+		"report":           validHTTPDeliveryReport(fmt.Sprintf("证据 #%d：已验证完整请求响应", list.Bindings[0].ID)),
+	})
+	result, err := s.toolUpdateFindingReport().Call(ctx, json.RawMessage(reportBody), nil)
 	if err != nil || result.IsError {
 		t.Fatal(result, err)
 	}

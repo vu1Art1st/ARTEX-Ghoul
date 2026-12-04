@@ -93,6 +93,31 @@ func DSN() (dsn, source string, err error) {
 	return config.PostgresDSN()
 }
 
+// Probe is the read-only connectivity check used by `ghoul doctor`: it pings the
+// database (5s budget) and reports the number of configured LLM profiles. It
+// never runs migrations or seeds, so it is safe before first startup. A missing
+// llm_profiles table is reported as (-1, nil) so doctor can tell "reachable but
+// not initialized" apart from "unreachable".
+//
+// Ported from vu1Art1st/artex-ymh@48adc7f db/db.go.
+func Probe(dsn string) (int, error) {
+	sqlDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return -1, err
+	}
+	defer sqlDB.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		return -1, err
+	}
+	var n int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM llm_profiles`).Scan(&n); err != nil {
+		return -1, nil
+	}
+	return n, nil
+}
+
 // DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
 type DB struct{ *sql.DB }
@@ -206,6 +231,14 @@ var builtinAgents = []builtinAgent{
 	{"worker", "执行", "worker", "领取一条意图执行，把发现的事实/漏洞写回知识图谱后停止。", []promptVar{
 		{"ProxyAddr", "记录代理地址(驱动 if 双文案)", "127.0.0.1:8080", "runtime"},
 		{"WorkerName", "worker 自我标识(可选)", "worker-1", "runtime"},
+		{"Intranet", "是否内网期(有立足点会话/活跃隧道)", "true", "runtime"},
+	}, false, nil},
+	// worker.intranet：期 4 内网期 worker 提示词变体——不是独立 agent，只是 worker
+	// 正文的 DB 覆盖槽位（有立足点/隧道的任务渲染时优先取它，见 agent.renderSystemVariant）。
+	{"worker.intranet", "执行·内网", "worker", "worker 的内网期提示词变体：任务存在立足点会话/活跃隧道时代替 worker 正文。", []promptVar{
+		{"ProxyAddr", "记录代理地址(驱动 if 双文案)", "127.0.0.1:8080", "runtime"},
+		{"WorkerName", "worker 自我标识(可选)", "worker-1", "runtime"},
+		{"Intranet", "是否内网期(有立足点会话/活跃隧道)", "true", "runtime"},
 	}, false, nil},
 	// Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
 	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},

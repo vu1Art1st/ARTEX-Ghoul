@@ -97,7 +97,12 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 		t.Fatal("Planner missed runtime guidance")
 	}
 	report := workflowTool(t, tools, "report_finding")
-	result := workflowCall(t, ctx, report, map[string]any{"vulnclass": "TEST", "severity": "low", "summary": "Planner handoff fixture", "evidence_hint_id": hints.IDs[0]}, false)
+	result := workflowCall(t, ctx, report, map[string]any{
+		"vulnclass": "TEST", "severity": "low", "summary": "Planner handoff fixture",
+		// evidence 是代码强制的上报门槛（先于 evidence_hint_id 解析），fixture 必须给真实材料。
+		"evidence":         "GET /admin?id=1 HTTP/1.1\nHost: target.test\n\nHTTP/1.1 200 OK\n\n{\"id\":1,\"role\":\"admin\"}",
+		"evidence_hint_id": hints.IDs[0],
+	}, false)
 	var recorded db.RecordedFinding
 	if err := json.Unmarshal([]byte(strings.SplitN(result, "\n", 2)[1]), &recorded); err != nil {
 		t.Fatal(err)
@@ -166,7 +171,11 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	workflowCall(t, ctx, bind, input, true)
 	// Turning binding off must still save a confirmed finding from an already
 	// assembled tool, even if the model sends the old optional evidence fields.
-	offResult := workflowCall(t, ctx, report, map[string]any{"vulnclass": "TEST", "severity": "low", "summary": "off", "evidence_hint_id": hints.IDs[0]}, false)
+	offResult := workflowCall(t, ctx, report, map[string]any{
+		"vulnclass": "TEST", "severity": "low", "summary": "off",
+		"evidence":         "GET /api/off HTTP/1.1\nHost: target.test\n\nHTTP/1.1 200 OK\n\n{\"ok\":false}",
+		"evidence_hint_id": hints.IDs[0],
+	}, false)
 	var offRecord struct {
 		db.RecordedFinding
 		EvidenceStatus string `json:"evidence_status"`
@@ -178,15 +187,19 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	if offRecord.FindingID <= 0 || len(offRecord.Traffic.Bindings) != 0 || offRecord.EvidenceStatus != "not_bound" || !strings.Contains(offRecord.EvidenceNote, "已关闭") {
 		t.Fatal("disabled binding discarded finding or bound evidence", offResult)
 	}
-	workflowCall(t, ctx, report, map[string]any{"vulnclass": "TCP", "severity": "low", "summary": "no packet needed"}, false)
+	workflowCall(t, ctx, report, map[string]any{
+		"vulnclass": "TCP", "severity": "low", "summary": "no packet needed",
+		"evidence": "nmap -sV -p 3306 target.test\n3306/tcp open  mysql  MySQL 5.7.42",
+	}, false)
 	if notices != 3 {
 		t.Fatal("optional no-packet report failed")
 	}
 	workflowCall(t, ctx, s.toolGetFindingTraffic(), map[string]any{"finding_id": recorded.FindingID}, false)
 	tools, def, closeTools := agent.AugmentTools(ctx, "planner", ts.PlannerTools())
 	defer closeTools()
-	if def.FindingGuidance != "" {
-		t.Fatal("disabled feature still injects guidance")
+	// 证据纪律是常驻固定文本；关闭的自动绑定工作流不应再出现。
+	if strings.Contains(def.FindingGuidance, "报告前自动关联流量") || strings.Contains(def.FindingGuidance, "绑定成功后重新调用") {
+		t.Fatal("disabled feature still injects auto-binding guidance")
 	}
 	for _, tool := range tools {
 		if tool.Name() == "bind_finding_traffic" {
@@ -318,7 +331,8 @@ func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 	}
 	off, offDef, closeOff := agent.AugmentTools(ctx, "reporter", nil)
 	defer closeOff()
-	if offDef.FindingGuidance != "" {
+	// 关闭自动绑定时仍会返回「证据纪律」固定文本；不该出现的是自动绑定/交接工作流。
+	if strings.Contains(offDef.FindingGuidance, "报告前自动关联流量") || strings.Contains(offDef.FindingGuidance, "绑定成功后重新调用") {
 		t.Fatal("off reporter still receives auto-binding guidance")
 	}
 	for _, tool := range off {

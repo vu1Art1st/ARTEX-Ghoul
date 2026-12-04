@@ -50,7 +50,7 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	PromptOverride = func(k string) (string, bool) {
 		return "{{if .ProxyAddr}}走代理 {{.ProxyAddr}}{{else}}手动{{end}}", true
 	}
-	recording := workerSystem("127.0.0.1:8080", "/ca.pem", "/data", "/data")
+	recording := workerSystem("127.0.0.1:8080", "/ca.pem", "/data", "/data", false)
 	if !strings.HasPrefix(recording, "走代理 127.0.0.1:8080") {
 		t.Fatalf("worker proxy branch body: %q", recording)
 	}
@@ -65,18 +65,31 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	}
 	// Egress proxy set but capture OFF (no CA): the ProxyAddr template branch still
 	// renders, but the trafficTool block must NOT — those tools are not registered.
-	egressOnly := workerSystem("127.0.0.1:8080", "", "/data", "/data")
+	egressOnly := workerSystem("127.0.0.1:8080", "", "/data", "/data", false)
 	if !strings.HasPrefix(egressOnly, "走代理 127.0.0.1:8080") {
 		t.Fatalf("worker egress-only branch body: %q", egressOnly)
 	}
 	if strings.Contains(egressOnly, "traffic_search") {
 		t.Fatalf("worker without recording must NOT inject trafficTool: %q", egressOnly)
 	}
-	noProxy := workerSystem("", "", "/data", "/data")
+	noProxy := workerSystem("", "", "/data", "/data", false)
 	if !strings.HasPrefix(noProxy, "手动") {
 		t.Fatalf("worker no-proxy branch body: %q", noProxy)
 	}
 	if strings.Contains(noProxy, "traffic_search") {
 		t.Fatalf("worker without proxy must NOT inject trafficTool: %q", noProxy)
+	}
+	// 内网期变体:正文切 worker.intranet + 代码固定内网红线尾。
+	// 上面安装的 PromptOverride 对任意 key 都返回同一段测试正文,会遮蔽
+	// worker.intranet 的内置正文;先还原真实链再断言内置变体。
+	PromptOverride = nil
+	intranet := workerSystem("", "", "/data", "/data", true)
+	if !strings.Contains(intranet, "内网红线（不可编辑）") {
+		t.Fatalf("worker intranet variant missing code-owned rules tail: %q", intranet)
+	}
+	// 正文纪律随 "worker.intranet" 种子入库；没有 DB 覆盖时正文回退 worker 链，
+	// 但种子本身必须包含内网期纪律，保证新库 seed 后立即生效。
+	if seed := BuiltinPromptSeeds()["worker.intranet"]; !strings.Contains(seed, "内网期纪律") {
+		t.Fatalf("worker.intranet seed missing discipline: %q", seed)
 	}
 }

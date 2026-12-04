@@ -52,6 +52,20 @@ func renderSystem(agentKey, def string, vars any) string {
 	return def
 }
 
+// renderSystemVariant renders the "<base>.<variant>" prompt when the DB/override
+// defines it, falling back to the base prompt chain (so an old DB without the
+// variant row still renders). Used by worker.intranet.
+func renderSystemVariant(base, variant, def string, vars any) string {
+	if PromptOverride != nil {
+		if t, ok := PromptOverride(base + "." + variant); ok && t != "" {
+			if out, err := renderTmpl(t, vars); err == nil {
+				return out
+			}
+		}
+	}
+	return renderSystem(base, def, vars)
+}
+
 func renderTmpl(tmpl string, vars any) (string, error) {
 	t, err := template.New("p").Option("missingkey=error").Parse(tmpl)
 	if err != nil {

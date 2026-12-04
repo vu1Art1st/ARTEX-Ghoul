@@ -28,6 +28,21 @@ func TestSharedAssetMetadataAndContentAPI(t *testing.T) {
 	}
 	defer pg.Close()
 	root := t.TempDir()
+	// shared 资产版本目录会被设为只读（证据不可变）；t.TempDir 的 RemoveAll 在非 root
+	// 下无法 unlink 只读目录里的文件。注册在 TempDir 之后 → 清理前先恢复可写。
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			} else {
+				_ = os.Chmod(p, 0o644)
+			}
+			return nil
+		})
+	})
 	svc, err := shared.New(root, pg)
 	if err != nil {
 		t.Fatal(err)

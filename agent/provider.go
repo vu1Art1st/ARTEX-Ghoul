@@ -283,7 +283,13 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return llm.NewProvider(lc)
+	p, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	// 整体墙钟:覆盖含 SDK 重试与流式全程的单次逻辑调用(见 calltimeout.go)。
+	// 包在 recorder(llmrec.Wrap)之内,超时会带 status=error 落进 llm_usage。
+	return wrapCallTimeout(p, c), nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,

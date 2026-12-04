@@ -325,6 +325,7 @@ I1 建立基线后，以下指标进入每批回归：
 | --- | --- | --- |
 | `ARTEX_MANUAL_MIGRATION.md` | `docs/migration/artex-manual-migration.md` | 保留，用户迁移指引 |
 | `GHOUL_LD_ABSORPTION_PLAN.md` | `docs/plans/artex-ld-workflow.md` | 纳入 I2/I3 详细设计 |
+| —（新增） | `docs/plans/ymh-absorption.md` | 外部二开增量吸收账本（artex-ymh），进行中；完成后归档来源仓库 |
 | `HOST_ENV_SHARED_SPACE.md` | `docs/architecture/host-env-shared-space.md` | 当前能力说明 |
 | `WEBSHELL_MANAGEMENT_PLAN.md` | `docs/plans/webshell-management.md` | 纳入 I4/I6/I7 详细设计 |
 | `WEBSHELL_RESEARCH_NOTES.md` | `docs/research/webshell-survey.md` | 调研依据 |

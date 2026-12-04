@@ -107,6 +107,33 @@ const TABS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: "endpoint", label: "接口", icon: LinkIcon },
 ];
 
+// 批 6 L1 蜜罐静态签名徽标:score≥0.9 红色"蜜罐"、其余 >0 黄色"疑似"、0 不显示;
+// hover 显示命中签名证据(honeypot_evidence 为 JSON 数组文本,解析失败按原文展示)。
+function HoneypotBadge({ score, evidence }: { score?: number; evidence?: string }) {
+  if (!score || score <= 0) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  let sigs = evidence || "";
+  try {
+    const arr = JSON.parse(evidence || "[]") as unknown;
+    if (Array.isArray(arr) && arr.length > 0) sigs = arr.join("\n");
+  } catch {
+    /* 证据非 JSON 数组时按原文展示 */
+  }
+  const high = score >= 0.9;
+  return (
+    <span
+      title={`蜜罐评分 ${score.toFixed(2)}\n命中签名:\n${sigs}`}
+      className={cn(
+        "inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+        high ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700",
+      )}
+    >
+      {high ? "蜜罐" : "疑似"}
+    </span>
+  );
+}
+
 export default function AssetsPage() {
   const [rows, setRows] = React.useState<Asset[]>([]);
   const [total, setTotal] = React.useState(0);
@@ -644,7 +671,10 @@ export default function AssetsPage() {
                     )}
                   </TableCell>
                   <TableCell className="max-w-[12rem] truncate text-xs" title={a.page_title}>
-                    {a.page_title || "—"}
+                    <span className="inline-flex items-center gap-1">
+                      <HoneypotBadge score={a.honeypot_score} evidence={a.honeypot_evidence} />
+                      {a.page_title || "—"}
+                    </span>
                   </TableCell>
                   <TableCell>
                     <Chips items={a.technologies ?? []} />
