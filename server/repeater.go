@@ -32,6 +32,9 @@ type repeaterRequest struct {
 	HTTPVersion        string            `json:"http_version"`
 	Headers            map[string]string `json:"headers"`
 	Body               string            `json:"body"`
+	// UseRecordingProxy 由前端固定传 false；显式要求录制代理时明确拒绝，而不是静默忽略。
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/repeater.go（v0.4.4）。
+	UseRecordingProxy  bool              `json:"use_recording_proxy"`
 	InsecureSkipVerify bool              `json:"insecure_skip_verify"`
 }
 
@@ -108,6 +111,11 @@ func (s *Server) repeaterSend(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateRepeaterRequest(input repeaterRequest) (*url.URL, string, error) {
+	// 录制代理对 Repeater 不可用：走任务授权范围内的直连，避免请求经代理被改写或记录。
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/repeater.go（v0.4.4）。
+	if input.UseRecordingProxy {
+		return nil, "", fmt.Errorf("recording proxy is unavailable for Repeater; use a direct scoped connection")
+	}
 	if !httpguts.ValidHeaderFieldName(input.Method) || input.Method == "CONNECT" {
 		return nil, "", fmt.Errorf("invalid or unsupported HTTP method")
 	}

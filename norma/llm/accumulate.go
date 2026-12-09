@@ -40,7 +40,13 @@ func (a *Accumulator) Add(ev StreamEvent) {
 		}
 		a.thinkBuf.WriteString(ev.Text)
 	case SEThinkingSignature:
-		a.thinkSig = ev.Text
+		// Ported from sharenjun/ARTEX-main@cf084b8 norma/llm/accumulate.go（B1）：
+		// 签名可能分多帧到达，覆盖会丢掉前面的帧；签名帧也可能先于思考文本到达。
+		if a.thinkBuf == nil {
+			a.flushText()
+			a.thinkBuf = &strings.Builder{}
+		}
+		a.thinkSig += ev.Text
 	case SEToolUseStart:
 		a.flushText()
 		a.flushThinking()
@@ -72,7 +78,7 @@ func (a *Accumulator) flushText() {
 
 func (a *Accumulator) flushThinking() {
 	if a.thinkBuf != nil {
-		if s := a.thinkBuf.String(); s != "" {
+		if s := a.thinkBuf.String(); s != "" || a.thinkSig != "" {
 			a.blocks = append(a.blocks, ContentBlock{
 				Type:      BlockThinking,
 				Thinking:  s,

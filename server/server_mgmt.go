@@ -1062,15 +1062,6 @@ func (s *Server) fsMissingSkills(w http.ResponseWriter, r *http.Request) {
 }
 
 // cleanStrs trims each string and drops empties.
-func cleanStrs(in []string) []string {
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
 
 func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -1176,82 +1167,8 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// rewriteSkillFrontmatter parses the SKILL.md YAML frontmatter and replaces the
-// fields given as non-nil pointers. The instruction body (after the closing ---) is
-// preserved verbatim. Returns an error if the file has no recognisable frontmatter.
-func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, license, compatibility *string) ([]byte, error) {
-	lines := strings.Split(string(content), "\n")
-	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
-		return nil, fmt.Errorf("SKILL.md has no YAML frontmatter")
-	}
-	fmEnd := -1
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
-			fmEnd = i
-			break
-		}
-	}
-	if fmEnd < 0 {
-		return nil, fmt.Errorf("SKILL.md frontmatter is not closed")
-	}
-	// Collect existing key → value from frontmatter (preserve unknown keys)
-	type kv struct{ k, v string }
-	var pairs []kv
-	for _, l := range lines[1:fmEnd] {
-		if idx := strings.IndexByte(l, ':'); idx >= 0 {
-			pairs = append(pairs, kv{strings.TrimSpace(l[:idx]), strings.TrimSpace(l[idx+1:])})
-		} else if strings.TrimSpace(l) != "" {
-			pairs = append(pairs, kv{"", l}) // preserve non-key lines verbatim
-		}
-	}
-	// Apply updates (nil pointer = no change)
-	applyStr := func(key string, val *string) {
-		if val == nil {
-			return
-		}
-		for i, p := range pairs {
-			if p.k == key {
-				pairs[i].v = strings.TrimSpace(*val)
-				return
-			}
-		}
-		pairs = append(pairs, kv{key, strings.TrimSpace(*val)})
-	}
-	applyStr("description", description)
-	applyStr("license", license)
-	applyStr("compatibility", compatibility)
-	if mcps != nil {
-		cleaned := cleanStrs(*mcps)
-		// Remove existing mcps line
-		filtered := pairs[:0]
-		for _, p := range pairs {
-			if p.k != "mcps" {
-				filtered = append(filtered, p)
-			}
-		}
-		pairs = filtered
-		if len(cleaned) > 0 {
-			pairs = append(pairs, kv{"mcps", strings.Join(cleaned, ", ")})
-		}
-	}
-	// Reconstruct
-	var sb strings.Builder
-	sb.WriteString("---\n")
-	for _, p := range pairs {
-		if p.k == "" {
-			sb.WriteString(p.v)
-		} else {
-			fmt.Fprintf(&sb, "%s: %s", p.k, p.v)
-		}
-		sb.WriteByte('\n')
-	}
-	sb.WriteString("---\n")
-	// Body (lines after closing ---)
-	if fmEnd+1 < len(lines) {
-		sb.WriteString(strings.Join(lines[fmEnd+1:], "\n"))
-	}
-	return []byte(sb.String()), nil
-}
+// legacy: 旧的按行改写实现已删除——它会破坏块值/列表并让不可读的元数据"改写成功"。
+// 现由 skill_frontmatter.go（Ported from sharenjun/ARTEX-main@cf084b8）用 YAML 语义接管。
 
 // zip-upload safety caps (defeat zip bombs / runaway archives).
 const (
@@ -1261,27 +1178,7 @@ const (
 	maxSkillEntries    = 4000      // max files in the archive
 )
 
-// skillNameFromFrontmatter extracts the `name:` value from a SKILL.md's YAML
-// frontmatter (the block between the first two `---` lines). "" if absent.
-func skillNameFromFrontmatter(md []byte) string {
-	lines := strings.Split(string(md), "\n")
-	inFM := false
-	for _, ln := range lines {
-		t := strings.TrimSpace(ln)
-		if t == "---" {
-			if !inFM {
-				inFM = true
-				continue
-			}
-			break // end of frontmatter
-		}
-		if inFM && strings.HasPrefix(t, "name:") {
-			v := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
-			return strings.Trim(v, `"'`) // name: "中文技能" 也认
-		}
-	}
-	return ""
-}
+// skillNameFromFrontmatter 已随 skill_frontmatter.go 一并移植（实现逐字节相同）。
 
 // fsUploadSkill installs a skill from an uploaded .zip. The archive must contain a
 // SKILL.md (at the root or under a single top-level dir); the skill name is taken

@@ -70,6 +70,9 @@ func preview(s string, n int) string {
 // 收场的 work 不是「试过没做完」也不是真失败，而是外部抖动。默认把它当永久
 // blocked 会白丢一条意图，所以这里对该终态额外重跑几次，每次之间退避一下，给
 // provider 恢复的时间；重试期间若被暂停/终止/取消则立即让位给对应分支处理。
+// completionRetryInterval 是收官失败后退避重试的轮询间隔（源侧同值 2s）。
+const completionRetryInterval = 2 * time.Second
+
 const (
 	modelErrorRetries      = 2               // model_error 收场后额外重试的次数
 	modelErrorRetryBackoff = 3 * time.Second // 每次重试前的退避
@@ -140,17 +143,27 @@ type Engine struct {
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
-	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
-	deadline     sync.Map // taskID -> int64 unix, 绝对截止时刻(首次运行时盖章;0/缺省=不限)
-	stamped      sync.Map // taskID -> bool, first_run_at 是否已盖章(本进程内只盖一次)
-	inflight     sync.Map // taskID -> *int64, 在跑的 planner.Plan + worker.Execute 计数(用于 drain)
-	coordStarted sync.Map // taskID -> bool, deadline 协调器是否已启动(Run/reload 去重)
+	settling sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：收官终验期
+	// 的宿主结算控制器（可向在跑的 planner/worker 发"请收尾"信号）与完成运行台账。
+	execSettlement   map[string]*harness.SettlementController
+	execControllers  map[string][]*harness.SettlementController // 含已取消但回调仍在退出的批次
+	completionMu     sync.Mutex
+	completing       sync.Map // taskID -> *completionRun；同时充当执行准入门
+	completionReplan sync.Map // taskID -> 被驳回的终验理由，交给下一轮常规规划
+	deadline         sync.Map // taskID -> int64 unix, 绝对截止时刻(首次运行时盖章;0/缺省=不限)
+	stamped          sync.Map // taskID -> bool, first_run_at 是否已盖章(本进程内只盖一次)
+	inflight         sync.Map // taskID -> *int64, 在跑的 planner.Plan + worker.Execute 计数(用于 drain)
+	coordStarted     sync.Map // taskID -> bool, deadline 协调器是否已启动(Run/reload 去重)
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
 	// (for example an exhausted failover chain) — there is no global-pair fallback.
 	resolve              func(t *Task) (*agent.Planner, *agent.Worker)
 	resolveAuthoritative bool
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B6）：按稳定槽位
+	// （work#N）解析专用 worker runtime；未设置时退回任务级单 worker（原行为）。
+	resolveWorker func(t *Task, name string) *agent.Worker
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
@@ -180,7 +193,22 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 // for it (a long worker.Execute would otherwise keep going until it finishes).
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：暂停时同时撤销
+	// 正在进行的收官终验（completing 为空时是 no-op）。
+	e.cancelCompletionRun(taskID)
 	e.cancelExec(taskID, cause)
+}
+
+// cancelCompletionRun 撤销某任务正在进行的收官终验运行（无则 no-op）。
+// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）。
+func (e *Engine) cancelCompletionRun(taskID string) {
+	e.completionMu.Lock()
+	defer e.completionMu.Unlock()
+	if value, ok := e.completing.Load(taskID); ok {
+		if run, ok := value.(*completionRun); ok {
+			run.cancel()
+		}
+	}
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -195,6 +223,9 @@ func (e *Engine) BeginDelete(taskID string) bool {
 	}
 	e.paused.Store(taskID, true)
 	e.deleteMu.Unlock()
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：删除同样撤销在跑
+	// 的收官终验（锁序 deleteMu → completionMu，与 completeTask 内一致）。
+	e.cancelCompletionRun(taskID)
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
 	return true
 }
@@ -269,7 +300,12 @@ func (e *Engine) StopTask(taskID string) {
 	}
 	delete(e.execCancel, taskID)
 	delete(e.execCtx, taskID)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：任务终态时清掉
+	// 结算控制器与完成台账，避免跨任务生命周期串味。
+	delete(e.execSettlement, taskID)
+	delete(e.execControllers, taskID)
 	e.execMu.Unlock()
+	e.completionReplan.Delete(taskID)
 
 	e.runtimeMu.Lock()
 	if e.runtimes[taskID] == rt {
@@ -318,6 +354,11 @@ func (e *Engine) Resume(t *Task) {
 	if e.IsDeleting(t.ID) {
 		return
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：收官失败被隔离
+	// （旧执行未退出）时禁止复活——已有结果可能仍在保存。completing 恒空时 no-op。
+	if e.completionStalled(t.ID) {
+		return
+	}
 	e.paused.Delete(t.ID)
 	t.Notify()
 }
@@ -337,6 +378,23 @@ func (e *Engine) execContextFor(parent context.Context, taskID string) context.C
 		return c
 	}
 	c, cancel := context.WithCancelCause(parent)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：每个执行批次登记
+	// 宿主结算控制器；任务已进入收官终验时立刻请求收尾。开关关闭时不登记，行为与移植前一致。
+	if completionReviewEnabled() {
+		control := harness.NewSettlementController()
+		if e.isCompleting(taskID) {
+			control.Request()
+		}
+		if e.execSettlement == nil {
+			e.execSettlement = map[string]*harness.SettlementController{}
+		}
+		if e.execControllers == nil {
+			e.execControllers = map[string][]*harness.SettlementController{}
+		}
+		e.execControllers[taskID] = append(e.execControllers[taskID], control)
+		e.execSettlement[taskID] = control
+		c = harness.WithSettlementController(c, control)
+	}
 	e.execCtx[taskID] = c
 	e.execCancel[taskID] = cancel
 	return c
@@ -808,6 +866,22 @@ func (e *Engine) SetAuthoritativeAgentResolver(fn func(t *Task) (*agent.Planner,
 	e.resolveAuthoritative = true
 }
 
+// SetWorkerResolver selects a dedicated runtime for each stable work#N slot.
+// Called once at startup before task loops start.
+// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B6）。
+func (e *Engine) SetWorkerResolver(fn func(t *Task, name string) *agent.Worker) {
+	e.resolveWorker = fn
+}
+
+// workerSnapshotFor 优先用槽位解析器（多模型池）；未设置时退回任务级单 worker。
+func (e *Engine) workerSnapshotFor(t *Task, name string) *agent.Worker {
+	if e.resolveWorker != nil {
+		return e.resolveWorker(t, name)
+	}
+	_, worker := e.snapshotFor(t)
+	return worker
+}
+
 // snapshotFor returns the planner/worker a task should run on, from the task-router
 // resolver. nil,nil means the task is deliberately unavailable (e.g. an exhausted
 // failover chain); there is no global-pair fallback.
@@ -899,6 +973,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	defer heartbeat.Stop()
 	p0tick := time.NewTicker(p0WatchInterval)
 	defer p0tick.Stop()
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：收官失败后的
+	// 持久化退避重试计时器。开关关闭时保持 nil channel（永不就绪）——关闭态不产生
+	// 任何额外 DB 查询，与移植前逐字节等价。
+	var retryTick <-chan time.Time
+	if completionReviewEnabled() {
+		retryTicker := time.NewTicker(completionRetryInterval)
+		defer retryTicker.Stop()
+		retryTick = retryTicker.C
+	}
 
 	// runRound 跑一轮规划(含 debounce 合并 + 各 guard)。src 仅用于日志区分触发来源。
 	runRound := func(src string) {
@@ -930,8 +1013,37 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		// 任务级超时收尾中:丢弃普通唤醒——worker 收尾写回、Resume 的 Notify 都不再
 		// 触发常规规划轮;终局那一轮由协调器(settleTask)直接驱动,不走这里。
-		if e.isSettling(t.ID) {
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：收官终验
+		// （isCompleting）期间同样不跑常规规划轮,由 completeTask 驱动终局那一轮。
+		if e.isSettling(t.ID) || e.isCompleting(t.ID) {
 			return
+		}
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）："没有在跑的
+		// 工作"是收官候选、不是成功证明——交给数据库逐目标、逐未完成意图（不限量）
+		// 校验；被驳回的终验理由会作为触发词进入下一轮常规规划。
+		var replanDetail string
+		if completionReviewEnabled() {
+			rejectedReview, needsReplan := e.completionReplan.Load(t.ID)
+			if active, err := t.Store.HasActiveIntent(); !needsReplan && err == nil && !active {
+				if err := e.requestCompletion(ctx, t, "所有工作已退出，申请终验", nil, false); err == nil {
+					t.drainTriggers()
+					return
+				} else {
+					var limited *db.CompletionRetryError
+					if errors.As(err, &limited) {
+						return
+					}
+				}
+			} else if goals, err := t.Store.ListByKind(db.KindGoal, 1); !needsReplan && err == nil && len(goals) == 0 {
+				// 人工可以不经目标直投工作：先让它跑，再由 planner 评估已落库的结果。
+				t.drainTriggers()
+				return
+			}
+			if needsReplan {
+				// 驳回理由进入下一轮规划（见下方 triggers 追加）。
+				e.completionReplan.CompareAndDelete(t.ID, rejectedReview)
+				replanDetail = fmt.Sprint(rejectedReview)
+			}
 		}
 		// goalless（人工直投）分支：任务已无 open 目标时 planner 不跑——跑了会重判
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
@@ -939,6 +1051,21 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
+			// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：开启收官
+			// 终验时，"意图全部跑干"只是收官候选——同样要过终验（否则无目标任务可以
+			// 绕过终验直接落 done）。关闭开关时保留原直接落 done 的语义。
+			if completionReviewEnabled() {
+				if active, err := t.Store.HasActiveIntent(); err == nil && !active {
+					if err := e.requestCompletion(ctx, t, "所有工作已退出，申请终验", nil, false); err != nil {
+						var limited *db.CompletionRetryError
+						if !errors.As(err, &limited) {
+							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+								Summary: "任务收尾未通过终验，仍需完成或说明剩余工作", Detail: err.Error()})
+						}
+					}
+				}
+				return
+			}
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 				// pause/delete/超时收尾的状态转换。
@@ -951,7 +1078,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			return // goalless 分支永不进入 planner.Plan
 		}
-		if !e.beginTaskOperation(t.ID) {
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：执行准入走
+		// 单一分派器——开启收官终验时用严格准入（同时挡住收官 drain 期间的新执行）。
+		// 注意两者都会 inflight+1，绝不能同时调用（会泄漏计数、drain 永不收敛）。
+		if !e.beginTaskAdmission(t.ID) {
 			return
 		}
 		defer e.decInflight(t.ID)
@@ -970,15 +1100,35 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：终验被驳回的
+		// 理由作为触发词交给本轮 planner（它必须解释或继续必要的检查）。
+		if replanDetail != "" {
+			triggers = append(triggers, agent.TriggerEvent{Kind: "completion_rejected", Detail: replanDetail})
+		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：规划轮给出本轮
+		// 未完成工作的分类（duplicate/irrelevant），停机前由引擎校验。
+		proposal := new(agent.CompletionProposal)
+		met, reason, err := planner.Plan(agent.WithCompletionProposal(ectx, proposal), taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)
 		case met:
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
+			// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：目标达成
+			// 不再直接落 done。先向在跑的执行批次发结算请求、等它们退出，再用只读终验
+			// 独立核对证据，通过才提交完成，否则驳回并要求继续必要的检查。
+			// 开关关闭（GHOUL_COMPLETION_REVIEW=off）时保持移植前的即时落库行为。
+			if completionReviewEnabled() {
+				if err := e.requestCompletion(ctx, t, reason, proposal.Decisions(), false); err != nil {
+					log.Printf("[completion] task %s 未满足收官条件: %v", t.ID, err)
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+						Summary: "目标已达成，但必要工作仍需完成或明确停止理由", Detail: err.Error()})
+				}
+				break
+			}
 			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
 				log.Printf("[planner] task %s 标记完成落库失败: %v", t.ID, err)
@@ -1005,6 +1155,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case <-p0tick.C:
 			// P0 意图超时未领取上报(只写 hint,不触发 LLM),见 intent_watchdog.go。
 			e.reportOverdueP0Intents(t)
+		case <-retryTick:
+			// 收官失败 → 到了持久化退避时间就重新申请终验（不做常规规划轮）。
+			e.retryCompletion(ctx, t)
+			continue
 		}
 		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
 		resetPlannerTimer(heartbeat, interval)
@@ -1018,7 +1172,8 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			return
 		default:
 		}
-		_, worker := e.snapshotFor(t)
+		// 多模型池：每个 work#N 槽位用自己绑定的 runtime。
+		worker := e.workerSnapshotFor(t, name)
 		if worker == nil {
 			if sleepCtx(ctx, 1500*time.Millisecond) {
 				return
@@ -1046,7 +1201,16 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			}
 			continue // 任务已终态(done/failed/timeout):停止领取遗留意图,别在完成后空跑 frontier
 		}
-		if !e.beginTaskOperation(t.ID) {
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：收官终验
+		// （drain/只读终验）期间不领新意图；completing 恒空时等同原判定。
+		if e.isCompleting(t.ID) {
+			if sleepCtx(ctx, 1000*time.Millisecond) {
+				return
+			}
+			continue
+		}
+		// 准入走单一分派器（开启时用严格准入；关闭时与移植前等价）。
+		if !e.beginTaskAdmission(t.ID) {
 			return
 		}
 		claimed := e.runWorkerStep(ctx, t, name, worker)
@@ -1160,7 +1324,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	maxRetries, retryBackoff := e.modelErrorRetryPolicy()
 	for attempt := 1; attempt <= maxRetries &&
 		retryableWorkerModelError(reason, err) &&
-		workCtx.Err() == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID); attempt++ {
+		workCtx.Err() == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID) && !e.isCompleting(t.ID); attempt++ {
 		log.Printf("[worker %s] task %s 意图 #%d model_error 收场，%v 后重试 (%d/%d)",
 			name, t.ID, intent.ID, retryBackoff, attempt, maxRetries)
 		if sleepCtx(workCtx, retryBackoff) {
@@ -1272,6 +1436,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		log.Printf("[worker %s] intent %d 无增量自动收场(exhausted/idle_stop)，本次写回 %s", name, intent.ID, wrote)
 	case err != nil:
 		state = "blocked"
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：被宿主请求收尾
+	// 而停下的意图是"被中止"，不能记成 done（否则终验会把它当已覆盖）。
+	case reason == harness.ReasonSettlementRequested || e.isCompleting(t.ID):
+		state = "exhausted"
+		log.Printf("[worker %s] intent %d 收官收尾中止(exhausted)，本次写回 %s", name, intent.ID, wrote)
 	case reason == harness.ReasonMaxTurns:
 		state = "exhausted"
 		log.Printf("[worker %s] intent %d 撞步数上限(exhausted)，本次写回 %s", name, intent.ID, wrote)
@@ -1318,10 +1487,6 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 			e.decInflight(t.ID)
 		}
 	}()
-	_, worker := e.snapshotFor(t)
-	if worker == nil {
-		return fmt.Errorf("worker 尚未就绪")
-	}
 	node, err := t.Store.GetNode(intentID)
 	if err != nil {
 		return err
@@ -1329,7 +1494,21 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	if node == nil || node.Kind != db.KindIntent {
 		return fmt.Errorf("intent not found")
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B6）：按意图归属槽位
+	// 解析 runtime（chat 归 work#1）。
+	worker := e.workerSnapshotFor(t, node.Owner)
+	if worker == nil {
+		return fmt.Errorf("worker 尚未就绪")
+	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：收官/暂停/收尾
+	// 期间不得把人工直投的意图拉起来（与 CAS 同一临界区，避免穿插）。
+	e.completionMu.Lock()
+	if e.isCompleting(t.ID) || e.IsPaused(t.ID) || e.isSettling(t.ID) {
+		e.completionMu.Unlock()
+		return fmt.Errorf("task is paused or completing")
+	}
 	changed, err := t.Store.CompareAndSetIntentState(intentID, "paused", "running")
+	e.completionMu.Unlock()
 	if err != nil {
 		return err
 	}

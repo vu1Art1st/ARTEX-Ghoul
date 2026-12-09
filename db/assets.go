@@ -91,6 +91,10 @@ type AssetStore struct {
 	db      *DB
 	company *CompanyStore
 	tx      *sql.Tx
+	// syncChanges 只由批量同步（db/sync_history.go ApplySyncObservation）注入，
+	// 用来累计本次同步的 created/updated/unchanged 统计。
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go。
+	syncChanges *syncAssetChanges
 }
 
 // Assets returns the asset store.
@@ -265,6 +269,11 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 			return scoped.UpsertRootDomain(req)
 		})
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go —— 同步写入统计只在批量同步的
+	// 事务里生效（syncChanges 为 nil 时是空操作）。
+	if err := s.captureSyncAsset("type='root_domain' AND domain=$1", domain); err != nil {
+		return 0, err
+	}
 	companyID, err := s.resolveCompanyWithICP(domain, "", req.ICP)
 	if err != nil {
 		return 0, err
@@ -349,6 +358,11 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertIP(req)
 		})
+	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go —— 同步写入统计只在批量同步的
+	// 事务里生效（syncChanges 为 nil 时是空操作）。
+	if err := s.captureSyncAsset("type='ip' AND ip=$1", req.IP); err != nil {
+		return 0, err
 	}
 	cseg := calcCSegment(req.IP)
 	companyID, err := s.resolveCompanyWithICP("", req.IP, "")
@@ -463,6 +477,11 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 			return scoped.UpsertSubdomain(req)
 		})
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go —— 同步写入统计只在批量同步的
+	// 事务里生效（syncChanges 为 nil 时是空操作）。
+	if err := s.captureSyncAsset("type='subdomain' AND domain=$1 AND COALESCE(record_type,'')=$2", domain, req.RecordType); err != nil {
+		return 0, err
+	}
 
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {
@@ -576,6 +595,15 @@ func (s *AssetStore) UpsertApp(req UpsertAppReq) (int64, error) {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertApp(req)
 		})
+	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go —— 同步写入统计只在批量同步的
+	// 事务里生效（syncChanges 为 nil 时是空操作）。
+	if req.BundleID != "" {
+		if err := s.captureSyncAsset("type='app' AND bundle_id=$1", req.BundleID); err != nil {
+			return 0, err
+		}
+	} else if err := s.captureSyncAsset("type='app' AND bundle_id IS NULL AND app_name=$1", req.Name); err != nil {
+		return 0, err
 	}
 
 	var taskIDs string
@@ -696,6 +724,11 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 		})
 	}
 	normURL := normalizeURL(req.URL)
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go —— 同步写入统计只在批量同步的
+	// 事务里生效（syncChanges 为 nil 时是空操作）。
+	if err := s.captureSyncAsset("type='service' AND service_type='http' AND url=$1", normURL); err != nil {
+		return 0, err
+	}
 	domain, port, serviceName := parseURL(normURL)
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {
@@ -843,6 +876,11 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 	serviceName := strings.ToLower(strings.TrimSpace(req.ServiceName))
 
 	domain := DomainKey(req.Domain)
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go —— 同步写入统计只在批量同步的
+	// 事务里生效（syncChanges 为 nil 时是空操作）。
+	if err := s.captureSyncAsset("type='service' AND service_type='other' AND COALESCE(domain,'')=$1 AND COALESCE(ip,'')=$2 AND port=$3 AND service_name=$4", domain, req.IP, req.Port, serviceName); err != nil {
+		return 0, err
+	}
 	var rootDomain string
 	if domain != "" {
 		rootDomain, _ = RootDomain(domain)
@@ -980,6 +1018,11 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	}
 	method := strings.ToUpper(req.Method)
 	normURL := normalizeURL(req.URL)
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/assets.go —— 同步写入统计只在批量同步的
+	// 事务里生效（syncChanges 为 nil 时是空操作）。
+	if err := s.captureSyncAsset("type='endpoint' AND url=$1 AND method=$2", normURL, method); err != nil {
+		return 0, err
+	}
 	domain, port, _ := parseURL(normURL)
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {

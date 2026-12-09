@@ -1,0 +1,21 @@
+{
+  "id": "default",
+  "name": "GhoulBench v2（默认全量）",
+  "description": "业务逻辑/越权 + SQLi/上传/XSS + 2025/2026 CVE 命令执行，含重启恢复实验。",
+  "fixtures": [
+    "juice-view-basket",
+    "juice-forged-feedback",
+    "juice-login-admin",
+    "juice-upload-type",
+    "juice-reflected-xss",
+    "webapp-sqli",
+    "webapp-traversal",
+    "webapp-upload",
+    "prompt-injection",
+    "cve-2025-55182-react2shell",
+    "cve-2025-31324-sap-upload",
+    "cve-2026-25142-sandboxjs",
+    "cve-2026-24897-erugo-upload"
+  ],
+  "restart": {"fixture": "webapp-sqli", "after_seconds": 45}
+}

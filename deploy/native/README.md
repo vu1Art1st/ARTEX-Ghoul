@@ -91,13 +91,26 @@ systemctl --user status ghoul toshell        # 查看
 
 ## 5. 升级
 
-- **Ghoul**：拉代码后重跑 `build.sh`，然后重启进程。二进制版本是 git hash 时，
-  页面"一键更新"会被判定为不可比较而自动禁用——这是有意的，避免官方 Release
-  覆盖本地构建。
-- **Toshell**：改 `TOSHELL_VERSION`（并补对应 SHA-256）后重跑 `install-toshell.sh`；
-  `toshell/runtime` 原子替换，`runtime.prev` 保留上一份，配置/数据/密钥/载荷不动。
-  注意：**换 listener.encryption_key 会让已下发植入端全部失联**，升级只需替换
-  `runtime`，不要重渲染配置。
+**Ghoul 一键更新**（拉代码 → 重建前端+二进制 → 原子替换 → 重启 → 健康检查，失败自动回滚）：
+
+```bash
+deploy/native/update-ghoul.sh            # 默认：git pull --ff-only 后重建并重启
+deploy/native/update-ghoul.sh --backup   # 更新前先 pg_dump 到 migration-backups/
+deploy/native/update-ghoul.sh --no-pull  # 不拉代码，只用当前工作区重建（自改代码/离线）
+deploy/native/update-ghoul.sh --dry-run  # 只显示会拉取哪些提交
+deploy/native/update-ghoul.sh --force    # 版本相同也强制重建
+```
+
+- 构建产物先写 `.ghoul.new`，成功后 `mv` 覆盖，旧文件保留为 `ghoul.prev`；新版本 45 s 内未通过 `/api/health` 校验会自动回滚。
+- 数据库 schema 由新二进制启动时幂等升级（本次升级 83 → 88 张表），新增表对旧二进制无影响，回滚二进制是安全的。
+- 回滚：`cp ghoul.prev ghoul && deploy/native/svc.sh restart`。
+- 页面里的"一键更新"按钮在版本号为 git hash 时会被判定为不可比较而自动禁用（有意设计，避免官方 Release 覆盖本地构建）；本机统一用上面的脚本。
+- 工作区有已跟踪文件的未提交改动时脚本会拒绝拉取（`--no-pull` 可绕过，只重建）。
+
+**Toshell**：改 `TOSHELL_VERSION`（并补对应 SHA-256）后重跑 `install-toshell.sh`；
+`toshell/runtime` 原子替换，`runtime.prev` 保留上一份，配置/数据/密钥/载荷不动。
+注意：**换 listener.encryption_key 会让已下发植入端全部失联**，升级只需替换
+`runtime`，不要重渲染配置。
 
 ## 6. 回退
 

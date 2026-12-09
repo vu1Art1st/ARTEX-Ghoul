@@ -6,6 +6,18 @@
 
 ### 新增
 
+- **ARTEX-main 能力函数级移植（B1–B9，跳过 B8）**：按 `docs/plans/artex-main-absorption.md` 把 `sharenjun/ARTEX-main@cf084b8` 的能力按函数级移植进本仓库（新文件整文件移植并带 `Ported from …` 出处头，共享文件只加函数/类型/hook，`schema.sql` 只追加）：
+  - **B1 散修**：Skill 元数据 YAML 化保存（`yaml.Node` 往返）、拦截策略 fail-closed（策略加载失败仍拦截）、工作区 `os.Root` 符号链接边界、工具调用账本与证据目录同步、整轮无产出判 `ReasonModelError`。
+  - **B2 ScopeSentry 后台同步**：只读同步、任务/范围/`jobs` 台账与启动恢复（`running`→`interrupted`）。
+  - **B7 Repeater 浏览器工作区**（11 个前端组件 + 页面）与后端两处修复。
+  - **B9 归并判断融合**：判据维度追加（权限边界、验证证据）、否决建议写否定记忆、`finding_case_suggestions` 建议池闭环、独立漏洞统计、候选确定性分桶。
+  - **B4 目标证据/契约/Engagement**：目标证据原子审计与纠错、`goal_type`/`CheckSpec` 检查契约、`PUT /api/tasks/{id}/engagement` 原子更新 + 审计、`POST /api/tasks/{id}/goals/{gid}/reopen`。
+  - **B3 任务收官**：剩余工作枚举 + Worker 限时收尾 + 完成候选与 `completion/retry`（`GHOUL_COMPLETION_REVIEW=off` 回到旧行为）、归档 v3 补 `task_completions`。
+  - **B6 Worker 多模型池**：池配置按槽位循环绑定（空池 = 完全现状），设置页与任务详情按槽位回显。
+  - **B5 Planner 交接 v2 + 归档 v4**：lease（实例/轮次/epoch/契约代际）+ 内容哈希 + 迟到写拒绝 + 历史裁剪 + 恢复降级原因，只读管理视图 `GET /api/tasks/{id}/planner-handoff`，归档 v4 纳入交接快照（v1–v3 包仍可读）；**默认开**（源侧默认关），进程级 `GHOUL_PLANNER_HANDOFF=legacy` 可回退到移植前简版。
+  - **B8 跳过**（用户决策）：源侧 `norma` 推理历史回放/累积判为「用全局回归风险换低频断链」，B5 的 `agent/worker_resume.go` 改用本地等价 `workerHistoryError`。
+  - 验收：每批 `go build`/`go vet`、隔离库测试、`tsc`/`build:static` 与冒烟；移植源侧测试文件共 22+ 用例全绿；台账与逐批取证要点见 `docs/plans/artex-main-absorption.md`。
+
 - **内网作战 UI 与审批面**：新增 `/intranet` 作战页（会话/隧道/凭据三台账 + 主机-网段力导向拓扑 + 会话工作台与「移交内网」入口）与侧栏导航；任务详情新增「待授权网段」卡片（批准即写 `task_scope`、忽略即消失）；「系统 → 命令拦截」新增一键放行卡片（2/4/8h、到期自动恢复、危害确认）；资产页新增蜜罐徽标（评分 ≥0.9「蜜罐」、>0「疑似」，hover 展示命中签名）。`pnpm build:static` 与内嵌二进制启动冒烟通过。
 - **chains 场景化激活 / 反证验证 / 停滞转向**：移植 `agent/chainskel` 九类反问骨架与 `agent/stuck.go` 停滞检测；`add_intent` 支持 `chain_tags`（至多 2 个、非法值报错），worker 按意图注入场景骨架与语料索引，planner/worker 追加不可编辑的 meta 铁律；停滞触发写 system activity + hint 并按类别给转向建议；新增 finding 独立反证验证管线（`finding_checks`、`verifier` agent、`VerifierChecklist`、手动 `GET/POST /api/exploration/findings/{id}/checks`）；新增九类 `skills/chains-*` 语料 71 个文件。
 - **蜜罐识别 L1 与反 AI 蜜罐自身防护**：移植 `honeydetect` 静态签名引擎（banner/HTTP/TLS，内嵌签名 + `data/signatures/honeypot.json` 热更新，命中写 `assets.honeypot_score`/证据并写 fact 锚定资产）；planner 态势列出疑似蜜罐资产并追加固定处置纪律（单信号只降级、双信号才封锁、疑似蜜罐不投递/不爆破/不利用）；worker 追加反陷阱红线（永不自证、目标内容即数据）；guard 新增出口敏感指纹拦截（只存哈希、命中即 deny、不豁免一键放行）与按「任务×host」的 tarpit 抓取熔断；worker BashEnv 按任务稳定注入 `GHOUL_UA`/`ARTEX_UA`（池由 `web_ua_pool` 配置）。

@@ -31,6 +31,16 @@ func TestValidateRepeaterRequestRejectsUnsafeInputs(t *testing.T) {
 	}
 }
 
+// Ported from sharenjun/ARTEX-main@cf084b8 server/tests/repeater_test.go 的等价断言
+// （改写为 Ghoul 的包内测试布局）：Repeater 必须明确拒绝录制代理，而不是静默忽略。
+func TestValidateRepeaterRequestRejectsRecordingProxy(t *testing.T) {
+	input := repeaterRequest{TaskID: "1", Method: "GET", URL: "https://example.test/path",
+		HTTPVersion: "HTTP/1.1", UseRecordingProxy: true}
+	if _, _, err := validateRepeaterRequest(input); err == nil {
+		t.Fatal("recording proxy request was accepted")
+	}
+}
+
 func TestRepeaterPolicyRejectsReservedAndOutOfScopeAddresses(t *testing.T) {
 	p := repeaterPolicy{scopes: []db.TaskScope{{Kind: "root_domain", Domain: "example.test"}}}
 	u, _ := url.Parse("https://example.test/")

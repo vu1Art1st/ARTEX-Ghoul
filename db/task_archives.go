@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	TaskArchiveFormatVersion       = 3
+	// B5：v4 起归档包含收官记录与 Planner 交接快照（v1–v3 包仍可读）。
+	TaskArchiveFormatVersion       = 4
 	TaskArchiveLegacyFormatVersion = 1
 	TaskArchiveLLMRecordsPath      = "database/llm_records.ndjson"
 )
@@ -576,6 +577,11 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		args  []any
 	}{
 		{"tasks", `SELECT * FROM tasks WHERE id=$1`, []any{taskID}},
+		// Ported from sharenjun/ARTEX-main@cf084b8 db/task_archives.go（B5）：v4 纳入
+		// 收官记录与交接快照（交接只导出 v2 形状的行，旧简版行不导出）。
+		{"task_completions", `SELECT * FROM task_completions WHERE task_id=$1`, []any{taskID}},
+		{"planner_handoffs", `SELECT * FROM planner_handoffs WHERE task_id=$1 AND current_version>0`, []any{taskID}},
+		{"planner_handoff_history", `SELECT * FROM planner_handoff_history WHERE task_id=$1 ORDER BY version`, []any{taskID}},
 		{"explorations", `SELECT * FROM explorations WHERE id=$1`, []any{expID}},
 		{"exploration_nodes", `SELECT * FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id`, []any{expID}},
 		{"exploration_edges", `SELECT * FROM exploration_edges WHERE exploration_id=$1 ORDER BY src_id,dst_id`, []any{expID}},
@@ -649,6 +655,9 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		ExplorationID: expID, SourceTaskIDs: sources, Hosts: hosts, ExclusiveHosts: exclusiveHosts,
 		ExclusiveAssetIDs: exclusiveAssetIDs, Tables: tables, StreamedTables: streamedTables,
 		DataCounts: counts, AggregateStats: stats,
+	}
+	if err := ValidateArchivePlannerHandoffs(snapshot); err != nil {
+		return nil, err
 	}
 	return snapshot, tx.Commit()
 }

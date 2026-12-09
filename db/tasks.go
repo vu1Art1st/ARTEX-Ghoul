@@ -432,8 +432,17 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 
 // SetPaused persists a task's paused flag.
 func (d *DB) SetPaused(id int64, paused bool) error {
-	_, err := d.Exec(`UPDATE tasks SET paused=$1 WHERE id=$2`, paused, id)
-	return err
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/tasks.go（B5）：暂停/恢复递增交接
+	// 代际 → 暂停前发出的发布资格在恢复后失效，不能续用旧契约提交。
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE tasks SET paused=$1,planner_handoff_epoch=planner_handoff_epoch+1 WHERE id=$2`, paused, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Enqueue places a task at the tail of the persistent admission queue. Repeating

@@ -18,10 +18,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+// Ported from sharenjun/ARTEX-main@cf084b8 web/src/app/(main)/system/settings/page.tsx（B6）。
+import { WorkerModelPool } from "@/components/worker-model-pool";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import type { Settings } from "@/lib/types";
+import type { LLMProfile, Settings } from "@/lib/types";
 
 import { UpdateCard } from "./_components/update-card";
 import { BasicAuthCard } from "./_components/basic-auth-card";
@@ -49,6 +51,11 @@ export default function SystemSettingsPage() {
   const [savingKey, setSavingKey] = React.useState(false);
   const [pyInterp, setPyInterp] = React.useState("");
   const [workers, setWorkers] = React.useState("3");
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/app/(main)/system/settings/page.tsx（B6）：
+  // Worker 模型池（有序配置 ID）+ 可选配置列表。
+  const [workerPoolProfileIDs, setWorkerPoolProfileIDs] = React.useState<number[]>([]);
+  const [llmProfiles, setLLMProfiles] = React.useState<LLMProfile[]>([]);
+  const [profilesLoading, setProfilesLoading] = React.useState(true);
   const [savingWorkers, setSavingWorkers] = React.useState(false);
   // 操作约束注入范围(默认都开)。
   const [injectPlanner, setInjectPlanner] = React.useState(true);
@@ -77,6 +84,7 @@ export default function SystemSettingsPage() {
     setProxyPoolInput((s.egress_proxy_pool ?? []).join("\n"));
     setPyInterp(s.python_interpreter ?? "");
     setWorkers(String(s.workers ?? 3));
+    setWorkerPoolProfileIDs(s.worker_pool_profile_ids ?? []);
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
@@ -94,10 +102,10 @@ export default function SystemSettingsPage() {
     }
     setSavingWorkers(true);
     api
-      .setSettings({ workers: n })
+      .setSettings({ workers: n, worker_pool_profile_ids: workerPoolProfileIDs })
       .then((s) => {
         apply(s);
-        toast.success("已保存并发工作 agent 数（对之后启动的任务生效）");
+        toast.success("已保存工作并发与模型池（对之后启动的任务生效）");
       })
       .catch((e) => toast.error("保存失败：" + (e as Error).message))
       .finally(() => setSavingWorkers(false));
@@ -151,6 +159,13 @@ export default function SystemSettingsPage() {
       .then(apply)
       .catch(() => undefined)
       .finally(() => setLoaded(true));
+    // Ported from sharenjun/ARTEX-main@cf084b8 web/src/app/(main)/system/settings/page.tsx（B6）：
+    // 模型池选择器需要可选配置清单。
+    api
+      .llmProfiles()
+      .then(setLLMProfiles)
+      .catch(() => toast.error("加载 LLM 配置失败，请刷新后重试"))
+      .finally(() => setProfilesLoading(false));
   }, [apply]);
 
   const toggleTraffic = (v: boolean) => {
@@ -870,6 +885,23 @@ export default function SystemSettingsPage() {
               <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
                 保存
               </Button>
+            </div>
+            {/* Ported from sharenjun/ARTEX-main@cf084b8 web/src/app/(main)/system/settings/page.tsx（B6）：
+                Worker 多模型池。 */}
+            <div className="flex flex-col gap-3 border-t pt-4">
+              <Label htmlFor="worker-model-pool">Worker 模型池（可选）</Label>
+              <p className="text-muted-foreground text-xs">
+                按列表顺序为 work#1、work#2 等工作槽位循环分配模型；同一槽位在任务内保持固定。 显式绑定的 Worker Agent
+                模型和任务模型链优先于此模型池。
+              </p>
+              <WorkerModelPool
+                profiles={llmProfiles}
+                value={workerPoolProfileIDs}
+                onValueChange={setWorkerPoolProfileIDs}
+                workers={Number(workers)}
+                disabled={!loaded || savingWorkers}
+                profilesLoading={profilesLoading}
+              />
             </div>
           </CardContent>
         </Card>

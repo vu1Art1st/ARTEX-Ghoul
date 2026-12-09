@@ -280,6 +280,11 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if snapshot.TaskID != job.TaskID || !pgdb.IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return pgdb.ErrTaskArchiveFormatMismatch
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_archives.go（B5）：安装文件或
+	// 恢复任务行之前，先整体校验归档里的 Planner 交接快照。
+	if err := pgdb.ValidateArchivePlannerHandoffs(&snapshot); err != nil {
+		return err
+	}
 	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(&snapshot)
 	if err != nil {
 		return err
@@ -290,6 +295,11 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 }
 
 func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb.TaskArchiveSnapshot, extracted string) (runErr error) {
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_archives.go（B5）：恢复入口再
+	// 校验一次（安装与恢复之间包可能被替换）。
+	if err := pgdb.ValidateArchivePlannerHandoffs(snapshot); err != nil {
+		return err
+	}
 	var err error
 	var llmRecordsFile *os.File
 	relative, hasStreamedLLMRecords := snapshot.StreamedTables["llm_records"]

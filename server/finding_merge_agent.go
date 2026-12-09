@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -302,7 +303,104 @@ func (s *Server) executeFindingMergeAgent(ctx context.Context, job *db.FindingMe
 	return caseIDs, ungrouped, err
 }
 
+// findingMergeBucketLimit 是单次聚类调用允许携带的上限候选数。超过后按确定性桶拆分
+// 调用，避免把全量证据塞进一次请求导致上下文溢出或判断退化（B9 b9-4）。
+const findingMergeBucketLimit = 24
+
+// findingMergeBucketKey 由发现自身的稳定属性推导：同一漏洞类型 + 同一首个关联资产
+// 视为一个桶。同根因跨资产的情况由「同 root_cause_key 合并」在合并阶段兜回。
+func findingMergeBucketKey(f *db.DBFinding) string {
+	key := strings.ToLower(strings.TrimSpace(f.VulnClass))
+	if key == "" {
+		key = "__none__"
+	}
+	if len(f.AssetIDs) > 0 {
+		key += "|a:" + strconv.FormatInt(f.AssetIDs[0], 10)
+	}
+	return key
+}
+
+// splitFindingMergeBuckets 按 findingMergeBucketKey 分组，并把过大的桶按 id 顺序切片，
+// 保证每次调用规模有界且结果可复现。
+func splitFindingMergeBuckets(findings []*db.DBFinding) [][]*db.DBFinding {
+	groups := map[string][]*db.DBFinding{}
+	keys := []string{}
+	for _, f := range findings {
+		key := findingMergeBucketKey(f)
+		if _, ok := groups[key]; !ok {
+			keys = append(keys, key)
+		}
+		groups[key] = append(groups[key], f)
+	}
+	sort.Strings(keys)
+	out := [][]*db.DBFinding{}
+	for _, key := range keys {
+		bucket := groups[key]
+		for start := 0; start < len(bucket); start += findingMergeBucketLimit {
+			end := start + findingMergeBucketLimit
+			if end > len(bucket) {
+				end = len(bucket)
+			}
+			out = append(out, bucket[start:end])
+		}
+	}
+	return out
+}
+
+// mergeFindingMergePlans 合并多个桶的聚类结果：同 root_cause_key 视为同一根因并组，
+// 其余组按桶顺序追加；未归并集合取并集。合并后仍由 validateFindingMergeClusterPlanMode
+// 做全局校验（重复分组、未归并引用、人工禁止对）。
+func mergeFindingMergePlans(plans []findingMergeClusterPlan) findingMergeClusterPlan {
+	merged := findingMergeClusterPlan{Groups: []findingMergeCluster{}, UngroupedFindingIDs: []int64{}}
+	index := map[string]int{}
+	seenUngrouped := map[int64]bool{}
+	for _, plan := range plans {
+		for _, group := range plan.Groups {
+			if at, ok := index[group.RootCauseKey]; ok {
+				merged.Groups[at].FindingIDs = append(merged.Groups[at].FindingIDs, group.FindingIDs...)
+				continue
+			}
+			index[group.RootCauseKey] = len(merged.Groups)
+			merged.Groups = append(merged.Groups, group)
+		}
+		for _, id := range plan.UngroupedFindingIDs {
+			if !seenUngrouped[id] {
+				seenUngrouped[id] = true
+				merged.UngroupedFindingIDs = append(merged.UngroupedFindingIDs, id)
+			}
+		}
+	}
+	return merged
+}
+
+// clusterFindingMergeInput 在候选规模较小时保持单次调用；超过上限时按确定性桶分批，
+// 再合并结果。两种路径的校验完全一致，行为差异只在「一次看到多少候选」。
 func (s *Server) clusterFindingMergeInput(ctx context.Context, runtime *taskLLMRuntime, task *Task, findings []*db.DBFinding, allowEmpty bool, blocked map[[2]int64]bool) (findingMergeClusterPlan, error) {
+	if len(findings) > findingMergeBucketLimit {
+		plans := make([]findingMergeClusterPlan, 0, 4)
+		for _, bucket := range splitFindingMergeBuckets(findings) {
+			plan, err := s.clusterFindingMergeBucket(ctx, runtime, task, bucket, allowEmpty, blocked)
+			if err != nil {
+				return findingMergeClusterPlan{}, err
+			}
+			plans = append(plans, plan)
+		}
+		merged := mergeFindingMergePlans(plans)
+		selected := make([]int64, 0, len(findings))
+		for _, finding := range findings {
+			selected = append(selected, finding.ID)
+		}
+		if err := validateFindingMergeClusterPlanMode(selected, merged, allowEmpty, blocked); err != nil {
+			return findingMergeClusterPlan{}, err
+		}
+		return merged, nil
+	}
+	return s.clusterFindingMergeBucket(ctx, runtime, task, findings, allowEmpty, blocked)
+}
+
+// clusterFindingMergeBucket 是原来的一次性聚类调用，参数中的 findings 必须是本次
+// 调用真正携带的候选集合。
+func (s *Server) clusterFindingMergeBucket(ctx context.Context, runtime *taskLLMRuntime, task *Task, findings []*db.DBFinding, allowEmpty bool, blocked map[[2]int64]bool) (findingMergeClusterPlan, error) {
 	prompt, err := s.findingMergerPrompt()
 	if err != nil {
 		return findingMergeClusterPlan{}, err

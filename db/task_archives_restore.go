@@ -24,6 +24,11 @@ func (d *DB) CompleteTaskArchive(
 	if snapshot == nil || snapshot.FormatVersion != TaskArchiveFormatVersion {
 		return ErrTaskArchiveFormatMismatch
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/task_archives_restore.go（B5）：安装前
+	// 先核对交接快照（v1–v3 包允许没有交接数据）。
+	if err := ValidateArchivePlannerHandoffs(snapshot); err != nil {
+		return err
+	}
 	countsRaw, err := json.Marshal(snapshot.DataCounts)
 	if err != nil {
 		return err
@@ -78,6 +83,12 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 			return err
 		}
 	}
+	if _, err := tx.Exec(`DELETE FROM planner_handoff_history WHERE task_id=$1`, taskID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM planner_handoffs WHERE task_id=$1`, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
@@ -92,6 +103,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_completions WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM exploration_nodes WHERE exploration_id=$1`, []any{expID}},
@@ -122,7 +134,9 @@ AND NOT EXISTS (
  name='',category_id=NULL,description='',goal='',paused=true,queued=false,queued_at=NULL,queue_mode='',
  llm_profile_id=NULL,active_llm_profile_id=NULL,llm_chain_revision=llm_chain_revision+1,
  company_id=NULL,parent_ref=NULL,timeout_seconds=0,coverage_enabled=true,pinned_at=NULL,
- first_run_at=NULL,deadline_at=NULL,archived_at=now(),deleted_at=now()
+ first_run_at=NULL,deadline_at=NULL,archived_at=now(),deleted_at=now(),
+ planner_handoff_epoch=planner_handoff_epoch+1,planner_contract_generation=planner_contract_generation+1,
+ planner_handoff_instance_id=''
 WHERE id=$1`, taskID); err != nil {
 		return err
 	}
@@ -166,6 +180,9 @@ func (d *DB) restoreTaskArchive(
 ) ([]string, error) {
 	if snapshot == nil || !IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return nil, ErrTaskArchiveFormatMismatch
+	}
+	if err := ValidateArchivePlannerHandoffs(snapshot); err != nil {
+		return nil, err
 	}
 	streamedLLMRecords := snapshot.StreamedTables["llm_records"]
 	if (len(snapshot.StreamedTables) > 0 && snapshot.FormatVersion < 2) ||
@@ -294,6 +311,14 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
 		return nil, err
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/task_archives_restore.go（B3/B5）：
+	// 收官记录与交接快照随归档恢复。
+	if err := restoreTaskCompletion(tx, taskID, remappedTables["task_completions"]); err != nil {
+		return nil, err
+	}
+	if err := restorePlannerHandoffsTx(tx, snapshot); err != nil {
+		return nil, fmt.Errorf("restore planner handoff: %w", err)
+	}
 	warningsRaw, _ := json.Marshal(warnings)
 	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
 		return nil, err
@@ -325,6 +350,8 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
                   ELSE archived.deadline_at END,
  deleted_at=NULL,archived_at=NULL,completed_at=archived.completed_at,
+ planner_handoff_epoch=current.planner_handoff_epoch+1,
+ planner_contract_generation=current.planner_contract_generation+1,planner_handoff_instance_id='',
  created_at=archived.created_at,updated_at=archived.updated_at
 FROM json_populate_record(NULL::tasks,$2::json) archived
 WHERE current.id=$1 AND archived.id=$1`, taskID, string(raw), remaining)
@@ -364,7 +391,7 @@ func rowExists(tx *sql.Tx, table string, id int64) bool {
 func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	// json_populate_recordset inserts NULL for absent columns, bypassing SQL
 	// defaults. Preserve compatibility with v3 archives predating side memory.
-	if (table == "side_question_sessions" || table == "side_question_requests") && len(raw) > 0 {
+	if (table == "side_question_sessions" || table == "side_question_requests" || table == "exploration_nodes" || table == "findings") && len(raw) > 0 {
 		var rows []map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return err
@@ -373,9 +400,18 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 		if table == "side_question_requests" {
 			field = "context_info"
 		}
+		fallback := json.RawMessage(`{}`)
+		if table == "exploration_nodes" {
+			field = "goal_audit"
+			fallback = json.RawMessage(`[]`)
+		}
+		if table == "findings" {
+			field = "evidence_audit"
+			fallback = json.RawMessage(`[]`)
+		}
 		for _, row := range rows {
 			if len(row[field]) == 0 || string(row[field]) == "null" {
-				row[field] = json.RawMessage(`{}`)
+				row[field] = fallback
 			}
 		}
 		var err error
@@ -389,6 +425,7 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 		"side_question_sessions": true, "side_question_requests": true,
+		"planner_handoffs": true, "planner_handoff_history": true,
 	}
 	if !allowed[table] {
 		return fmt.Errorf("archive restore table %q is not allowed", table)

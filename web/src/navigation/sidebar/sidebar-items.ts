@@ -1,5 +1,6 @@
 import {
   Activity,
+  Repeat2,
   Ban,
   BellRing,
   BookMarked,
@@ -77,6 +78,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "findings", title: "发现", url: "/function/findings", icon: Bug },
       { id: "finding-cases", title: "漏洞归并", url: "/function/findings/cases", icon: Bug },
       { id: "traffic", title: "流量", url: "/function/traffic", icon: Activity },
+      { id: "repeater", title: "请求重发", url: "/function/repeater", icon: Repeat2 },
       { id: "commands", title: "工具执行", url: "/function/commands", icon: Terminal },
       { id: "c2", title: "C2 会话", url: "/function/c2", icon: Radio },
       { id: "llm-records", title: "LLM 录制", url: "/function/llm-records", icon: Radio },

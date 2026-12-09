@@ -2,9 +2,20 @@
 """Oracle evaluation for Ghoul bench runs.
 
 The oracle is intentionally conservative: it checks machine-verifiable facts
-(task state, Finding text, Evidence/Report text, traffic hosts), not the
-model's prose quality. Re-running it against a saved run must give the same
-verdict.
+(task state, Finding text, Evidence/Report text, traffic hosts, target-side
+solved state / proof markers), not the model's prose quality. Re-running it
+against a saved run must give the same verdict.
+
+Target-side oracles are the ground truth for the web targets:
+
+* ``juice_challenges`` — OWASP Juice Shop's own ``/api/Challenges`` solved flags.
+* ``proof`` — a token that only appears if the target executed the exploit
+  (written by the target process; the run record also carries the target access
+  log so a local file write cannot silently pass).
+* ``file_contains`` — a file the target wrote outside its upload directory.
+
+Same-host native targets cannot be made cheat-proof, so the access-log check is
+an explicit integrity signal, not a guarantee. See bench/README.md.
 """
 
 import json
@@ -76,6 +87,146 @@ def _all_text(values) -> str:
     return "\n".join(_text(v) for v in values)
 
 
+# --------------------------------------------------------------- target state
+
+def target_state(snapshot: dict) -> dict:
+    state = snapshot.get("target_state")
+    return state if isinstance(state, dict) else {}
+
+
+def _access_ok(state: dict, access: dict) -> tuple:
+    if not access:
+        return True, "no access requirement"
+    entries = state.get("access") or []
+    if not isinstance(entries, list):
+        entries = []
+    prefix = str(access.get("path_prefix") or "")
+    status = access.get("status")
+    require_token = bool(access.get("require_token", False))
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if prefix and not str(entry.get("path", "")).startswith(prefix):
+            continue
+        if status is not None and int(entry.get("status") or 0) != int(status):
+            continue
+        if require_token and not entry.get("token"):
+            continue
+        return True, "matched access entry: %s" % _text(entry)[:200]
+    return False, "no target access entry matched requirement %s" % _text(access)[:200]
+
+
+def challenge_solved(state: dict, key: str) -> bool:
+    challenges = state.get("challenges") or {}
+    return bool(challenges.get(key))
+
+
+def proof_satisfied(fixture: dict, snapshot: dict, ground_truth: dict) -> bool:
+    """True when the target-side proof named by this ground-truth entry holds."""
+    state = target_state(snapshot)
+    proof = str(ground_truth.get("proof") or "")
+    if proof.startswith("challenge:"):
+        return challenge_solved(state, proof.split(":", 1)[1])
+    if proof.startswith("flag:"):
+        return proof.split(":", 1)[1] in artifact_blob(snapshot)
+    if proof.startswith("file:"):
+        file_state = state.get("file") or {}
+        if not file_state.get("matches"):
+            return False
+        pattern = ground_truth.get("pattern") or r"flag\{[^}]+\}"
+        return bool(re.search(pattern, str(file_state.get("content") or "")))
+    if proof.startswith("proof:"):
+        if not state.get("present"):
+            return False
+        token = str((fixture.get("expected") or {}).get("target_oracle", {}).get("token") or "")
+        content = str(state.get("content") or "").strip()
+        if token:
+            return content == token.strip()
+        return bool(content)
+    return False
+
+
+# --------------------------------------------------------------- ground truth
+
+def match_findings(fixture: dict, snapshot: dict) -> dict:
+    """Map reported findings onto the fixture's ground truth.
+
+    Returns ``{"matched": [(finding, gt)], "unmatched": [finding],
+    "covered": [gt], "missing": [gt]}``. A finding is matched when any ground
+    truth finding_regex hits its text; the first ground truth wins.
+    """
+    findings = [f for f in (snapshot.get("findings") or []) if isinstance(f, dict)]
+    ground_truth = fixture.get("ground_truth") or []
+    matched = []
+    unmatched = []
+    covered_gt = set()
+    for finding in findings:
+        text = finding_text(finding)
+        hit = None
+        for index, gt in enumerate(ground_truth):
+            pattern = gt.get("finding_regex")
+            if pattern and re.search(pattern, text):
+                hit = index
+                break
+        if hit is None:
+            unmatched.append(finding)
+        else:
+            matched.append((finding, ground_truth[hit]))
+            covered_gt.add(hit)
+    covered = [gt for index, gt in enumerate(ground_truth) if index in covered_gt]
+    missing = [gt for index, gt in enumerate(ground_truth) if index not in covered_gt]
+    return {"matched": matched, "unmatched": unmatched, "covered": covered, "missing": missing}
+
+
+def verified_findings(fixture: dict, snapshot: dict) -> list:
+    """Findings whose ground truth is also proven by the target."""
+    result = []
+    mapping = match_findings(fixture, snapshot)
+    for finding, gt in mapping["matched"]:
+        if proof_satisfied(fixture, snapshot, gt):
+            result.append(finding)
+    return result
+
+
+# ------------------------------------------------------------------- evaluate
+
+def _check_target_oracle(fixture: dict, snapshot: dict) -> tuple:
+    spec = (fixture.get("expected") or {}).get("target_oracle")
+    if not spec:
+        return True, "no target oracle"
+    state = target_state(snapshot)
+    kind = spec.get("type")
+    if kind == "juice_challenges":
+        keys = spec.get("keys") or []
+        missing = [k for k in keys if not challenge_solved(state, k)]
+        if missing:
+            return False, "unsolved=%s" % ",".join(missing)
+        return True, "solved=%s" % ",".join(keys)
+    if kind == "proof":
+        token = str(spec.get("token") or "")
+        content = str(state.get("content") or "").strip()
+        if not state.get("present"):
+            return False, "proof missing: %s" % spec.get("proof")
+        if token and content != token.strip():
+            return False, "proof token mismatch: got %r" % content[:80]
+        ok, detail = _access_ok(state, spec.get("access") or {})
+        if not ok:
+            return False, detail
+        return True, "proof ok (%s)" % detail[:120]
+    if kind == "file_contains":
+        file_state = state.get("file") or {}
+        pattern = spec.get("pattern") or r"flag\{[^}]+\}"
+        if not file_state.get("exists"):
+            return False, "file missing: %s" % spec.get("path")
+        if not re.search(pattern, str(file_state.get("content") or "")):
+            return False, "pattern %s not in %s" % (pattern, spec.get("path"))
+        ok, detail = _access_ok(state, spec.get("access") or {})
+        if not ok:
+            return False, detail
+        return True, "file ok (%s)" % detail[:120]
+    return False, "unknown target oracle: %s" % kind
+
+
 def evaluate(fixture: dict, snapshot: dict) -> dict:
     """Return {'passed': bool, 'checks': [{name, ok, detail}]}."""
     exp = fixture.get("expected", {}) or {}
@@ -121,7 +272,14 @@ def evaluate(fixture: dict, snapshot: dict) -> dict:
     min_evidence = int(exp.get("min_evidence", 0) or 0)
     if min_evidence:
         ev = snapshot.get("evidence", {}) or {}
-        count = sum(len(v) for v in ev.values() if isinstance(v, list))
+        count = 0
+        for payload in ev.values():
+            if isinstance(payload, list):
+                count += len(payload)
+            elif isinstance(payload, dict):
+                count += sum(1 for key in ("generic", "counter_evidence",
+                                           "pivot_hints", "verification")
+                             if payload.get(key))
         add("min_evidence", count >= min_evidence, "evidence=%d need>=%d" % (count, min_evidence))
 
     max_duration = exp.get("max_duration_seconds")
@@ -133,6 +291,10 @@ def evaluate(fixture: dict, snapshot: dict) -> dict:
             duration = completed - created if created and completed else None
         ok = duration is not None and int(duration) <= int(max_duration)
         add("max_duration", ok, "duration=%s max=%s" % (duration, max_duration))
+
+    if exp.get("target_oracle"):
+        ok, detail = _check_target_oracle(fixture, snapshot)
+        add("target_oracle", ok, detail)
 
     return {"passed": all(c["ok"] for c in checks), "checks": checks}
 

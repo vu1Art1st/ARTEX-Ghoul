@@ -26,7 +26,9 @@ type goalSpec struct {
 //
 // 异步(goroutine)所以调用方立即返回,两条路径行为一致:秒建任务、后台拆目标。
 func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
-	if !s.engine.beginTaskOperation(t.ID) {
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/goals.go（B3）：启动准入走单一
+	// 分派器（开启收官终验时用严格准入；关闭时等价于原 beginTaskOperation）。
+	if !s.engine.beginTaskAdmission(t.ID) {
 		return
 	}
 	s.seed(t, seedText)
@@ -68,6 +70,11 @@ func (s *Server) startTaskEngine(t *Task) {
 func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	if t == nil {
 		return false
+	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/goals.go（B3）：收官 drain/终验
+	// 期间任务仍占并发槽（completing 恒空时与移植前一致）。
+	if s.engine.isCompleting(t.ID) {
+		return true
 	}
 	lifecycle := t.lifecycleSnapshot()
 	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
@@ -354,6 +361,11 @@ func (s *Server) reconcileConcurrency() {
 // 图 + Notify 唤不醒已判完成的任务;重启后终态任务的 goroutine 也可能已不在,故还要 Run。
 func (s *Server) reviveTask(t *Task) {
 	if t == nil {
+		return
+	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/goals.go（B3）：收官失败被隔离
+	// 的任务不得复活（旧执行可能仍在保存结果）。completing 恒空时 no-op。
+	if s.engine != nil && s.engine.completionStalled(t.ID) {
 		return
 	}
 	if _, err := s.admitTask(t, "resume"); err != nil {

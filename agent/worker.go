@@ -438,6 +438,8 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
+	// Ported from sharenjun/ARTEX-main@cf084b8（B4）：目标达成必须经独立、无工具的复核。
+	tsx.SetGoalProofReviewer(NewGoalProofReviewer(w.prov))
 	tsx.SetTaskID(taskID)
 	coverageEnabled := as == nil || as.CoverageEnabled(taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
@@ -506,6 +508,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
+	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/worker.go（B3）：开启收官终验时，
+	// 收尾阶段改用「检查点」词表 + 工具白名单 + 时长上限，宿主请求收官时 worker 只能
+	// 整理既有证据，不能另起探测；关闭开关时保持移植前的收尾行为不变。
+	if CompletionReviewEnabled() {
+		settle = workerCheckpointSettlement(tc.DeadlineUnix > 0, clamped)
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,
@@ -584,7 +592,27 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// restarting from scratch.
 	alreadyRecorded := false
 	if w.tx != nil {
-		_ = s.Resume(opts.SessionID)
+		// Ported from sharenjun/ARTEX-main@cf084b8 agent/worker.go（B5）：区分「历史缺失」
+		// 与「历史损坏」。未收到 tool_result 的 tool_use 可能已产生外部副作用 → 停轮并要求
+		// 先核对已保存结果，不盲目重放（移植前是无条件 Resume 并忽略错误）。
+		resumeState, resumeErr := resumeWorkerConversation(s, w.tx, opts.SessionID)
+		if resumeErr == nil && resumeState == "fresh" && ts != nil {
+			prior, _, readErr := ts.ActivityList(&intentID, 0, 32)
+			if readErr != nil {
+				resumeState = "degraded"
+				resumeErr = &workerHistoryError{Reason: "cannot verify absent worker history", Cause: readErr}
+			} else if priorWorkerExecution(prior) || len(prior) == 32 {
+				resumeState = "degraded"
+				resumeErr = &workerHistoryError{Reason: "saved worker execution exists but transcript is missing or unverifiable"}
+			}
+		}
+		if resumeErr != nil {
+			emitWorkerRecovery(emitWrap, resumeState, resumeErr)
+			return harness.ReasonHookStopped, tsx.Writes(), resumeErr
+		}
+		if resumeState == "restored" {
+			emitWorkerRecovery(emitWrap, "restored", nil)
+		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)

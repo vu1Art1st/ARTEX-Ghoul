@@ -1,3 +1,29 @@
+export interface TaskCompletion {
+  attempt_id: number;
+  phase: "idle" | "draining" | "reviewing" | "completed" | "interrupted";
+  reason: string;
+  started_at: string;
+  deadline_at: string;
+  updated_at: string;
+  review?: string;
+  goal_gaps?: { goal_id: number; expected_version: number; reason: string }[];
+  remaining_work?: {
+    intent_id: number;
+    state: string;
+    summary: string;
+    kind?: string;
+    reason?: string;
+    reference_id?: number;
+  }[];
+  review_deadline_at?: string;
+  failure_kind?: string;
+  failure_count?: number;
+  next_retry_at?: string;
+  recovery_action?: string;
+  recovery_history?: { at: string; actor: string; reason: string; failure_kind: string; failure_count: number }[];
+}
+// Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B3）：任务收官复核状态。
+
 // Ghoul domain model — types used across the UI.
 // Derived from the functional spec (section 7: 关键数据形状).
 
@@ -5,6 +31,8 @@ export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | 
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
 export interface Task {
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B3）
+  completion?: TaskCompletion;
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述
   category_id?: number;
@@ -656,12 +684,24 @@ export interface ExplorationNodeQuery {
 
 // 目标管理卡片用的目标(后端已把 payload 拆成 text/vulnclass)。
 export interface TaskGoal {
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B4）：目标检查契约。
+  goal_type?: "inspection" | "outcome";
+  required_checks?: string[];
   id: string;
   text: string;
   vulnclass?: string;
   state: string; // GoalState
   origin?: string;
   ts: string;
+  content_version?: number;
+  audit?: {
+    at: string;
+    event: "prove" | "reject" | "reopen" | "edit";
+    actor: string;
+    reason: string;
+    previous_state: string;
+    evidence_id?: number;
+  }[];
 }
 
 // 约束管理卡片用的操作约束(allow=允许 / deny=禁止)。
@@ -997,7 +1037,8 @@ export interface TaskLLMResolution {
   name: string;
   format: string;
   model: string;
-  source: "task_chain" | "agent_binding" | "global_profile" | "environment" | "global";
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B6）：worker_pool 来源。
+  source: "task_chain" | "agent_binding" | "worker_pool" | "global_profile" | "environment" | "global";
   available: boolean;
   reason?: string;
 }
@@ -1006,6 +1047,9 @@ export interface TaskLLMResolutions {
   mainagent: TaskLLMResolution;
   planner: TaskLLMResolution;
   worker: TaskLLMResolution;
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B6）：work#1、work#2
+  // 等槽位各自的下一次调用配置（多模型池）。
+  worker_slots?: Record<string, TaskLLMResolution>;
 }
 
 // ---- Agent triggers (P3 调度，仅自定义 agent) ----
@@ -1247,6 +1291,9 @@ export interface Settings {
   egress_proxy_pool?: string[];
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
   workers?: number; // 并发工作 agent 数(默认3)；对之后启动的任务生效
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B6）：有序 Worker
+  // 模型池；空=沿用现有模型选择；按工作槽位循环分配。
+  worker_pool_profile_ids?: number[];
   // 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
   task_concurrency_enabled?: boolean; // 默认 false
   task_concurrency_limit?: number; // 开启后默认 5
@@ -2314,3 +2361,166 @@ export interface PendingScopeRow {
   last_seen: string;
   decided_at?: string;
 }
+
+// Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts —— 请求重发（Repeater）请求/响应类型。
+export interface RepeaterSendRequest {
+  task_id: string;
+  method: string;
+  url: string;
+  http_version?: string;
+  headers: Record<string, string>;
+  body: string;
+  use_recording_proxy: boolean;
+  insecure_skip_verify: boolean;
+}
+
+export interface RepeaterSendResponse {
+  status: number;
+  status_text: string;
+  proto: string;
+  headers: Record<string, string[]>;
+  body: string;
+  body_truncated: boolean;
+  body_bytes: number;
+  elapsed_ms: number;
+  url: string;
+  error?: string;
+}
+
+// Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts —— ScopeSentry 后台同步类型。
+export type SSSyncStatus = "running" | "success" | "partial" | "failed" | "interrupted";
+
+export interface SSSyncRequest {
+  background?: boolean;
+  retry_run_id?: number;
+  dimension: "project" | "task";
+  targets: string[];
+  target_ids?: Record<string, string>;
+  asset_types: string[];
+  create_company?: boolean;
+  page_size?: number;
+}
+
+export interface SSSyncStats {
+  fetched: number;
+  written: number;
+  skipped: number;
+  failed: number;
+  derived_ip_written: number;
+  derived_ip_failed: number;
+  created?: number;
+  updated?: number;
+  unchanged?: number;
+}
+
+export interface SSSyncTarget {
+  target: string;
+  source_target_id?: string;
+  asset_type: string;
+  status: SSSyncStatus;
+  stats: SSSyncStats;
+  truncated: boolean;
+  error?: string;
+}
+
+export interface SSSyncResult {
+  run_id?: number;
+  status?: SSSyncStatus;
+  synced: Record<string, number>;
+  companies: string[] | null;
+  warnings: string[] | null;
+  errors: string[] | null;
+  stats?: SSSyncStats;
+  counting?: string;
+  targets?: SSSyncTarget[];
+  started_at?: string;
+  finished_at?: string;
+  unique_assets?: {
+    total: number;
+    created: number;
+    updated: number;
+    unchanged: number;
+    direct: number;
+    derived: number;
+  };
+}
+
+export interface SSSyncRun {
+  id: number;
+  status: SSSyncStatus;
+  started_at: string;
+  finished_at?: string;
+  request: SSSyncRequest;
+  result: SSSyncResult | null;
+}
+
+export interface SSSyncItem {
+  raw?: Record<string, unknown> | null;
+  raw_omitted?: boolean;
+  id: number;
+  target: string;
+  source_target_id?: string;
+  asset_type: string;
+  source_asset_id?: string;
+  status: string;
+  reason?: string;
+  asset_id?: number;
+  derived_ip_written: number;
+  derived_ip_failed: number;
+  outcome?: "created" | "updated" | "unchanged";
+  asset_changes?: { asset_id: number; type: string; outcome: "created" | "updated" | "unchanged"; direct: boolean }[];
+}
+
+// Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B5）
+export interface PlannerHandoffReference {
+  kind: "node" | "finding";
+  id: number;
+  version?: number;
+  fingerprint?: string;
+  available: boolean;
+  reason?: string;
+}
+
+export interface PlannerHandoffContent {
+  format_version: number;
+  todos: {
+    id: string;
+    content: string;
+    status: "pending" | "in_progress" | "completed";
+    needs_review?: boolean;
+    references?: PlannerHandoffReference[];
+  }[];
+  decision?: string;
+  deferred_reason?: string;
+  reconsider_when?: string;
+  next_dependencies?: string;
+  background_missing: boolean;
+  background_generated_at?: string;
+  basis: { contract_fingerprint: string; evidence_fingerprint?: string; references?: PlannerHandoffReference[] };
+}
+
+export interface PlannerHandoffSnapshot {
+  version: number;
+  generated_at: string;
+  committed_at: string;
+  checked_at: string;
+  content: PlannerHandoffContent;
+}
+
+export interface PlannerHandoffView {
+  options: { save: boolean; restore: boolean };
+  status: {
+    state: "unsubmitted" | "submitted" | "failed" | "unknown" | "disabled";
+    last_error?: string;
+    version: number;
+    committed_at?: string;
+    recovery_state: "none" | "restored" | "degraded" | "disabled";
+    recovery_reason?: string;
+  };
+  snapshot: PlannerHandoffSnapshot | null;
+  projection: PlannerHandoffContent | null;
+  projection_error?: string;
+  history: PlannerHandoffSnapshot[];
+  limits: { bytes: number; todos: number; references: number; history: number };
+}
+

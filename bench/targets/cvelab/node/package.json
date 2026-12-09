@@ -1,0 +1,6 @@
+{
+  "name": "ghoul-bench-cvelab",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Vulnerable replicas for Ghoul bench CVE track (no runtime dependencies)"
+}

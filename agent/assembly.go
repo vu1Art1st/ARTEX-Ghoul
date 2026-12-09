@@ -60,6 +60,11 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if ToolResolve != nil {
 		out = ToolResolve(ctx, agentKey, out)
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/assembly.go（B4）：目标检查契约
+	// 的 schema 在运行时统一注入，历史自定义提示与已保存 schema 也能拿到新字段。
+	for i := range out {
+		out[i] = withCheckContractSchema(out[i])
+	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	for i, t := range out {
 		out[i] = guardPanic(t)

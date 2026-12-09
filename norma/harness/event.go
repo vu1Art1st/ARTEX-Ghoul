@@ -46,6 +46,8 @@ const (
 	ReasonHookStopped       TerminalReason = "hook_stopped"        // a tool/hook stopped continuation
 	ReasonMaxTurns          TerminalReason = "max_turns"           // hit MaxTurns
 	ReasonTimeout           TerminalReason = "timeout"             // hit a wall-clock run budget (host-imposed)
+	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/event.go
+	ReasonSettlementRequested TerminalReason = "settlement_requested" // host requested checkpointing; not goal completion
 )
 
 // ContinueReason names why the loop took another turn. These drive control

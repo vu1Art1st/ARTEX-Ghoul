@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { PlannerHandoffCard } from "@/components/planner-handoff-card";
 
 import {
   ActivityIcon,
@@ -451,6 +452,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </div>
         </CardContent>
       </Card>
+      {/* Ported from sharenjun/ARTEX-main@cf084b8 overview-tab.tsx（B5）：Planner 交接只读卡片。 */}
+      <PlannerHandoffCard taskId={taskId} />
       {/* 目标管理：查看/新增/修改/删除本任务的探索目标。新增与修改会通知规划者并复活任务，
           删除仅通知规划者（不复活）。目标 = 最终可交付/可核验的结果，不是攻击步骤或侦察动作。 */}
       <Card>
