@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/agent/chainskel"
 	"github.com/Autumn-27/artex/db"
@@ -53,11 +54,18 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 // One ToolSet is created per planner/worker run; per-run signals live here.
 type ToolSet struct {
 	findingRecorder FindingRecorder
-	as              *db.AssetStore   // asset store (optional; nil = asset tools not available)
-	cs              *db.CompanyStore // company store (optional)
-	ts              *db.ExplorationStore
-	worker          string
-	taskID          int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go（B4）：目标证据独立复核
+	// 与完成结论的并发保护。
+	goalReviewer       GoalProofReviewer
+	completionResultMu sync.Mutex
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go（B3）：本轮规划给出的
+	// 未完成工作分类，交给引擎在停机前校验。
+	completionProposal *CompletionProposal
+	as                 *db.AssetStore   // asset store (optional; nil = asset tools not available)
+	cs                 *db.CompanyStore // company store (optional)
+	ts                 *db.ExplorationStore
+	worker             string
+	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -1180,21 +1188,27 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
 	return t.writeExpTool("prove_goal", "当你判断某个发现/事实证明了某个目标达成时调用：把证据节点连到目标节点，并标记目标 met。",
-		obj(map[string]any{
+		completionToolSchema(map[string]any{
 			"goal_id":     idp("目标节点 id"),
 			"evidence_id": idp("证明它的发现/事实节点 id"),
 			"reason":      str("为什么这个证据满足该目标"),
 		}, "goal_id", "evidence_id"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go::proveGoal（B4）：
+			// 布尔结论必须来自独立、无工具的复核，理由与结论不一致时不写达成；
+			// 复核通过的判定由 CommitGoalProof 原子落库（原因、证明边、状态一起提交）。
 			var a struct {
-				GoalID     json.RawMessage `json:"goal_id"`
-				EvidenceID json.RawMessage `json:"evidence_id"`
-				Reason     string          `json:"reason"`
+				GoalID     json.RawMessage            `json:"goal_id"`
+				EvidenceID json.RawMessage            `json:"evidence_id"`
+				Reason     string                     `json:"reason"`
+				Remaining  []db.CompletionDisposition `json:"remaining_work"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("无效参数"), nil
+			}
 			goal, ev := pid(a.GoalID), pid(a.EvidenceID)
-			if goal == 0 || ev == 0 {
-				return actool.Errorf("goal_id 和 evidence_id 必填"), nil
+			if goal == 0 || ev == 0 || strings.TrimSpace(a.Reason) == "" {
+				return actool.Errorf("goal_id、evidence_id 和非空 reason 必填"), nil
 			}
 			goalNode, err := t.ts.GetNode(goal)
 			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
@@ -1207,23 +1221,52 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err := validateGoalEvidence(goalNode, evidenceNode); err != nil {
 				return actool.Errorf("完成审计拒绝：" + err.Error()), nil
 			}
-			_ = t.ts.Link(ev, db.RelProves, goal)
-			_ = t.ts.SetNodeState(goal, "met")
-			// 每标记一个目标 met，就检查本任务是否【所有目标】都已 met；若是，自动判定
-			// 任务完成（置 GoalMet），无需再依赖模型显式调 goal_met。
-			if goals, err := t.ts.ListByKind(db.KindGoal, 1000); err == nil && len(goals) > 0 {
-				allMet := true
-				for _, g := range goals {
-					if g.State != "met" {
-						allMet = false
-						break
-					}
+			if t.goalReviewer == nil {
+				return actool.Errorf("目标证据审核模型尚未就绪，不能标记达成"), nil
+			}
+			snapshot, err := t.ts.GoalProofSnapshot(ctx, goal, ev)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			verdict, err := t.goalReviewer(ctx, snapshot, a.Reason)
+			if err != nil {
+				return actool.Errorf("目标证据审核失败，未修改判定: " + err.Error()), nil
+			}
+			if verdict.Supported == nil || strings.TrimSpace(verdict.Reason) == "" || (verdict.GoalType != "outcome" && verdict.GoalType != "inspection") {
+				return actool.Errorf("目标证据审核没有有效结论"), nil
+			}
+			var contract struct {
+				Type string `json:"goal_type"`
+			}
+			if json.Unmarshal(snapshot.Goal.Payload, &contract) != nil || (contract.Type != "" && contract.Type != verdict.GoalType) {
+				return actool.Errorf("审核不能更改已保存的目标类型"), nil
+			}
+			if err = t.ts.CommitGoalProof(ctx, snapshot, *verdict.Supported, t.worker, verdict.Reason); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if !*verdict.Supported {
+				t.completionResultMu.Lock()
+				t.GoalMet = false
+				t.Reason = "目标证据不足，必要工作仍须继续"
+				t.completionResultMu.Unlock()
+				return actool.Errorf("证据不能支持目标达成: " + verdict.Reason + "；目标未被本次审核标为 met，必要工作仍须继续。已有错误 met 可用 reopen_goal 纠正。"), nil
+			}
+			// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go（B4）：复核通过只代表
+			// "这一个目标成立"，不等于"全部目标成立"。目标总数必须走全量统计
+			// （GoalStateCounts），不能用展示页的限额列表——否则被分页挡住的未达成目标
+			// 会被漏看，从而误判任务完成。
+			t.completionResultMu.Lock()
+			t.GoalMet = false
+			t.completionResultMu.Unlock()
+			if counts, err := t.ts.GoalStateCounts(ctx); err == nil && counts.Total > 0 && counts.Total == counts.Met {
+				if t.completionProposal != nil {
+					t.completionProposal.setRemaining(a.Remaining)
 				}
-				if allMet {
-					t.GoalMet = true
-					t.Reason = fmt.Sprintf("所有 %d 个目标均已 met（最后由 goal %d 触发）", len(goals), goal)
-					return actool.Text(fmt.Sprintf("goal %d marked met；本任务所有目标均已达成，任务自动判定完成", goal)), nil
-				}
+				t.completionResultMu.Lock()
+				t.GoalMet = true
+				t.Reason = fmt.Sprintf("所有 %d 个目标均已 met（最后由 goal %d 触发）", counts.Total, goal)
+				t.completionResultMu.Unlock()
+				return actool.Text(fmt.Sprintf("goal %d marked met；本任务所有目标均已达成，仍须核验必要检查全部完成", goal)), nil
 			}
 			return actool.Text(fmt.Sprintf("goal %d marked met", goal)), nil
 		})
@@ -1231,10 +1274,18 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 
 func (t *ToolSet) goalMet() actool.CoreTool {
 	return writeTool("goal_met", "【立即结束整个任务】——仅当你确认任务的【全部目标都已真正达成、整体收官】时才调（注意是任务【整体】完成；仅仅达成了其中某一个目标/某一个 flag/某一个漏洞【不算】——那种情况用 prove_goal 标记该目标即可）。⚠️它不是用来“结束本轮规划”的：本轮没有新意图要派、或在等 worker 产出，都【直接结束本轮即可，不要调本工具】（0 个意图是完全正常的）。正常判定优先用 prove_goal 逐个证明目标；goal_met 只是绕过逐个证明、直接从全局收官的手段。",
-		obj(map[string]any{"reason": str("达成理由（必须是目标真正达成的证据，不能是“本轮无新方向”这类结束本轮的理由）")}, "reason"),
+		completionToolSchema(map[string]any{"reason": str("达成理由（必须是目标真正达成的证据，不能是“本轮无新方向”这类结束本轮的理由）")}, "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			var a struct{ Reason string }
+			var a struct {
+				Reason    string
+				Remaining []db.CompletionDisposition `json:"remaining_work"`
+			}
 			_ = json.Unmarshal(in, &a)
+			// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go（B3）：剩余工作分类
+			// 交给引擎在停机前校验（未分类的必要工作不得被静默丢弃）。
+			if t.completionProposal != nil {
+				t.completionProposal.setRemaining(a.Remaining)
+			}
 			t.GoalMet = true
 			t.Reason = a.Reason
 			return actool.Text("acknowledged: goal marked met"), nil
@@ -2066,11 +2117,20 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go（B3）：关闭收官终验时
+	// 不注册 list_remaining_work（工具表/提示词与移植前逐字节一致）。
+	if CompletionReviewEnabled() {
+		return append(t.plannerTools(), t.listRemainingWork())
+	}
+	return t.plannerTools()
+}
+
+func (t *ToolSet) plannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.graphOverview(), t.listFindings(), t.searchVulns(), t.getVuln(), t.listFacts(), t.nodeDetail(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(), t.proveGoal(), t.goalMet(),
+		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(), t.proveGoal(), t.reopenGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding：规划态势研判时若自身已确证漏洞，可直接登记（与 worker 同工具）。
 		t.addFinding(),

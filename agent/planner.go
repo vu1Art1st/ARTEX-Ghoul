@@ -15,6 +15,7 @@ import (
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/google/uuid"
 )
 
 // Planner is the event-driven LLM planner (docs §4.3): each time the asset or
@@ -22,9 +23,13 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
-	findingRecorder   FindingRecorder
-	prov              llm.Provider
-	model             string
+	findingRecorder FindingRecorder
+	prov            llm.Provider
+	model           string
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B3）：收官终验的预算与
+	// 签名（由 server 按 setting 注入；nil 时用 ReviewOptions 默认值/模型名）。
+	reviewOptionsFn   func() ReviewOptions
+	reviewSignatureFn func() string
 	tx                *transcript.Store                      // raw LLM conversation persistence (nil = off)
 	window            int                                    // context window in tokens (for compaction)
 	windowFn          func() int                             // optional dynamic task-chain minimum
@@ -40,20 +45,33 @@ type Planner struct {
 	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
 	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
-	handoffStore      *db.DB                                 // optional persisted cross-wakeup handoff
+
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B5）：交接 v2 的发布者
+	// 身份/撤销/每任务状态；legacy 回退路径的 store 与版本另存（见 planner_handoff_legacy.go）。
+	handoffStore     plannerHandoffStore
+	handoffInstance  string
+	handoffMu        sync.Mutex
+	handoffPublishMu sync.Mutex
+	handoffRevoked   bool
+	handoffStatuses  map[int64]PlannerHandoffStatus
+	handoffRestored  map[int64]bool
+	handoffLocals    map[int64]plannerHandoffLocal
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
-	todoMu          sync.Mutex
-	todos           map[int64]*actool.TodoStore
-	handoffVersions map[int64]int64
+	todoMu             sync.Mutex
+	todos              map[int64]*actool.TodoStore
+	handoffLegacyStore *db.DB          // legacy 回退路径的库句柄（GHOUL_PLANNER_HANDOFF=legacy）
+	handoffVersions    map[int64]int64 // legacy 回退路径的版本 CAS
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns,
-		todos: map[int64]*actool.TodoStore{}, handoffVersions: map[int64]int64{}}
+		todos: map[int64]*actool.TodoStore{}, handoffVersions: map[int64]int64{},
+		handoffInstance: uuid.NewString(), handoffStatuses: map[int64]PlannerHandoffStatus{},
+		handoffRestored: map[int64]bool{}}
 }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
@@ -141,7 +159,17 @@ func renderPlannerTodos(items []actool.Todo) string {
 		if mark == "" {
 			mark = "☐"
 		}
-		b.WriteString(fmt.Sprintf("  %s %s\n", mark, it.Content))
+		// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B5）：带稳定 ID 的
+		// 待办在提示里显示身份，模型跨轮改名/重排时能保住同一项（并显示待核对标记）。
+		if it.ID != "" {
+			b.WriteString(fmt.Sprintf("  %s id=%s %s", mark, it.ID, it.Content))
+			if it.NeedsReview {
+				b.WriteString("（待核对：" + it.ReviewReason + "）")
+			}
+			b.WriteByte('\n')
+		} else {
+			b.WriteString(fmt.Sprintf("  %s %s\n", mark, it.Content))
+		}
 	}
 	b.WriteString("据此推进：只对【前置步骤已完成 / 其依赖的 fact 已存在】的下一步派意图；用 TodoWrite 更新清单（把已被 fact 满足的步骤标 completed）。不要重复派已在清单里 pending/in_progress 的步骤。")
 	return b.String()
@@ -182,6 +210,10 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 	b.WriteString("\n\n【本次触发本轮的实际变动（先看这里，再决定是否补方向）】：")
 	for _, ev := range evs {
 		switch ev.Kind {
+		case "completion_rejected":
+			// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B3）：上一轮收官
+			// 终验被驳回，必须解释或继续必要的检查，不能重复提交同一结论。
+			b.WriteString("\n- 上次收官终验未通过：" + ev.Detail + "。请重新检查目标和必要工作，补充缺失意图或证据；不能仅重复提交同一收官结论。")
 		case "goal":
 			if len(ev.Goals) == 1 {
 				b.WriteString(fmt.Sprintf("\n- 人（主 agent）新增了一个目标：%s —— 新的待达成目标，请据此补充探索方向（若尚无对应意图）。", ev.Goals[0]))
@@ -345,6 +377,11 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 func plannerSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B3）：开启收官终验时
+	// 追加收官完成协议；关闭时提示词与移植前逐字节一致。
+	if CompletionReviewEnabled() {
+		return body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance
+	}
 	return body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules
 }
 
@@ -363,9 +400,22 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// runs in a detached goroutine so it never adds latency to this round.
 	p.compactor.OnPlannerRound(ctx, ts)
 	todos := p.todoFor(ts.ID())
-	p.restorePlannerHandoff(ctx, taskID, ts.ID(), todos, emit)
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B5）：默认走交接 v2
+	// （lease + 契约/实例校验 + 迟到写拒绝）；GHOUL_PLANNER_HANDOFF=legacy 走移植前简版。
+	legacyHandoff := PlannerHandoffLegacyMode() // 本轮固定一次，避免中途读两次环境变量
+	var handoff *plannerHandoffRound
+	if legacyHandoff {
+		p.restorePlannerHandoff(ctx, taskID, ts.ID(), todos, emit)
+	} else {
+		handoff = p.beginHandoffRound(ctx, taskID, ts.ID(), todos, emit)
+	}
 	tsx := NewToolSet(ts, "planner")
 	tsx.SetFindingRecorder(p.findingRecorder)
+	// Ported from sharenjun/ARTEX-main@cf084b8（B4）：目标达成必须经独立、无工具的复核。
+	tsx.SetGoalProofReviewer(NewGoalProofReviewer(p.prov))
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B3）：本轮规划对未完成
+	// 工作的分类（duplicate/irrelevant）挂到工具集上，由引擎在停机前校验。
+	tsx.completionProposal, _ = ctx.Value(completionProposalKey{}).(*CompletionProposal)
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}
@@ -379,9 +429,19 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), actool.DefaultTools()...)
+	if handoff != nil && handoff.canSave() {
+		base = append(base, handoff.contextTool())
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()
+	if handoff != nil {
+		for _, tool := range tools {
+			if tool.Name() == plannerHandoffContextTool {
+				handoff.contextAllowed = true
+			}
+		}
+	}
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
@@ -465,17 +525,28 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			lead = "本轮是**定时巡检（心跳到点）**的唤醒,且当前**已没有任何 open 或 running 的意图**——没有 worker 在跑、也没有排队中的方向,探索已停摆。你**必须**在本轮产出一个或多个向目标推进、且与图中既有意图**互不重复**的新意图(不得产出 0 意图);先据下面的态势判定目标是否已达成,未达成则立即补方向："
 		}
 	}
+	handoffPrompt := handoff.prompt(ctx)
 	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。**硬底线：只要目标尚未达成、且当前没有任何 open 或 running 意图（frontier_open=0 且 running_intents 为空），本轮就必须产出至少一个向目标推进的意图——此时没有在跑的 work 可等、也没有在排队的方向，产出 0 意图=任务停摆。仅当已有 open/running 意图在推进、或目标已达成时，本轮才可以不产出新意图。**" +
-		renderPlannerTodos(opts.Todos.List())
+		renderPlannerTodos(opts.Todos.List()) + handoffPrompt
 	// MaxDuration 现在会在墙钟到点打断在跑工具并就地进收尾(在活 ctx 上),单轮卡死不再
 	// 绕过收尾,无需外部硬 ctx 兜底。ctx 只承载 pause / kill / shutdown。
 	_, _, err = captureRun(ctx, opts, input,
 		func(r db.Activity) {
+			// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B5）：待办或
+			// 交接上下文工具成功返回后立即提交一次（限额内），不必等整轮结束。
+			if handoff != nil && r.Kind == "tool_result" && !r.IsError && (r.Tool == "TodoWrite" || r.Tool == plannerHandoffContextTool) {
+				handoff.save(ctx)
+			}
 			if emit != nil {
 				r.Worker = "planner" // planner activity has no intent_id (it generates them)
 				emit(r)
 			}
 		})
-	p.savePlannerHandoff(ctx, taskID, ts.ID(), todos, emit)
+	if legacyHandoff {
+		p.savePlannerHandoff(ctx, taskID, ts.ID(), todos, emit)
+	} else if handoff != nil && err == nil {
+		handoff.finalizing = true
+		handoff.save(ctx)
+	}
 	return tsx.GoalMet, tsx.Reason, err
 }

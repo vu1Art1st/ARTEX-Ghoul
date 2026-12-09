@@ -68,6 +68,10 @@ type Server struct {
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
 
+	// ssJobMu bounds ScopeSentry background sync concurrency and resume ownership.
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go.
+	ssJobMu sync.Mutex
+
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
@@ -169,6 +173,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go —— 启动时把上次中断的同步标记为
+	// interrupted 并允许在历史页恢复，避免运行记录永远停在 running。
+	if err := s.recoverSSSyncRuns(); err != nil {
+		log.Printf("[sync] recover interrupted runs: %v", err)
+	}
 	if sharedSvc, err := shared.New(dataDir, m.pg); err != nil {
 		log.Printf("[shared] disabled: %v", err)
 	} else {
@@ -209,6 +218,14 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
+	})
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go（B6）：Worker 模型池按
+	// 稳定槽位解析 runtime；池为空时 workerForTask 原样返回任务级单 worker。
+	s.engine.SetWorkerResolver(func(t *Task, name string) *agent.Worker {
+		if !s.taskRuntimeAvailable(t, "worker") {
+			return nil
+		}
+		return s.workerForTask(t, name)
 	})
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
@@ -267,6 +284,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		s.seedC2Tools()
 		s.seedToshellMCP()
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/orchestration.go（B3）：
+		// 给已存在的 prove_goal/goal_met 工具行补上可选的 remaining_work 参数
+		// （幂等、只补缺失属性，不重置用户自定义 schema）。开关关闭时不补——保持
+		// 关闭态 tools 表与移植前一致。
+		if completionReviewEnabled() {
+			s.seedCompletionTools()
+		}
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		s.initStage(dataDir)       // F13 受管文件投递暂存;失败降级为关闭
@@ -832,10 +856,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
 	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
 	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
-	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)                       // 目标管理:列出本任务全部目标
-	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // 目标管理:人工新增目标(复活任务)
-	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // 目标管理:修改目标(复活任务)
-	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal)             // 目标管理:硬删除目标(不复活)
+	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)           // 目标管理:列出本任务全部目标
+	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)            // 目标管理:人工新增目标(复活任务)
+	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)    // 目标管理:修改目标(复活任务)
+	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal) // 目标管理:硬删除目标(不复活)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/routes.go —— B4 目标证据纠错与 Engagement 原子更新。
+	mux.HandleFunc("POST /api/tasks/{id}/goals/{gid}/reopen", s.reopenGoal) // 目标证据纠错:撤销错误 met(保留原证明与审核留痕)
+	mux.HandleFunc("PUT /api/tasks/{id}/engagement", s.updateEngagement)    // Engagement:目标/说明/约束/范围一次提交(仅暂停态)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/routes.go —— B3 收官复核失败后申请重试。
+	mux.HandleFunc("POST /api/tasks/{id}/completion/retry", s.retryTaskCompletion)
 	mux.HandleFunc("GET /api/tasks/{id}/constraints", s.listConstraints)           // 约束管理:列出本任务操作约束
 	mux.HandleFunc("POST /api/tasks/{id}/constraints", s.addConstraint)            // 约束管理:新增约束(不通知 planner)
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
@@ -843,6 +872,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go（B5）：交接只读管理视图
+	// （?history=1 附历史）；读它不创建 Agent、不恢复待办、不启动执行。
+	mux.HandleFunc("GET /api/tasks/{id}/planner-handoff", s.getPlannerHandoff)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // 重跑单条 blocked/exhausted/stopped 意图
@@ -891,6 +923,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/finding-cases", s.listFindingCases)
 	mux.HandleFunc("POST /api/exploration/finding-cases", s.mergeFindingCase)
 	mux.HandleFunc("POST /api/exploration/finding-cases/suggest", s.suggestFindingCase)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/routes.go —— 归并建议池（B9 判断融合）。
+	mux.HandleFunc("GET /api/exploration/finding-case-suggestions", s.caseSuggestions)
+	mux.HandleFunc("POST /api/exploration/finding-case-suggestions/{id}", s.resolveCaseSuggestion)
 	mux.HandleFunc("POST /api/exploration/finding-cases/agent-jobs", s.createFindingMergeJob)
 	mux.HandleFunc("GET /api/exploration/finding-cases/agent-jobs", s.latestAutoFindingMergeJob)
 	mux.HandleFunc("GET /api/exploration/finding-cases/agent-jobs/{id}", s.getFindingMergeJob)
@@ -1015,6 +1050,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/agents/{key}/visibility", s.pgSetAgentVisibility)
 	// 内置工具目录（描述/参数默认值可改、按 agent 绑定；key 与 handler 在代码层）
 	mux.HandleFunc("GET /api/tools", s.pgListTools)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/routes.go —— 工具调用账本按任务/角色统计。
+	mux.HandleFunc("GET /api/tools/usage", s.pgToolUsage)
 	mux.HandleFunc("PUT /api/tools/{key}", s.pgUpdateTool)
 	mux.HandleFunc("POST /api/tools/custom", s.pgCreateCustomTool)
 	mux.HandleFunc("POST /api/tools/custom/test", s.pgTestCustomTool)
@@ -1034,6 +1071,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
 	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
 	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/routes.go —— ScopeSentry 后台同步作业与历史。
+	mux.HandleFunc("POST /api/sync/scopesentry/jobs", s.syncSSStartJob)
+	mux.HandleFunc("POST /api/sync/scopesentry/history/{id}/resume", s.syncSSResumeJob)
+	mux.HandleFunc("GET /api/sync/scopesentry/history", s.syncSSHistory)
+	mux.HandleFunc("GET /api/sync/scopesentry/history/{id}", s.syncSSHistoryDetail)
 	// Skill CRUD (文件系统)
 	mux.HandleFunc("GET /api/skills", s.fsListSkills)
 	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)
@@ -1229,9 +1271,15 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	list := s.m.List()
 	metrics, _ := s.m.PG().TaskListMetricsAll()
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_api.go（B3）：一次取全量收官
+	// 状态，避免每任务一查。
+	completions, _ := s.m.PG().TaskCompletionSummaries(r.Context())
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
+		if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+			dto.Completion = completionDTO(completions[id])
+		}
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		metric := metrics[t.ExpID]
 		dto.Tokens = tokenTotalDTO(metric.Tokens)
@@ -1922,6 +1970,13 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_api.go（B3）：单任务详情同样
+	// 带上收官终验状态。
+	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+		if c, err := s.m.PG().TaskCompletion(r.Context(), id); err == nil {
+			dto.Completion = completionDTO(c)
+		}
+	}
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	applyTaskArchiveBlocker(&dto, archiveBlockers)
 	writeJSON(w, 200, dto)
@@ -3493,6 +3548,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"egress_proxy_pool":          s.m.ProxyPool(),             // 捕获关闭时轮询使用的出口代理池
 		"python_interpreter":         strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
 		"workers":                    s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
+		"worker_pool_profile_ids":    s.m.WorkerPoolProfileIDs(),  // Worker 模型池（按槽位循环分配）；空=沿用角色绑定/模型链/全局
 		"task_concurrency_enabled":   concOn,                      // 任务并发上限开关(默认关)
 		"task_concurrency_limit":     concLimit,                   // 同时运行任务上限(开启后默认5)
 		// LLM 轮询(故障转移)。默认关；开启后走全局激活配置的 agent 在当前配置不可用时
@@ -3572,6 +3628,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		EgressProxyPool  *[]string `json:"egress_proxy_pool"`  // 捕获关闭时的出口代理池
 		PythonInterp     *string   `json:"python_interpreter"` // 自定义脚本工具的 python 解释器路径
 		Workers          *int      `json:"workers"`            // 并发工作 agent 数(>0)；对之后启动的任务生效
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/settings_api.go（B6）：Worker
+		// 模型池（按 work#1、work#2… 循环分配，最多 32 个；同一槽位在任务内固定）。
+		WorkerPoolProfileIDs *[]int64 `json:"worker_pool_profile_ids"`
 		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -3631,14 +3690,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.PlannerHandoffSave != nil {
-		if err := s.m.pg.SetBool(db.PlannerHandoffSaveSetting, *req.PlannerHandoffSave); err != nil {
-			writeErr(w, 500, err.Error())
+	if req.PlannerHandoffSave != nil || req.PlannerHandoffRestore != nil {
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/settings_api.go（B5）：两个开关
+		// 在同一把任务级门锁下原子写入，任何任务正在提交交接时整体拒绝而不是半改。
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		err := s.m.pg.SetPlannerHandoffSettings(ctx, req.PlannerHandoffSave, req.PlannerHandoffRestore)
+		cancel()
+		if errors.Is(err, db.ErrPlannerHandoffBusy) {
+			writeErr(w, http.StatusConflict, "任务正在提交状态，交接设置未修改，请稍后重试")
 			return
 		}
-	}
-	if req.PlannerHandoffRestore != nil {
-		if err := s.m.pg.SetBool(db.PlannerHandoffRestoreSetting, *req.PlannerHandoffRestore); err != nil {
+		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -3689,6 +3751,19 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.Workers != nil {
 		if err := s.m.SetWorkers(*req.Workers); err != nil {
 			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.WorkerPoolProfileIDs != nil {
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/settings_api.go（B6）：先校验
+		// （数量上限/重复/配置存在）再落库；空数组=清空模型池，回到既有链路。
+		if err := s.validateWorkerPoolProfiles(*req.WorkerPoolProfileIDs); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		raw, _ := json.Marshal(*req.WorkerPoolProfileIDs)
+		if err := s.m.pg.SetSetting(settingWorkerPoolProfiles, string(raw)); err != nil {
+			writeErr(w, 500, err.Error())
 			return
 		}
 	}

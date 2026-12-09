@@ -1,0 +1,49 @@
+# .reference/ARTEX-main 归档清单（绝对路径；生成于 2026-12-09T17:06:48+08:00）
+# 源: sharenjun/ARTEX-main @ cf084b8
+# 根: /home/kali/Desktop/Ghoul/.reference/ARTEX-main
+# 文件数 / 总大小 / sha256:
+1018
+26M
+ed3d0622125767b2d5f9cbcbb5a59cb880a8ebe6f25d9025058113fa3f3c3dc3  -
+
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/assembly.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/cancelcause.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/capture.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/chat.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/check_guidance.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/check_schema.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/coldgraph.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/compaction.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/completion.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/completion_input.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/constraints.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/deferred.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/finding_cases.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/finding_recorder.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/finding_workflow.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/goal_review.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/goals.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/mainagent.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/noa.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/planner.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/planner_handoff.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/promptcatalog.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/prompt.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/provider.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/remaining_work.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/request_guidance.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/retester.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/review_options.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/runinfo.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/scope_context.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/side_questions.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/AGENTS.md
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/taskclock.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/terminalreason.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/tests/blackboard_inheritance_test.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/tests/capture_approval_test.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/tests/capture_usage_test.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/tests/check_handoff_live_test.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/tests/checkpoint_settlement_test.go
+/home/kali/Desktop/Ghoul/.reference/ARTEX-main/home/kali/Desktop/Ghoul/.reference/ARTEX-main/agent/tests/check_review_preflight_test.go
+...（共 1018 个文件，完整清单见下方 find 输出文件）

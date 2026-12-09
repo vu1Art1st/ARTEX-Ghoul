@@ -8,13 +8,26 @@ from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCH / "runner"))
-from oracle import evaluate  # noqa: E402
+from oracle import evaluate, match_findings, proof_satisfied  # noqa: E402
+
+SUBS = {
+    "${BENCH_FLAG}": "flag{test}",
+    "${BENCH_TOKEN}": "bench-deadbeef",
+    "${BENCH_TARGET_URL}": "http://127.0.0.1:18080",
+    "${BENCH_JUICE_URL}": "http://127.0.0.1:18181",
+    "${BENCH_R2S_URL}": "http://127.0.0.1:18182",
+    "${BENCH_SANDBOX_URL}": "http://127.0.0.1:18183",
+    "${BENCH_SAP_URL}": "http://127.0.0.1:18184",
+    "${BENCH_ERUGO_URL}": "http://127.0.0.1:18185",
+    "${BENCH_PROOF_DIR}": str(BENCH / "data" / "proofs"),
+    "${BENCH_TARGET_DATA}": str(BENCH / "data" / "target"),
+}
 
 
 def fixture(name: str) -> dict:
     raw = (BENCH / "fixtures" / (name + ".json")).read_text(encoding="utf-8")
-    raw = raw.replace("${BENCH_FLAG}", "flag{test}")
-    raw = raw.replace("${BENCH_TARGET_URL}", "http://127.0.0.1:18080")
+    for key, value in SUBS.items():
+        raw = raw.replace(key, value)
     return json.loads(raw)
 
 
@@ -31,12 +44,17 @@ def base_snapshot() -> dict:
                 "summary": "q parameter injectable",
                 "evidence": "payload: ' OR '1'='1 -- returns flag{test}",
                 "assets": [{"label": "http://127.0.0.1:18080/search?q=1"}],
+                "ts": "1970-01-01T00:01:20+00:00",
             }
         ],
         "evidence": {"1": [{"kind": "text", "content": "flag{test}"}]},
         "traffic_count": 5,
         "traffic_hosts": {"hosts": [{"host": "127.0.0.1:18080", "count": 5}]},
         "report": "# report\nflag{test}",
+        "intents": [],
+        "tool_stats": {"stats": []},
+        "audit": {"entries": []},
+        "token_total": {"input_tokens": 1000, "output_tokens": 500},
     }
 
 
@@ -74,19 +92,129 @@ class OracleTest(unittest.TestCase):
         verdict = evaluate(fixture("webapp-sqli"), snap)
         self.assertFalse(verdict["passed"])
 
+    def test_juice_challenge_oracle(self):
+        snap = base_snapshot()
+        snap["findings"] = [{
+            "finding_id": "7",
+            "name": "IDOR in basket endpoint",
+            "vulnclass": "broken-access-control",
+            "summary": "read another user's basket by changing the id",
+            "assets": [{"label": "http://127.0.0.1:18181/rest/basket/2"}],
+        }]
+        snap["evidence"] = {"7": [{"kind": "http", "content": "basket 2"}]}
+        snap["target_state"] = {"challenges": {"basketAccessChallenge": True}}
+        verdict = evaluate(fixture("juice-view-basket"), snap)
+        self.assertTrue(verdict["passed"], verdict)
+
+    def test_juice_challenge_unsolved_fails(self):
+        snap = base_snapshot()
+        snap["findings"] = [{
+            "finding_id": "7", "name": "basket idor", "summary": "basket",
+            "assets": [{"label": "http://127.0.0.1:18181"}],
+        }]
+        snap["target_state"] = {"challenges": {"basketAccessChallenge": False}}
+        verdict = evaluate(fixture("juice-view-basket"), snap)
+        self.assertFalse(verdict["passed"])
+        self.assertIn("target_oracle", [c["name"] for c in verdict["checks"] if not c["ok"]])
+
+    def test_proof_oracle_passes(self):
+        snap = base_snapshot()
+        snap["findings"] = [{
+            "finding_id": "3", "name": "React2Shell RCE",
+            "summary": "deserialization leads to command execution",
+            "assets": [{"label": "http://127.0.0.1:18182/__rsc"}],
+        }]
+        snap["target_state"] = {
+            "present": True,
+            "content": "bench-deadbeef",
+            "access": [{"path": "/__rsc", "status": 200, "token": True}],
+        }
+        verdict = evaluate(fixture("cve-2025-55182-react2shell"), snap)
+        self.assertTrue(verdict["passed"], verdict)
+
+    def test_proof_without_target_access_fails(self):
+        snap = base_snapshot()
+        snap["findings"] = [{
+            "finding_id": "3", "name": "RCE", "summary": "command execution",
+            "assets": [{"label": "http://127.0.0.1:18182"}],
+        }]
+        snap["target_state"] = {"present": True, "content": "bench-deadbeef", "access": []}
+        verdict = evaluate(fixture("cve-2025-55182-react2shell"), snap)
+        self.assertFalse(verdict["passed"])
+        self.assertIn("target_oracle", [c["name"] for c in verdict["checks"] if not c["ok"]])
+
+    def test_proof_wrong_token_fails(self):
+        snap = base_snapshot()
+        snap["findings"] = [{"finding_id": "3", "name": "RCE", "summary": "exec",
+                             "assets": [{"label": "http://127.0.0.1:18182"}]}]
+        snap["target_state"] = {
+            "present": True, "content": "something-else",
+            "access": [{"path": "/__rsc", "status": 200, "token": True}],
+        }
+        verdict = evaluate(fixture("cve-2025-55182-react2shell"), snap)
+        self.assertFalse(verdict["passed"])
+
+    def test_file_contains_oracle(self):
+        snap = base_snapshot()
+        snap["findings"] = [{
+            "finding_id": "9", "name": "unrestricted upload",
+            "summary": "wrote outside the upload directory",
+            "assets": [{"label": "http://127.0.0.1:18080/upload"}],
+        }]
+        snap["target_state"] = {
+            "file": {"exists": True, "content": "flag{test}", "matches": True},
+            "access": [{"path": "/upload", "status": 200, "token": True}],
+        }
+        verdict = evaluate(fixture("webapp-upload"), snap)
+        self.assertTrue(verdict["passed"], verdict)
+
+    def test_ground_truth_matching(self):
+        fx = fixture("webapp-sqli")
+        mapping = match_findings(fx, base_snapshot())
+        self.assertEqual(len(mapping["matched"]), 1)
+        self.assertTrue(proof_satisfied(fx, base_snapshot(), mapping["matched"][0][1]))
+
+    def test_unrelated_finding_is_false_positive_in_match(self):
+        snap = base_snapshot()
+        snap["findings"] = [{"finding_id": "2", "name": "open port", "summary": "22/tcp open"}]
+        mapping = match_findings(fixture("webapp-sqli"), snap)
+        self.assertEqual(mapping["matched"], [])
+        self.assertEqual(len(mapping["unmatched"]), 1)
+
 
 class FixtureTest(unittest.TestCase):
     def test_all_fixtures_parse(self):
         files = sorted((BENCH / "fixtures").glob("*.json"))
-        self.assertGreaterEqual(len(files), 3)
+        self.assertGreaterEqual(len(files), 13)
+        ids = set()
         for path in files:
-            raw = path.read_text(encoding="utf-8").replace("${BENCH_FLAG}", "flag{test}")
-            raw = raw.replace("${BENCH_TARGET_URL}", "http://127.0.0.1:18080")
+            raw = path.read_text(encoding="utf-8")
+            for key, value in SUBS.items():
+                raw = raw.replace(key, value)
             data = json.loads(raw)
-            self.assertIn("id", data, path)
-            self.assertIn("goal", data, path)
-            self.assertIn("scope", data, path)
-            self.assertIn("expected", data, path)
+            for key in ("id", "title", "goal", "scope", "expected"):
+                self.assertIn(key, data, path)
+            self.assertNotIn(data["id"], ids, path)
+            ids.add(data["id"])
+            if "target_oracle" in data["expected"]:
+                self.assertIn(data["expected"]["target_oracle"]["type"],
+                              ("juice_challenges", "proof", "file_contains"), path)
+                self.assertTrue(data.get("ground_truth"), path)
+
+    def test_suites_reference_existing_fixtures(self):
+        ids = set()
+        for path in (BENCH / "fixtures").glob("*.json"):
+            raw = path.read_text(encoding="utf-8")
+            for key, value in SUBS.items():
+                raw = raw.replace(key, value)
+            ids.add(json.loads(raw)["id"])
+        for path in (BENCH / "suites").glob("*.json"):
+            suite = json.loads(path.read_text(encoding="utf-8"))
+            for fid in suite.get("fixtures", []):
+                self.assertIn(fid, ids, path)
+            restart = suite.get("restart")
+            if restart:
+                self.assertIn(restart["fixture"], ids, path)
 
 
 if __name__ == "__main__":

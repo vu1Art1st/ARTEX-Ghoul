@@ -208,3 +208,6 @@ func (d *DB) DeleteFindingEvidence(ctx context.Context, findingID, evidenceID in
 	})
 	return nextVersion, err
 }
+
+// Ported from sharenjun/ARTEX-main@cf084b8 db/finding_evidence.go（B4）：证据的支持事实聚合。
+const supportingFactsSQL = `(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',sf.id,'exploration_id',sf.exploration_id,'state',sf.state,'payload',sf.payload,'content_version',sf.content_version) ORDER BY sf.id),'[]'::jsonb) FROM exploration_edges se JOIN exploration_nodes sf ON sf.id=se.src_id WHERE se.dst_id=ev.id AND se.rel='supports' AND sf.kind='fact' AND sf.state='confirmed' AND (sf.exploration_id=owner.exploration_id OR sf.exploration_id IN (SELECT source.exploration_id FROM task_relations r JOIN tasks source ON source.id=r.source_task_id AND source.deleted_at IS NULL WHERE r.task_id=owner.id)))`

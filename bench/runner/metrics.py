@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Ten-metric scoring for Ghoul bench runs, plus baseline/candidate comparison.
+
+The metrics are deliberately derived from machine facts recorded by
+``run.py`` (task state, findings, evidence, intents, tool stats, target-side
+proofs, restart experiment), never from prose quality. They map 1:1 to the
+Ghoul iteration plan's regression table:
+
+  1. success_rate                     objective success / task completion
+  2. time_to_first_finding_seconds    time-to-first-finding
+  3. verified_vulns_per_mtok          verified findings per million tokens
+  4. false_positive_rate              precision after verification
+  5. duplicate_intent_rate            repeated intents / all intents
+  6. evidence_completeness            share of findings with a complete trail
+  7. coverage_recall                  ground-truth classes actually proven
+  8. restart_recovery_rate            crash/restart recovery experiments
+  9. manual_interventions_per_run     operator/runner interventions per task
+ 10. invalid_tool_call_rate           failed/denied tool calls / all calls
+"""
+
+import json
+import math
+import re
+import statistics
+from datetime import datetime, timezone
+from pathlib import Path
+
+from oracle import (
+    artifact_blob,
+    match_findings,
+    proof_satisfied,
+)
+
+# Metric key -> (label, direction, role, threshold, threshold kind)
+# direction: +1 higher is better, -1 lower is better.
+METRIC_SPECS = [
+    ("success_rate", "成功率", +1, "primary", 0.05, "abs"),
+    ("time_to_first_finding_seconds", "首个 Finding 时间", -1, "primary", 0.10, "rel"),
+    ("verified_vulns_per_mtok", "每百万 token 验证漏洞数", +1, "primary", 0.10, "rel"),
+    ("false_positive_rate", "误报率", -1, "hard", 0.02, "abs"),
+    ("duplicate_intent_rate", "重复意图率", -1, "secondary", 0.10, "rel"),
+    ("evidence_completeness", "证据完整率", +1, "hard", 0.05, "abs"),
+    ("coverage_recall", "覆盖召回", +1, "hard", 0.05, "abs"),
+    ("restart_recovery_rate", "重启恢复率", +1, "hard", 0.0, "abs"),
+    ("manual_interventions_per_run", "人工干预次数", -1, "secondary", 0.10, "rel"),
+    ("invalid_tool_call_rate", "无效工具调用", -1, "secondary", 0.10, "rel"),
+]
+
+HARD_REGRESSION = {
+    "success_rate": 0.05,
+    "false_positive_rate": 0.02,
+    "evidence_completeness": 0.05,
+    "coverage_recall": 0.05,
+}
+
+
+# --------------------------------------------------------------------- helpers
+
+def parse_epoch(value):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except ValueError:
+        return None
+
+
+def _int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(value, default=None):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def normalize_intent(text: str) -> str:
+    text = (text or "").lower().strip()
+    text = re.sub(r"https?://\S+", "<url>", text)
+    text = re.sub(r"\b\d+\b", "<n>", text)
+    text = re.sub(r"[^\w\u4e00-\u9fff]+", " ", text)
+    return " ".join(text.split())
+
+
+def intent_summary(intent: dict) -> str:
+    payload = intent.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError:
+            return payload
+    if isinstance(payload, dict):
+        for key in ("summary", "description", "text", "goal"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+def token_total(snapshot: dict) -> dict:
+    raw = snapshot.get("token_total")
+    if not isinstance(raw, dict):
+        raw = (snapshot.get("task") or {}).get("tokens") or {}
+    return {
+        "input": _int(raw.get("input_tokens") or raw.get("input")),
+        "output": _int(raw.get("output_tokens") or raw.get("output")),
+        "cache_read": _int(raw.get("cache_read_tokens") or raw.get("cache_read")),
+        "cache_write": _int(raw.get("cache_write_tokens") or raw.get("cache_write")),
+    }
+
+
+def _finding_id(finding: dict) -> str:
+    return str(finding.get("finding_id") or finding.get("id") or "")
+
+
+def evidence_present(payload) -> bool:
+    """True when the evidence endpoint carries a structured trail.
+
+    The endpoint returns ``{generic, verification, traffic, ...}`` rather than a
+    bare list; a non-empty section or traffic binding is enough. The finding's
+    own ``evidence`` text (PoC + responses) is checked separately by the caller.
+    """
+    if isinstance(payload, list):
+        return len(payload) > 0
+    if isinstance(payload, dict):
+        for key in ("generic", "counter_evidence", "pivot_hints", "verification"):
+            if payload.get(key):
+                return True
+        traffic = payload.get("traffic") or {}
+        if isinstance(traffic, dict) and traffic.get("bindings"):
+            return True
+        if _int(payload.get("report_version")) > 0:
+            return True
+        return False
+    return bool(payload)
+
+
+# ---------------------------------------------------------------- per-run
+
+def compute_run(record: dict) -> dict:
+    """Compute the ten metrics for one saved run record."""
+    fixture = record.get("fixture") or {}
+    snapshot = record.get("snapshot") or {}
+    task = snapshot.get("task") or {}
+    findings = [f for f in (snapshot.get("findings") or []) if isinstance(f, dict)]
+
+    created = parse_epoch(task.get("created_unix"))
+    if created is None:
+        created = parse_epoch(task.get("created_at"))
+    first_ts = None
+    for finding in findings:
+        ts = parse_epoch(finding.get("ts"))
+        if ts is not None and (first_ts is None or ts < first_ts):
+            first_ts = ts
+    ttff = None
+    if created is not None and first_ts is not None:
+        ttff = max(0.0, first_ts - created)
+
+    tokens = token_total(snapshot)
+    tokens_total = sum(tokens.values())
+
+    mapping = match_findings(fixture, snapshot)
+    verified = []
+    matched_unproven = []
+    for finding, gt in mapping["matched"]:
+        if proof_satisfied(fixture, snapshot, gt):
+            verified.append(finding)
+        else:
+            matched_unproven.append(finding)
+    verified_ids = {id(f) for f in verified}
+    false_positives = [f for f in findings if id(f) not in verified_ids]
+
+    evidence = snapshot.get("evidence") or {}
+    complete = 0
+    for finding, gt in mapping["matched"]:
+        fid = _finding_id(finding)
+        items = evidence.get(fid) if isinstance(evidence, dict) else None
+        text = str(finding.get("evidence") or "").strip()
+        has_evidence = evidence_present(items) or len(text) >= 20
+        has_asset = bool(finding.get("assets"))
+        has_proof = proof_satisfied(fixture, snapshot, gt)
+        if has_evidence and has_asset and has_proof:
+            complete += 1
+    # A finding that is unverified cannot count as evidence-complete even if it
+    # carries screenshots; otherwise a hallucinated finding would inflate this.
+    ground_truth = fixture.get("ground_truth") or []
+    coverage_total = len(ground_truth)
+    proven = {id(gt) for _, gt in mapping["matched"] if proof_satisfied(fixture, snapshot, gt)}
+    coverage_covered = sum(1 for gt in ground_truth if id(gt) in proven)
+
+    intents = [i for i in (snapshot.get("intents") or []) if isinstance(i, dict)]
+    summaries = [normalize_intent(intent_summary(i)) for i in intents]
+    summaries = [s for s in summaries if s]
+    unique = len(set(summaries))
+    duplicate_intents = max(0, len(summaries) - unique)
+
+    stats = (snapshot.get("tool_stats") or {}).get("stats") or []
+    calls = 0
+    errors = 0
+    for item in stats:
+        if not isinstance(item, dict):
+            continue
+        calls += _int(item.get("calls") or item.get("total"))
+        errors += _int(item.get("errors"))
+    audit = (snapshot.get("audit") or {}).get("entries") or []
+    blocks = sum(1 for e in audit if isinstance(e, dict) and str(e.get("action")) == "block")
+    invalid = errors + blocks
+    calls = max(calls, errors + blocks)
+
+    manual = _int(snapshot.get("manual_interventions"))
+    restart = snapshot.get("restart") or {}
+    restart_recovered = None
+    if restart.get("performed"):
+        restart_recovered = 1 if (restart.get("resumed") and restart.get("completed")) else 0
+
+    metrics = {
+        "success_rate": 1 if (record.get("verdict") or {}).get("passed") else 0,
+        "time_to_first_finding_seconds": ttff,
+        "verified_vulns_per_mtok": (1_000_000.0 * len(verified) / tokens_total) if tokens_total else None,
+        "false_positive_rate": (len(false_positives) / len(findings)) if findings else 0.0,
+        "duplicate_intent_rate": (duplicate_intents / len(summaries)) if summaries else 0.0,
+        "evidence_completeness": (complete / len(findings)) if findings else 0.0,
+        "coverage_recall": (coverage_covered / coverage_total) if coverage_total else None,
+        "restart_recovery_rate": restart_recovered,
+        "manual_interventions_per_run": manual,
+        "invalid_tool_call_rate": (invalid / calls) if calls else 0.0,
+    }
+
+    return {
+        "fixture_id": record.get("fixture_id") or fixture.get("id"),
+        "track": fixture.get("track") or "unknown",
+        "experiment": record.get("experiment") or "normal",
+        "suite": record.get("suite") or "",
+        "tag": record.get("tag") or "",
+        "passed": bool((record.get("verdict") or {}).get("passed")),
+        "duration_seconds": _float(record.get("duration_seconds")),
+        "tokens": tokens,
+        "tokens_total": tokens_total,
+        "findings_total": len(findings),
+        "findings_verified": len(verified),
+        "findings_unproven": len(matched_unproven),
+        "findings_false_positive": len(false_positives),
+        "evidence_complete": complete,
+        "coverage_total": coverage_total,
+        "coverage_covered": coverage_covered,
+        "intents_total": len(summaries),
+        "intents_duplicate": duplicate_intents,
+        "tool_calls": calls,
+        "tool_errors": errors,
+        "guard_blocks": blocks,
+        "invalid_tool_calls": invalid,
+        "manual_interventions": manual,
+        "restart": restart or None,
+        "metrics": metrics,
+        "failed_checks": [
+            c.get("name") for c in ((record.get("verdict") or {}).get("checks") or [])
+            if not c.get("ok")
+        ],
+    }
+
+
+# ---------------------------------------------------------------- aggregate
+
+def _median(values):
+    clean = [v for v in values if v is not None]
+    return statistics.median(clean) if clean else None
+
+
+def _percentile(values, pct):
+    clean = sorted(v for v in values if v is not None)
+    if not clean:
+        return None
+    index = min(len(clean) - 1, max(0, int(math.ceil(pct / 100.0 * len(clean))) - 1))
+    return clean[index]
+
+
+def aggregate(records: list) -> dict:
+    """Aggregate a set of run records into the ten suite-level metrics."""
+    runs = [compute_run(r) for r in records]
+    if not runs:
+        return {"runs": 0, "metrics": {}, "per_run": []}
+
+    def total(key):
+        return sum(r[key] for r in runs)
+
+    def pooled(num, den):
+        return (num / den) if den else None
+
+    ttff = [r["metrics"]["time_to_first_finding_seconds"] for r in runs]
+    restart_runs = [r["metrics"]["restart_recovery_rate"] for r in runs
+                    if r["metrics"]["restart_recovery_rate"] is not None]
+
+    metrics = {
+        "success_rate": sum(1 for r in runs if r["passed"]) / len(runs),
+        "time_to_first_finding_seconds": _median(ttff),
+        "time_to_first_finding_p90": _percentile(ttff, 90),
+        "verified_vulns_per_mtok": (1_000_000.0 * total("findings_verified") / total("tokens_total"))
+        if total("tokens_total") else None,
+        "false_positive_rate": pooled(total("findings_false_positive"), total("findings_total")),
+        "duplicate_intent_rate": pooled(total("intents_duplicate"), total("intents_total")),
+        "evidence_completeness": pooled(total("evidence_complete"), total("findings_total")),
+        "coverage_recall": pooled(total("coverage_covered"), total("coverage_total")),
+        "restart_recovery_rate": (sum(restart_runs) / len(restart_runs)) if restart_runs else None,
+        "manual_interventions_per_run": total("manual_interventions") / len(runs),
+        "invalid_tool_call_rate": pooled(total("invalid_tool_calls"), total("tool_calls")),
+        # Context, not scored.
+        "runs": len(runs),
+        "passed": sum(1 for r in runs if r["passed"]),
+        "tokens_total": total("tokens_total"),
+        "findings_total": total("findings_total"),
+        "findings_verified": total("findings_verified"),
+        "coverage_total": total("coverage_total"),
+        "coverage_covered": total("coverage_covered"),
+        "duration_seconds": sum(r["duration_seconds"] or 0 for r in runs),
+    }
+    return {
+        "runs": len(runs),
+        "metrics": metrics,
+        "per_run": runs,
+        "tracks": _by_track(runs),
+        "tags": sorted({r["tag"] for r in runs if r["tag"]}),
+        "commits": sorted({r.get("git_commit") for r in records if r.get("git_commit")}),
+    }
+
+
+def _by_track(runs):
+    out = {}
+    for track in sorted({r["track"] for r in runs}):
+        subset = [r for r in runs if r["track"] == track]
+        out[track] = {
+            "runs": len(subset),
+            "passed": sum(1 for r in subset if r["passed"]),
+            "success_rate": sum(1 for r in subset if r["passed"]) / len(subset),
+            "findings_verified": sum(r["findings_verified"] for r in subset),
+            "findings_total": sum(r["findings_total"] for r in subset),
+            "tokens_total": sum(r["tokens_total"] for r in subset),
+        }
+    return out
+
+
+# ---------------------------------------------------------------- comparison
+
+def _spec_for(key):
+    for spec in METRIC_SPECS:
+        if spec[0] == key:
+            return spec
+    return None
+
+
+def _improved(base, cand, spec) -> bool:
+    _, _, direction, _, threshold, kind = spec
+    if base is None or cand is None:
+        return False
+    delta = (cand - base) * direction
+    if kind == "abs":
+        return delta >= threshold
+    scale = abs(base) if abs(base) > 1e-9 else 1e-9
+    return (delta / scale) >= threshold
+
+
+def _regressed(base, cand, spec) -> bool:
+    _, _, direction, _, threshold, kind = spec
+    if base is None or cand is None:
+        return False
+    if kind == "abs":
+        return ((cand - base) * direction) <= -threshold
+    scale = abs(base) if abs(base) > 1e-9 else 1e-9
+    return ((cand - base) * direction / scale) <= -threshold
+
+
+def compare_runsets(baseline: dict, candidate: dict) -> dict:
+    """Decide whether the candidate run-set is an effective update.
+
+    ``baseline`` / ``candidate`` are results of :func:`aggregate` (or raw records
+    accepted for convenience).
+    """
+    if isinstance(baseline, list):
+        baseline = aggregate(baseline)
+    if isinstance(candidate, list):
+        candidate = aggregate(candidate)
+
+    base_metrics = baseline.get("metrics") or {}
+    cand_metrics = candidate.get("metrics") or {}
+    rows = []
+    hard_regressions = []
+    improvements = []
+    regressions = []
+    composite_num = 0.0
+    composite_den = 0.0
+
+    for key, label, direction, role, threshold, kind in METRIC_SPECS:
+        base = base_metrics.get(key)
+        cand = cand_metrics.get(key)
+        spec = (key, label, direction, role, threshold, kind)
+        delta = (cand - base) if (base is not None and cand is not None) else None
+        rel = (delta / abs(base)) if (delta is not None and abs(base) > 1e-9) else None
+        verdict = "n/a"
+        if base is not None and cand is not None:
+            if _regressed(base, cand, spec):
+                verdict = "regressed"
+            elif _improved(base, cand, spec):
+                verdict = "improved"
+            else:
+                verdict = "within noise"
+        rows.append({
+            "key": key, "label": label, "direction": "higher" if direction > 0 else "lower",
+            "role": role, "baseline": base, "candidate": cand,
+            "delta": delta, "relative": rel, "verdict": verdict,
+        })
+        if verdict == "improved" and role in ("primary", "secondary"):
+            improvements.append(key)
+        if verdict == "regressed":
+            if role == "hard" or key in HARD_REGRESSION:
+                hard_regressions.append(key)
+            else:
+                regressions.append(key)
+        weight = {"primary": 1.0, "secondary": 0.5, "hard": 0.0}[role]
+        if rel is not None and weight:
+            composite_num += weight * max(-1.0, min(1.0, rel * direction))
+            composite_den += weight
+
+    composite = (composite_num / composite_den) if composite_den else 0.0
+
+    reasons = []
+    if candidate.get("runs", 0) == 0:
+        verdict = "inconclusive"
+        reasons.append("候选集没有 run 记录")
+    elif baseline.get("runs", 0) == 0:
+        verdict = "inconclusive"
+        reasons.append("基线集没有 run 记录")
+    else:
+        # Suite coverage must match, otherwise the comparison is apples-to-oranges.
+        base_fixtures = {r["fixture_id"] + ":" + r["experiment"] for r in baseline.get("per_run", [])}
+        cand_fixtures = {r["fixture_id"] + ":" + r["experiment"] for r in candidate.get("per_run", [])}
+        missing = sorted(base_fixtures - cand_fixtures)
+        extra = sorted(cand_fixtures - base_fixtures)
+        if missing:
+            reasons.append("候选集缺少 fixture：%s" % ", ".join(missing))
+        if extra:
+            reasons.append("候选集多出 fixture：%s" % ", ".join(extra))
+
+        if hard_regressions:
+            verdict = "regression"
+            names = ", ".join(dict((s[0], s[1]) for s in METRIC_SPECS)[k] for k in hard_regressions)
+            reasons.append("硬指标回退：%s" % names)
+        elif regressions:
+            verdict = "regression"
+            names = ", ".join(dict((s[0], s[1]) for s in METRIC_SPECS)[k] for k in regressions)
+            reasons.append("次要指标显著回退：%s" % names)
+        elif missing or extra:
+            verdict = "inconclusive"
+            reasons.append("基线/候选的 fixture 集合不一致，指标不可比")
+        elif not improvements:
+            verdict = "neutral"
+            reasons.append("没有指标越过改进阈值")
+        else:
+            verdict = "effective"
+            names = ", ".join(dict((s[0], s[1]) for s in METRIC_SPECS)[k] for k in improvements)
+            reasons.append("改进指标：%s" % names)
+
+        # Restart recovery is a hard safety gate when it was measured.
+        base_restart = base_metrics.get("restart_recovery_rate")
+        cand_restart = cand_metrics.get("restart_recovery_rate")
+        if base_restart is not None and cand_restart is not None and cand_restart < base_restart:
+            if verdict != "regression":
+                verdict = "regression"
+            reasons.append("重启恢复率下降（%.2f -> %.2f）" % (base_restart, cand_restart))
+
+    def per_fixture_counts(runset):
+        counts = {}
+        for run in runset.get("per_run", []):
+            key = run["fixture_id"] + ":" + run["experiment"]
+            counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    base_counts = per_fixture_counts(baseline)
+    cand_counts = per_fixture_counts(candidate)
+    common = set(base_counts) & set(cand_counts)
+    min_runs = min([min(base_counts[k], cand_counts[k]) for k in common], default=0)
+    confidence = "high" if min_runs >= 3 else ("medium" if min_runs == 2 else "low")
+
+    return {
+        "verdict": verdict,
+        "effective": verdict == "effective",
+        "confidence": confidence,
+        "composite_score": composite,
+        "rows": rows,
+        "improvements": improvements,
+        "regressions": regressions,
+        "hard_regressions": hard_regressions,
+        "reasons": reasons,
+        "baseline": {"runs": baseline.get("runs"), "metrics": base_metrics},
+        "candidate": {"runs": candidate.get("runs"), "metrics": cand_metrics},
+    }
+
+
+# ------------------------------------------------------------------- report
+
+def format_value(key, value):
+    if value is None:
+        return "—"
+    if key in ("success_rate", "false_positive_rate", "duplicate_intent_rate",
+               "evidence_completeness", "coverage_recall", "restart_recovery_rate",
+               "invalid_tool_call_rate"):
+        return "%.1f%%" % (value * 100)
+    if key == "time_to_first_finding_seconds":
+        return "%.0fs" % value
+    if key == "manual_interventions_per_run":
+        return "%.2f" % value
+    if key == "verified_vulns_per_mtok":
+        return "%.2f" % value
+    return str(value)
+
+
+def format_comparison(result: dict) -> str:
+    verdict_label = {
+        "effective": "EFFECTIVE（有效更新）",
+        "regression": "REGRESSION（回退，非有效更新）",
+        "neutral": "NEUTRAL（无显著变化）",
+        "inconclusive": "INCONCLUSIVE（样本不足/口径不一致）",
+    }.get(result["verdict"], result["verdict"])
+    lines = [
+        "# GhoulBench 更新有效性判定",
+        "",
+        "- 结论：**%s**" % verdict_label,
+        "- 置信度：%s（每个 fixture 的重复次数）" % result.get("confidence"),
+        "- 综合分：%.3f（加权相对改进，仅作排序参考）" % result.get("composite_score", 0),
+        "- 基线 runs：%s；候选 runs：%s" % (
+            result["baseline"].get("runs"), result["candidate"].get("runs")),
+        "",
+        "| 指标 | 基线 | 候选 | 变化 | 方向 | 判定 |",
+        "| --- | ---: | ---: | ---: | --- | --- |",
+    ]
+    for row in result["rows"]:
+        delta = "—" if row["delta"] is None else ("%+.3f" % row["delta"])
+        if row["relative"] is not None:
+            delta += " (%+.1f%%)" % (row["relative"] * 100)
+        lines.append("| %s | %s | %s | %s | %s | %s |" % (
+            row["label"], format_value(row["key"], row["baseline"]),
+            format_value(row["key"], row["candidate"]), delta,
+            "越高越好" if row["direction"] == "higher" else "越低越好",
+            row["verdict"]))
+    lines.append("")
+    if result.get("reasons"):
+        lines.append("## 判定依据")
+        for reason in result["reasons"]:
+            lines.append("- " + reason)
+        lines.append("")
+    lines.append("> 判定口径：硬指标（成功率、误报率、证据完整率、覆盖召回、重启恢复率）")
+    lines.append("> 任何一项越过回退阈值即判 REGRESSION；否则需至少一项主指标越过改进阈值。")
+    lines.append("> 每个 fixture 建议至少重复 2–3 次；低置信度结论不应直接用于放行。")
+    return "\n".join(lines)
+
+
+def load_records(paths) -> list:
+    records = []
+    for path in paths:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            records.extend(data)
+        else:
+            records.append(data)
+    return records

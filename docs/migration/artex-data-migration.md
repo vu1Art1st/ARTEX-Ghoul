@@ -370,6 +370,7 @@ vuln_cpe_products vuln_cves vuln_pocs vuln_sync_state
 | `toshell.server.yaml.template` | 原生路径、回环绑定、13 工具白名单 |
 | `install-services.sh` | 安装 systemd 用户级单元，`--enable` 设为自启 |
 | `svc.sh` | 一键 `start/stop/restart/status/logs/stop-all/enable/disable` |
+| `update-ghoul.sh` | 一键更新：`git pull --ff-only` → 重建 → 原子替换 → 重启 → 健康校验 → 失败回滚（`--backup`/`--no-pull`/`--dry-run`/`--force`） |
 | `systemd/{ghoul,toshell}.service` | 用户级常驻单元（自带 PATH/HOME，开机等 5432 就绪） |
 | `README.md` | 一页式 Runbook（首次部署/日常/升级/回退/排障） |
 

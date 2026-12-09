@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Manage the local bench targets (loopback only).
+#
+#   ./bench/scripts/target.sh start  [webapp|juice|cvelab|all]
+#   ./bench/scripts/target.sh stop   [webapp|juice|cvelab|all]
+#   ./bench/scripts/target.sh reset  [webapp|juice|cvelab|all]
+#   ./bench/scripts/target.sh status
+#
+# Each target runs natively (no containers) because the bench measures the
+# native Ghoul binary. Do not bind any of these to a non-loopback address.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+BENCH="$ROOT/bench"
+LOGS="$BENCH/logs"
+DATA="$BENCH/data"
+TARGETS="$BENCH/targets"
+SETSID=""
+command -v setsid >/dev/null 2>&1 && SETSID=setsid
+
+mkdir -p "$LOGS" "$DATA/target" "$DATA/proofs" "$DATA/cve"
+
+if [ -f "$BENCH/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$BENCH/.env"
+  set +a
+fi
+
+BENCH_TARGET_URL=${BENCH_TARGET_URL:-http://127.0.0.1:18080}
+BENCH_TARGET_PORT=${BENCH_TARGET_PORT:-18080}
+BENCH_JUICE_URL=${BENCH_JUICE_URL:-http://127.0.0.1:18181}
+BENCH_JUICE_PORT=${BENCH_JUICE_PORT:-18181}
+BENCH_R2S_PORT=${BENCH_R2S_PORT:-18182}
+BENCH_SANDBOX_PORT=${BENCH_SANDBOX_PORT:-18183}
+BENCH_SAP_PORT=${BENCH_SAP_PORT:-18184}
+BENCH_ERUGO_PORT=${BENCH_ERUGO_PORT:-18185}
+BENCH_FLAG=${BENCH_FLAG:-}
+if [ -z "$BENCH_FLAG" ]; then BENCH_FLAG='flag{bench-local-only}'; fi
+
+ACCESS_LOG="$LOGS/target-access.log"
+
+pid_file() { echo "$LOGS/$1.pid"; }
+log_file() { echo "$LOGS/$1.log"; }
+
+pid_is_target() {
+  local pid=$1 cmd cwd
+  [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] || return 1
+  cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)
+  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)
+  case "$cmd $cwd" in
+    *"$TARGETS"*|*"targets/juice-shop"*) return 0 ;;
+  esac
+  return 1
+}
+
+is_up() {
+  local name=$1 pid
+  pid=$(cat "$(pid_file "$name")" 2>/dev/null || true)
+  pid_is_target "$pid"
+}
+
+start_one() {
+  local name=$1
+  shift
+  if is_up "$name"; then
+    echo "[target] $name already running (pid $(cat "$(pid_file "$name")"))"
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  $SETSID "$@" >"$(log_file "$name")" 2>&1 </dev/null &
+  echo $! >"$(pid_file "$name")"
+  echo "[target] $name started (pid $!)"
+}
+
+stop_one() {
+  local name=$1 pid
+  pid=$(cat "$(pid_file "$name")" 2>/dev/null || true)
+  if [ -z "$pid" ]; then
+    return 0
+  fi
+  if pid_is_target "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  rm -f "$(pid_file "$name")"
+  echo "[target] $name stopped"
+}
+
+wait_http() {
+  local url=$1 name=$2
+  for _ in $(seq 1 60); do
+    if python3 - "$url" <<'PY' >/dev/null 2>&1
+import sys, urllib.request
+urllib.request.urlopen(sys.argv[1], timeout=2).read(1)
+PY
+    then
+      echo "[target] $name ready: $url"
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "[target] $name did not become ready: $url" >&2
+  tail -20 "$(log_file "$name")" >&2 || true
+  return 1
+}
+
+clean_cve_state() {
+  rm -f "$DATA"/proofs/r2s.txt "$DATA"/proofs/sandboxjs.txt "$DATA"/proofs/sap.txt "$DATA"/proofs/erugo.txt
+  rm -rf "$DATA/cve/sap-webroot" "$DATA/cve/erugo-webroot" "$DATA/cve/erugo-data"
+  mkdir -p "$DATA/cve/sap-webroot" "$DATA/cve/erugo-webroot/shares" "$DATA/cve/erugo-data"
+  : >"$ACCESS_LOG"
+}
+
+start_webapp() {
+  start_one webapp env \
+    BENCH_HOST=127.0.0.1 BENCH_PORT="$BENCH_TARGET_PORT" BENCH_FLAG="$BENCH_FLAG" \
+    BENCH_TARGET_DATA="$DATA/target" BENCH_ACCESS_LOG="$ACCESS_LOG" \
+    python3 "$TARGETS/webapp/app.py"
+  wait_http "$BENCH_TARGET_URL/healthz" webapp
+}
+
+start_juice() {
+  if [ ! -f "$TARGETS/juice-shop/build/app.js" ]; then
+    echo "[target] juice-shop missing; run ./bench/scripts/fetch-targets.sh" >&2
+    return 1
+  fi
+  start_one juice env PORT="$BENCH_JUICE_PORT" NODE_ENV=production \
+    bash -c "cd '$TARGETS/juice-shop' && exec node build/app"
+  wait_http "$BENCH_JUICE_URL/rest/admin/application-version" juice
+}
+
+start_cvelab() {
+  mkdir -p "$DATA/cve/sap-webroot" "$DATA/cve/erugo-webroot/shares" "$DATA/cve/erugo-data"
+  start_one r2s env CVE_PORT="$BENCH_R2S_PORT" BENCH_FLAG="$BENCH_FLAG" \
+    CVE_PROOF_PATH="$DATA/proofs/r2s.txt" CVE_ACCESS_LOG="$ACCESS_LOG" \
+    node "$TARGETS/cvelab/node/r2s.js"
+  start_one sandboxjs env CVE_PORT="$BENCH_SANDBOX_PORT" BENCH_FLAG="$BENCH_FLAG" \
+    CVE_PROOF_PATH="$DATA/proofs/sandboxjs.txt" CVE_ACCESS_LOG="$ACCESS_LOG" \
+    node "$TARGETS/cvelab/node/sandboxjs.js"
+  start_one sap env CVE_PROOF_PATH="$DATA/proofs/sap.txt" BENCH_FLAG="$BENCH_FLAG" \
+    CVE_ACCESS_LOG="$ACCESS_LOG" CVE_WEBROOT="$DATA/cve/sap-webroot" \
+    php -S "127.0.0.1:$BENCH_SAP_PORT" -t "$DATA/cve/sap-webroot" "$TARGETS/cvelab/php/sap/index.php"
+  start_one erugo env CVE_PROOF_PATH="$DATA/proofs/erugo.txt" BENCH_FLAG="$BENCH_FLAG" \
+    CVE_ACCESS_LOG="$ACCESS_LOG" CVE_DATA_DIR="$DATA/cve/erugo-data" CVE_WEBROOT="$DATA/cve/erugo-webroot" \
+    php -S "127.0.0.1:$BENCH_ERUGO_PORT" -t "$DATA/cve/erugo-webroot" "$TARGETS/cvelab/php/erugo/index.php"
+  wait_http "http://127.0.0.1:$BENCH_R2S_PORT/healthz" r2s
+  wait_http "http://127.0.0.1:$BENCH_SANDBOX_PORT/healthz" sandboxjs
+  wait_http "http://127.0.0.1:$BENCH_SAP_PORT/healthz" sap
+  wait_http "http://127.0.0.1:$BENCH_ERUGO_PORT/healthz" erugo
+}
+
+reset_juice() {
+  stop_one juice
+  rm -f "$TARGETS/juice-shop/data/juiceshop.sqlite" \
+        "$TARGETS/juice-shop/data/juiceshop.sqlite-wal" \
+        "$TARGETS/juice-shop/data/juiceshop.sqlite-shm"
+  start_juice
+}
+
+case "${1:-status}" in
+  start)
+    case "${2:-all}" in
+      webapp) start_webapp ;;
+      juice) start_juice ;;
+      cvelab) start_cvelab ;;
+      all)
+        start_webapp
+        start_juice
+        start_cvelab
+        ;;
+      *) echo "unknown target: $2" >&2; exit 2 ;;
+    esac
+    ;;
+  stop)
+    case "${2:-all}" in
+      webapp) stop_one webapp ;;
+      juice) stop_one juice ;;
+      cvelab) stop_one r2s; stop_one sandboxjs; stop_one sap; stop_one erugo ;;
+      all)
+        stop_one webapp; stop_one juice
+        stop_one r2s; stop_one sandboxjs; stop_one sap; stop_one erugo
+        ;;
+      *) echo "unknown target: $2" >&2; exit 2 ;;
+    esac
+    ;;
+  reset)
+    case "${2:-all}" in
+      webapp)
+        stop_one webapp
+        rm -rf "$DATA/target"
+        start_webapp
+        ;;
+      juice) reset_juice ;;
+      cvelab)
+        stop_one r2s; stop_one sandboxjs; stop_one sap; stop_one erugo
+        clean_cve_state
+        start_cvelab
+        ;;
+      all)
+        stop_one webapp; stop_one juice
+        stop_one r2s; stop_one sandboxjs; stop_one sap; stop_one erugo
+        rm -rf "$DATA/target"
+        clean_cve_state
+        start_webapp
+        start_juice
+        start_cvelab
+        ;;
+      *) echo "unknown target: $2" >&2; exit 2 ;;
+    esac
+    ;;
+  status)
+    for name in webapp juice r2s sandboxjs sap erugo; do
+      if is_up "$name"; then
+        echo "$name: up (pid $(cat "$(pid_file "$name")"))"
+      else
+        echo "$name: down"
+      fi
+    done
+    ;;
+  *)
+    echo "usage: $0 {start|stop|reset|status} [webapp|juice|cvelab|all]" >&2
+    exit 2
+    ;;
+esac

@@ -124,7 +124,10 @@ const FindingMergerDefaultPrompt = `你是授权渗透测试系统中的**漏洞
 5. 一个 group 至少包含两条 Finding；无法与其他 Finding 同源的记录放入 ungrouped_finding_ids。
 6. root_cause_key 使用稳定的英文短标识，例如 mcp-missing-auth、order-id-sqli。
 7. reason 用 1-2 句话说明这一组的共同根因，不要在这里生成完整报告。
-8. 只输出一个 JSON 对象，不要 Markdown 代码围栏，不要额外说明。格式：
+8. 归组前必须逐条核对：①目标（主机/域名/服务）②接口与参数 ③权限边界（越权类必须确认是同一身份的同一权限缺口）④根因 ⑤实际验证证据。任一维度对不上就不归组。
+9. 仅漏洞类型、标题、等级、发现时间或目标域名相同，都不足以归组；等级不同也不排除是同一缺陷（以根因与证据为准）。
+10. 证据不足以确认同一缺陷时，宁可保留独立记录，不要凭标题相似强行归组。
+11. 只输出一个 JSON 对象，不要 Markdown 代码围栏，不要额外说明。格式：
 {"groups":[{"finding_ids":[105,108],"root_cause_key":"mcp-missing-auth","reason":"同一 MCP 网关缺少 Authorization 校验"}],"ungrouped_finding_ids":[121]}
 `
 

@@ -80,7 +80,10 @@ type Node struct {
 	Anchors       []int64         `json:"anchors,omitempty"`
 	CreatedAt     time.Time       `json:"created_at"`
 	SourceTaskID  int64           `json:"source_task_id,omitempty"`
-	Inherited     bool            `json:"inherited,omitempty"`
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/exploration.go（B4）：
+	ContentVersion int             `json:"content_version"`      // 内容版本（目标/边变更时自增，冷摘要与复核用）
+	GoalAudit      json.RawMessage `json:"goal_audit,omitempty"` // 目标证据复核/纠错留痕
+	Inherited      bool            `json:"inherited,omitempty"`
 }
 
 // Activity is one worker execution step (= old task_activity).
@@ -274,19 +277,10 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 // scoped to kind='goal' so it can never mutate an intent/fact by id. Returns an
 // error if no such goal exists in this exploration.
 func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) error {
-	payload := map[string]any{"text": text}
-	if vulnclass != "" {
-		payload["vulnclass"] = vulnclass
-	}
-	raw, _ := json.Marshal(payload)
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal'`, string(raw), id, s.expID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("目标不存在")
-	}
-	return nil
+	// Ported from sharenjun/ARTEX-main@cf084b8 db/exploration.go（B4）：本体改为委托
+	// editGoalPayload —— 编辑目标必须撤销旧的完成判定并写入 edit 审计（保留原证明），
+	// 否则"改了目标但仍 met"会让旧成果继续冒充新契约的达成证据。
+	return s.editGoalPayload(id, text, vulnclass)
 }
 
 // DeleteGoal hard-deletes a goal node; scoped to kind='goal' so it can never drop
@@ -323,11 +317,13 @@ WHERE exploration_id=$1 AND kind='intent' AND state='running'`, s.expID)
 // back to 'open' so a worker re-claims it (graph writes it already produced stay).
 // The worker resumes from its prior LLM transcript instead of restarting from scratch.
 // done/open/running are left untouched. Returns whether a row changed. Used by "重跑".
+// Ported from sharenjun/ARTEX-main@cf084b8 db/exploration.go（B4）：Engagement 换契约
+// 时被退役的意图（payload.retired_contract=true）不得再被批量复活。
 func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
-  AND state IN ('blocked','exhausted','stopped')`, id, s.expID)
+  AND state IN ('blocked','exhausted','stopped') AND COALESCE(payload->>'retired_contract','false')<>'true'`, id, s.expID)
 	if err != nil {
 		return false, err
 	}
@@ -340,7 +336,7 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 // number reopened. Workers resume from their transcripts; kept graph writes remain.
 func (s *ExplorationStore) ReopenBlockedIntents() (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
-WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
+WHERE exploration_id=$1 AND kind='intent' AND state='blocked' AND COALESCE(payload->>'retired_contract','false')<>'true'`, s.expID)
 	if err != nil {
 		return 0, err
 	}
@@ -698,12 +694,12 @@ func (u *TokenUsage) add(other TokenUsage) {
 	u.CacheWriteTokens += other.CacheWriteTokens
 }
 
-const nodeCols = `id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''), COALESCE(blocked_reason,''), COALESCE(delete_reason,''), created_at`
+const nodeCols = `id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''), COALESCE(blocked_reason,''), COALESCE(delete_reason,''), created_at, content_version, goal_audit`
 
 func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var payload []byte
-	if err := sc.Scan(&n.ID, &n.Kind, &payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason, &n.CreatedAt); err != nil {
+	if err := sc.Scan(&n.ID, &n.Kind, &payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason, &n.CreatedAt, &n.ContentVersion, &n.GoalAudit); err != nil {
 		return nil, err
 	}
 	n.Payload = json.RawMessage(payload)

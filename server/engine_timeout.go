@@ -48,6 +48,17 @@ func (e *Engine) inflightCounter(taskID string) *int64 {
 // beginTaskOperation atomically registers a task-owned operation unless deletion
 // has already installed its barrier. The delete handler can therefore wait for
 // inflight==0 without a check-then-start race recreating files after cleanup.
+// beginTaskAdmission 是执行准入的**单一分派点**（B3）：开启收官终验时使用与「收官安装」
+// 共享 completionMu 的严格准入（beginExecutionOperation），关闭时逐字节沿用
+// beginTaskOperation。两者都会给 inflight 计数 +1，因此调用方**只能调其中一个**。
+// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3 分派封装）。
+func (e *Engine) beginTaskAdmission(taskID string) bool {
+	if completionReviewEnabled() {
+		return e.beginExecutionOperation(taskID)
+	}
+	return e.beginTaskOperation(taskID)
+}
+
 func (e *Engine) beginTaskOperation(taskID string) bool {
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
@@ -207,7 +218,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 				nap = deadlineMaxSleep
 			}
 		} else {
-			e.settleTask(ctx, t)
+			// Ported from sharenjun/ARTEX-main@cf084b8 server/engine_completion.go（B3）：
+			// 开启收官终验时，超时收尾也并入「检查点 → 只读终验 → 提交」协议；关闭时
+			// 沿用本仓库既有的收尾时序（逐字节等价）。
+			if completionReviewEnabled() {
+				e.settleTaskForCompletion(ctx, t)
+			} else {
+				e.settleTask(ctx, t)
+			}
 			return
 		}
 		planned = nap

@@ -2090,3 +2090,199 @@ ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS builtin BOOLEAN NOT NULL DE
 -- honeypot_evidence: 命中签名证据,JSON 数组文本,合并去重。
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS honeypot_score REAL NOT NULL DEFAULT 0;
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS honeypot_evidence TEXT NOT NULL DEFAULT '';
+
+-- ---- B2 Ported from sharenjun/ARTEX-main@cf084b8 db/schema.sql ----
+-- ScopeSentry 后台同步：运行记录/分页/观测/资产变更（4 表 + 5 列），仅追加。
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id BIGSERIAL PRIMARY KEY,
+    source_mcp_id BIGINT REFERENCES mcp_servers(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'running'
+        CHECK (status IN ('running','success','partial','failed','interrupted')),
+    request JSONB NOT NULL,
+    result JSONB NOT NULL DEFAULT '{}',
+    fetched INTEGER NOT NULL DEFAULT 0,
+    written INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    derived_ip_written INTEGER NOT NULL DEFAULT 0,
+    derived_ip_failed INTEGER NOT NULL DEFAULT 0,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS sync_pages (
+    run_id BIGINT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    asset_type TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    items JSONB NOT NULL,
+    item_count INTEGER NOT NULL,
+    done BOOLEAN NOT NULL DEFAULT false,
+    last_page BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (run_id,target,asset_type,page)
+);
+CREATE TABLE IF NOT EXISTS sync_observations (
+    id BIGSERIAL PRIMARY KEY,
+    run_id BIGINT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    source_target_id TEXT NOT NULL DEFAULT '',
+    asset_type TEXT NOT NULL,
+    item_index INTEGER NOT NULL,
+    source_asset_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('written','skipped','failed')),
+    reason TEXT NOT NULL DEFAULT '',
+    asset_id BIGINT REFERENCES assets(id) ON DELETE SET NULL,
+    derived_ip_written INTEGER NOT NULL DEFAULT 0,
+    derived_ip_failed INTEGER NOT NULL DEFAULT 0,
+    raw JSONB,
+    raw_omitted BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (run_id,target,asset_type,item_index)
+);
+CREATE TABLE IF NOT EXISTS sync_asset_changes (
+    run_id BIGINT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,
+    original_asset_id BIGINT NOT NULL,
+    asset_id BIGINT REFERENCES assets(id) ON DELETE SET NULL,
+    asset_type TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('created','updated','unchanged')),
+    direct BOOLEAN NOT NULL,
+    PRIMARY KEY (run_id,original_asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_observations_run ON sync_observations(run_id,id);
+CREATE INDEX IF NOT EXISTS idx_sync_observations_asset ON sync_observations(asset_id) WHERE asset_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sync_runs_source ON sync_runs(source_mcp_id) WHERE source_mcp_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sync_asset_changes_asset ON sync_asset_changes(asset_id) WHERE asset_id IS NOT NULL;
+ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS created INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS updated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS unchanged INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_observations ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE sync_observations ADD COLUMN IF NOT EXISTS asset_changes JSONB NOT NULL DEFAULT '[]';
+
+-- ---- B1 Ported from sharenjun/ARTEX-main@cf084b8 db/schema.sql ----
+-- 工具调用账本：调用结果（success/error），历史行为空串表示未知。
+ALTER TABLE tool_usage ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT '';
+
+-- ---- B4 Ported from sharenjun/ARTEX-main@cf084b8 db/schema.sql ----
+-- 目标证据复核与纠错（goal_proofs/engagement 依赖）：
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS content_version INT NOT NULL DEFAULT 0;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS goal_audit JSONB NOT NULL DEFAULT '[]';
+-- Engagement 原子更新依赖的规划者契约版本（完整行为随 B5 落地）：
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS planner_handoff_epoch BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS planner_contract_generation BIGINT NOT NULL DEFAULT 0;
+-- completionTransaction 会 LOCK task_completions，表必须先存在（完整收官行为随 B3 落地）：
+CREATE TABLE IF NOT EXISTS task_completions (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    attempt_id BIGINT NOT NULL DEFAULT 1,
+    phase TEXT NOT NULL CHECK (phase IN ('draining','reviewing','completed','interrupted')),
+    reason TEXT NOT NULL DEFAULT '',
+    snapshot JSONB NOT NULL DEFAULT '{}',
+    input_digest TEXT NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deadline_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS task_engagement_audits (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    previous JSONB NOT NULL,
+    current JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Ported from sharenjun/ARTEX-main@cf084b8 db/schema.sql（B4）：Engagement 更新会写
+-- 任务进度指纹（无进展轮次判定），表必须先存在。
+CREATE TABLE IF NOT EXISTS task_progress (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    stale_rounds INTEGER NOT NULL DEFAULT 0
+);
+
+-- Ported from sharenjun/ARTEX-main@cf084b8 db/schema.sql（B3）：收官复核的截止时间/档位/失败分类。
+-- 逐列 IF NOT EXISTS 追加，与源侧 schema.sql:1576-1585 一一对应（append-only）。
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS review_deadline_at TIMESTAMPTZ;
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS review_profile TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS failure_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS failure_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS failure_attempt_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS failure_counts JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS failure_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS failure_profile TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;
+ALTER TABLE task_completions ADD COLUMN IF NOT EXISTS recovery_action TEXT NOT NULL DEFAULT '';
+
+-- ---- B5 Ported from sharenjun/ARTEX-main@cf084b8 db/schema.sql ----
+-- Planner 交接 v2：lease（实例/轮次/契约代际）+ 内容哈希 + 里迟写拒绝所需身份列。
+-- 追加列（旧程序写入的行仍合法：新列先可空，下面 DO 块把旧行幂等升级为 v2 形状）。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS planner_handoff_instance_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS exploration_id BIGINT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS current_version BIGINT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS last_request_id TEXT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS instance_id TEXT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS run_id TEXT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS epoch BIGINT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS contract_generation BIGINT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS content JSONB;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS content_hash TEXT;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS generated_at TIMESTAMPTZ;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS committed_at TIMESTAMPTZ;
+ALTER TABLE planner_handoffs ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
+
+-- 旧行（v1/v2 前的简版：version/todos/updated_at）→ v2 形状。
+-- 幂等：只处理 content IS NULL 的行；epoch/generation 取任务当前值并保证 epoch>=1，
+-- 内容由 todos 逐条转成带 ID 的 v2 todo（空 todos 也可），哈希在应用侧按同样规则重算。
+DO $$
+DECLARE row_rec RECORD; new_content JSONB;
+BEGIN
+  FOR row_rec IN
+    SELECT h.task_id, h.todos, h.version, h.updated_at,
+           COALESCE(t.exploration_id, 1) AS exp_id,
+           GREATEST(COALESCE(t.planner_handoff_epoch, 0), 1) AS epoch,
+           COALESCE(t.planner_contract_generation, 0) AS generation
+      FROM planner_handoffs h LEFT JOIN tasks t ON t.id = h.task_id
+     WHERE h.content IS NULL
+  LOOP
+    SELECT jsonb_build_object(
+      'format_version', 1,
+      'todos', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'id', 'legacy-' || (ordinality)::text,
+          'content', COALESCE(item->>'content', ''),
+          'status', CASE WHEN item->>'status' IN ('pending','in_progress','completed') THEN item->>'status' ELSE 'pending' END
+        ) ORDER BY ordinality)
+        FROM jsonb_array_elements(COALESCE(row_rec.todos, '[]'::jsonb)) WITH ORDINALITY AS e(item, ordinality)
+      ), '[]'::jsonb),
+      'background_missing', false,
+      'basis', jsonb_build_object('contract_fingerprint', '', 'evidence_fingerprint', '')
+    ) INTO new_content;
+    UPDATE planner_handoffs
+       SET exploration_id = row_rec.exp_id,
+           current_version = GREATEST(COALESCE(row_rec.version, 1), 1),
+           last_request_id = 'legacy',
+           instance_id = 'legacy',
+           run_id = 'legacy',
+           epoch = row_rec.epoch,
+           contract_generation = row_rec.generation,
+           content = new_content,
+           generated_at = COALESCE(row_rec.updated_at, now()),
+           committed_at = COALESCE(row_rec.updated_at, now()),
+           checked_at = COALESCE(row_rec.updated_at, now())
+     WHERE task_id = row_rec.task_id AND content IS NULL;
+  END LOOP;
+END $$;
+
+-- 交接历史（每次提交一版，最多保留 PlannerHandoffHistoryLimit 版，由应用侧裁剪）。
+CREATE TABLE IF NOT EXISTS planner_handoff_history (
+ task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL CHECK(version>0),
+ request_id TEXT NOT NULL,
+ instance_id TEXT NOT NULL,
+ run_id TEXT NOT NULL,
+ epoch BIGINT NOT NULL,
+ contract_generation BIGINT NOT NULL,
+ content JSONB NOT NULL CHECK(octet_length(content::text)<=131072),
+ content_hash TEXT NOT NULL,
+ generated_at TIMESTAMPTZ NOT NULL,
+ committed_at TIMESTAMPTZ NOT NULL,
+ checked_at TIMESTAMPTZ NOT NULL,
+ PRIMARY KEY(task_id,version)
+);

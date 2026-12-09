@@ -30,6 +30,9 @@ func rawString(raw json.RawMessage) string {
 
 // ---- Task (frontend "Task") ---- created_at as RFC3339, plus a derived status.
 type TaskDTO struct {
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/dto.go（B3）：任务收官终验状态
+	// （draining/reviewing/completed/interrupted），前端据此展示复核徽标/面板。
+	Completion         *TaskCompletionDTO `json:"completion,omitempty"`
 	ID                 string             `json:"id"`
 	ExplorationID      int64              `json:"exploration_id"`
 	Name               string             `json:"name"` // 可选任务名称;空=未命名
@@ -210,27 +213,43 @@ func taskNodeDTO(n *db.Node) TaskNodeDTO {
 // GoalDTO is a goal node with its payload unpacked into text/vulnclass — the shape
 // the 总览「目标管理」UI works with (vs TaskNodeDTO which carries raw payload JSON).
 type GoalDTO struct {
-	ID        string `json:"id"`
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass,omitempty"`
-	State     string `json:"state"`
-	Origin    string `json:"origin,omitempty"`
-	TS        string `json:"ts"`
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/dto.go（B4）：目标检查契约
+	// （goal_type/required_checks）与内容版本、审核留痕。
+	GoalType       string         `json:"goal_type,omitempty"`
+	RequiredChecks []string       `json:"required_checks,omitempty"`
+	ID             string         `json:"id"`
+	Text           string         `json:"text"`
+	VulnClass      string         `json:"vulnclass,omitempty"`
+	State          string         `json:"state"`
+	Origin         string         `json:"origin,omitempty"`
+	TS             string         `json:"ts"`
+	ContentVersion int            `json:"content_version"`
+	Audit          []db.GoalAudit `json:"audit,omitempty"`
 }
 
 func goalDTO(n *db.Node) GoalDTO {
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/dto.go（B4）：目标契约与
+	// 审计留痕随目标一起回读，前端编辑器据此判断可编辑字段与纠错版本。
+	var audit []db.GoalAudit
+	_ = json.Unmarshal(n.GoalAudit, &audit)
 	var p struct {
-		Text      string `json:"text"`
-		VulnClass string `json:"vulnclass"`
+		Text           string   `json:"text"`
+		VulnClass      string   `json:"vulnclass"`
+		GoalType       string   `json:"goal_type"`
+		RequiredChecks []string `json:"required_checks"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
 	return GoalDTO{
-		ID:        i64s(n.ID),
-		Text:      p.Text,
-		VulnClass: p.VulnClass,
-		State:     n.State,
-		Origin:    n.Origin,
-		TS:        rfc3339(n.CreatedAt),
+		GoalType:       p.GoalType,
+		RequiredChecks: p.RequiredChecks,
+		ID:             i64s(n.ID),
+		Text:           p.Text,
+		VulnClass:      p.VulnClass,
+		State:          n.State,
+		Origin:         n.Origin,
+		TS:             rfc3339(n.CreatedAt),
+		ContentVersion: n.ContentVersion,
+		Audit:          audit,
 	}
 }
 

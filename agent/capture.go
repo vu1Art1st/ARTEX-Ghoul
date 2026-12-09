@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,6 +26,10 @@ import (
 // KindText/KindThinking arrive as streaming deltas (one event per fragment); a
 // contiguous run is coalesced into a single record so the trace shows whole
 // messages, not dozens of fragments.
+// Ported from sharenjun/ARTEX-main@cf084b8 agent/capture.go（B1 ⑤）：
+// 整轮既无文本也无工具调用的空输出必须报错，避免"静默成功"。
+var errEmptyModelResponse = errors.New("本轮模型未返回可用文本或工具调用；请检查模型配置、接口格式与 LLM 录制原文")
+
 func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
@@ -73,6 +78,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		tbuf.WriteString(text)
 	}
 	lastTool := &runTrace{startedAt: time.Now()}
+	var producedWork bool // 只统计本次 Prompt：有文本或有工具调用才算产出
 	var lastUsage *llm.Usage
 
 	var finalText string
@@ -93,6 +99,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			if ev.ToolUse == nil {
 				continue
 			}
+			producedWork = true
 			flush()
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
 			in := string(ev.ToolUse.Input)
@@ -111,6 +118,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
 		case harness.KindText:
+			producedWork = producedWork || strings.TrimSpace(ev.Text) != ""
 			addDelta("text", ev.Text)
 		case harness.KindThinking:
 			addDelta("thinking", ev.Text)
@@ -128,29 +136,42 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 		case harness.KindResult:
 			if ev.Terminal != nil {
-				if ev.Terminal.Reason != harness.ReasonAbortedStreaming {
-					sidequestion.Finish(ctx, ev.Terminal.Messages)
+				terminal := *ev.Terminal
+				// Ported from sharenjun/ARTEX-main@cf084b8 agent/capture.go（B1 ⑤）：
+				// planner 可以写完后静默停止（工具已产出），因此只在【整轮】既无产出
+				// 又无文本时判错；按单请求判会否掉这种合法的"先写后停"。
+				if terminal.Reason == harness.ReasonCompleted && terminal.Err == nil &&
+					!producedWork && strings.TrimSpace(terminal.Text) == "" {
+					terminal.Reason = harness.ReasonModelError
+					terminal.Err = errEmptyModelResponse
+					terminal.Text = ""
 				}
-				finalText = ev.Terminal.Text
-				reason = ev.Terminal.Reason
+				if terminal.Reason != harness.ReasonAbortedStreaming {
+					sidequestion.Finish(ctx, terminal.Messages)
+				}
+				finalText = terminal.Text
+				reason = terminal.Reason
 				// the buffered tail text usually equals Terminal.Text (final answer);
 				// drop it to avoid a duplicate record, the result row carries it.
-				if tkind == "text" && strings.TrimSpace(tbuf.String()) == strings.TrimSpace(ev.Terminal.Text) {
+				if tkind == "text" && strings.TrimSpace(tbuf.String()) == strings.TrimSpace(terminal.Text) {
 					tbuf.Reset()
 					tkind = ""
 				}
 				flush() // flush any trailing thinking / non-final text
-				sum, detail := ev.Terminal.Text, ev.Terminal.Text
-				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
-					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
+				sum, detail := terminal.Text, terminal.Text
+				if sum == "" || terminal.Reason == harness.ReasonAbortedTools || terminal.Reason == harness.ReasonAbortedStreaming {
+					sum, detail = terminalText(ctx, &terminal, lastTool)
 				}
-				u := ev.Terminal.Usage // cumulative token usage for this session
-				rec(db.Activity{Kind: "result", IsError: ev.Terminal.Err != nil,
+				if errors.Is(terminal.Err, errEmptyModelResponse) {
+					sum = errEmptyModelResponse.Error()
+				}
+				u := terminal.Usage // cumulative token usage for this session
+				rec(db.Activity{Kind: "result", IsError: terminal.Err != nil,
 					Summary: firstLine(sum, 400), Detail: detail,
 					InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
 					CacheReadTokens: &u.CacheReadTokens, CacheWriteTokens: &u.CacheWriteTokens})
-				if ev.Terminal.Err != nil {
-					rerr = ev.Terminal.Err
+				if terminal.Err != nil {
+					rerr = terminal.Err
 				}
 			}
 		}

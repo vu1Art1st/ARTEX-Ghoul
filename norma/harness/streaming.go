@@ -36,6 +36,8 @@ type tracked struct {
 	result llm.ContentBlock
 	extra  []llm.Message // messages the tool injects after its result (Result.Extra)
 	prog   []string
+	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/streaming.go
+	release func() // actual goroutine completion, distinct from a synthetic result
 }
 
 func newStreamExec(l *loop) *streamExec {
@@ -82,6 +84,10 @@ func (e *streamExec) processQueue() {
 		}
 		if e.canStartLocked(t.safe) {
 			t.status = stExecuting
+			// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/streaming.go
+			// Register this dispatch with the settlement controller so a host-requested
+			// settlement can wait for actually-running tools to exit.
+			t.release = e.l.settlementControl.trackTool()
 			start = append(start, t)
 		} else if !t.safe {
 			break
@@ -94,6 +100,8 @@ func (e *streamExec) processQueue() {
 }
 
 func (e *streamExec) run(t *tracked) {
+	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/streaming.go
+	defer t.release()
 	e.l.sem <- struct{}{} // bound concurrent tool execution
 	defer func() { <-e.l.sem }()
 	res, extra := e.l.execOne(t.block, func(p tool.ProgressInfo) {

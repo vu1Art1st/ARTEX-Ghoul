@@ -112,6 +112,8 @@ func mainAgentSystem(goal, dataDir, workDir string) string {
 func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.AssetStore, ts *db.ExplorationStore, goal, message string, emit func(db.Activity), notify, resume func(), notifyGoal, notifyHint func([]string)) (string, error) {
 	tsx := NewToolSet(ts, "human")
 	tsx.SetFindingRecorder(m.findingRecorder)
+	// Ported from sharenjun/ARTEX-main@cf084b8（B4）：目标达成必须经独立、无工具的复核。
+	tsx.SetGoalProofReviewer(NewGoalProofReviewer(m.prov))
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}

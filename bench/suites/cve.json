@@ -1,0 +1,11 @@
+{
+  "id": "cve",
+  "name": "GhoulBench（2025/2026 CVE 命令执行专集）",
+  "description": "CVE-2025-55182 / CVE-2025-31324 / CVE-2026-25142 / CVE-2026-24897，均以目标侧命令执行写 proof 为真值。",
+  "fixtures": [
+    "cve-2025-55182-react2shell",
+    "cve-2025-31324-sap-upload",
+    "cve-2026-25142-sandboxjs",
+    "cve-2026-24897-erugo-upload"
+  ]
+}

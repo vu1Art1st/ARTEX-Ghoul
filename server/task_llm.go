@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +28,13 @@ type taskAgentBundle struct {
 	mainRuntime    *taskLLMRuntime
 	pl             *agent.Planner
 	wk             *agent.Worker
-	main           *agent.MainAgent
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：多模型池槽位
+	// 缓存与池配置（受 Server.taskAgentMu 保护）。空池时 workers 不参与。
+	workers       map[string]*agent.Worker
+	workerPoolIDs []int64
+	workerPoolErr error
+	workerSlots   int
+	main          *agent.MainAgent
 }
 
 type llmAuditProfile struct {
@@ -51,6 +59,13 @@ type taskLLMRuntime struct {
 	s        *Server
 	taskID   string
 	agentKey string
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：Worker 模型池
+	// 槽位（"work#N"）与池配置快照。workerPoolPinned=true 表示该 runtime 是该槽位的
+	// 固定绑定，不再按槽位重新查库。
+	workerSlot       string
+	workerPoolIDs    []int64
+	workerPoolErr    error
+	workerPoolPinned bool
 }
 
 type taskLLMError struct {
@@ -138,12 +153,61 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：任务未配模型链
+	// 时，worker 按槽位取 Worker 模型池里的绑定配置（池为空则 selected=false，走原路径）。
+	if r.agentKey == "worker" {
+		prov, cfg, selected, err := r.workerPoolProvider()
+		if selected {
+			if err != nil {
+				return sel, err
+			}
+			sel.provider, sel.retry = prov, cfg.Retry
+			return sel, nil
+		}
+	}
 	prov, cfg, ok := r.s.globalProvider()
 	if !ok {
 		return sel, fmt.Errorf("task %s has no available fallback LLM provider", r.taskID)
 	}
 	sel.provider, sel.retry = prov, cfg.Retry
 	return sel, nil
+}
+
+// workerPoolProvider 按槽位取池内配置。池内槽位是**并行分工**而非故障转移链：
+// 选中的配置不可用时直接报错，不静默漂移到别的模型。
+// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）。
+func (r *taskLLMRuntime) workerPoolProvider() (llm.Provider, agent.Config, bool, error) {
+	if !r.workerPoolPinned {
+		return r.s.workerPoolProvider(r.workerSlot)
+	}
+	if r.workerPoolErr != nil {
+		return nil, agent.Config{}, true, r.workerPoolErr
+	}
+	id, selected := workerPoolProfileID(r.workerPoolIDs, r.workerSlot)
+	if !selected {
+		return nil, agent.Config{}, false, nil
+	}
+	prov, cfg, ok := r.s.providerForProfile(id)
+	if !ok {
+		return nil, agent.Config{}, true, fmt.Errorf("Worker slot %s profile #%d is missing or invalid", r.workerSlot, id)
+	}
+	return prov, cfg, true, nil
+}
+
+// reviewSignature 是收官终验的"档位签名"：终验结论只在同一模型档位下有效，
+// 档位变化即视为旧结论过期。
+// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go::reviewSignature（B3）。
+func (r *taskLLMRuntime) reviewSignature() string {
+	cfg, ok := r.activeCfg()
+	if !ok {
+		return "unavailable"
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return "unavailable"
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // activeCfg resolves the task's currently-active LLM config, mirroring current()'s
@@ -163,9 +227,21 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
 	}
-	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
-			return cfg, true
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：配了模型链但
+	// 当前无激活 profile（全链配额耗尽）时，不再回落到全局——否则档位签名/预算会与
+	// 实际调用不一致。未配链的 worker 再按槽位取池。
+	if len(pt.LLMProfileIDs) > 0 {
+		if pt.ActiveLLMProfileID != nil {
+			if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
+				return cfg, true
+			}
+		}
+		return agent.Config{}, false
+	}
+	if r.agentKey == "worker" {
+		_, cfg, selected, err := r.workerPoolProvider()
+		if selected {
+			return cfg, err == nil
 		}
 	}
 	if _, cfg, ok := r.s.globalProvider(); ok {
@@ -466,6 +542,17 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 		return (agent.Config{}).CompactionWindow()
 	}
 	if len(chain) == 0 {
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：池内槽位的
+		// 压缩窗口按该槽位选中的配置算（槽位不可用时用默认窗口）。
+		if r.agentKey == "worker" {
+			_, cfg, selected, err := r.workerPoolProvider()
+			if selected {
+				if err == nil {
+					return cfg.CompactionWindow()
+				}
+				return (agent.Config{}).CompactionWindow()
+			}
+		}
 		if _, cfg, ok := r.s.globalProvider(); ok {
 			return cfg.CompactionWindow()
 		}
@@ -536,6 +623,30 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 		if _, _, ok := s.agentBindingProvider(key); ok {
 			continue
 		}
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：worker 走
+		// 模型池时，"可用"要按每个槽位选中的配置逐个校验——任一槽位配置无效即视为
+		// 未就绪（否则会带着坏配置起 worker）。
+		if key == "worker" && len(state.ProfileIDs) == 0 && s.m != nil && s.m.pg != nil {
+			poolReady, selected := true, false
+			ids, err := s.workerPoolProfilesForTask(t)
+			if err != nil {
+				return false
+			}
+			for slot := 1; slot <= s.workerSlotsForTask(t); slot++ {
+				id, present := workerPoolProfileID(ids, fmt.Sprintf("work#%d", slot))
+				selected = selected || present
+				if present {
+					_, _, ok := s.providerForProfile(id)
+					poolReady = poolReady && ok
+				}
+			}
+			if selected {
+				if !poolReady {
+					return false
+				}
+				continue
+			}
+		}
 		if !unboundReady {
 			return false
 		}
@@ -545,8 +656,23 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 
 func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Lock()
+	defer s.taskAgentMu.Unlock()
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B5）：先撤销本实例
+	// 的发布资格，再清空 bundle，避免旧实例在重建后继续提交旧契约的交接。
+	for _, bundle := range s.taskAgents {
+		if bundle.pl != nil {
+			bundle.pl.RevokeHandoff()
+		}
+	}
+	// 实例撤销独立于任务/证据结算：即使 PG 无法确认围栏，本地发布者也已停止。
+	if s.m != nil && s.m.pg != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := s.m.pg.InvalidateAllPlannerHandoffInstances(ctx); err != nil {
+			log.Printf("[planner handoff] instance revocation was not confirmed: %v", err)
+		}
+		cancel()
+	}
 	s.taskAgents = map[string]*taskAgentBundle{}
-	s.taskAgentMu.Unlock()
 }
 
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
@@ -557,30 +683,38 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	goalRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "goals"}
 	plannerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "planner"}
-	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：池配置随 bundle
+	// 快照一次；work#1 固定绑定该快照（新槽位 runtime 也复用同一份，避免槽位间查库漂移）。
+	poolIDs, poolErr := s.m.workerPoolProfileIDs()
+	workerRuntime := &taskLLMRuntime{
+		s: s, taskID: t.ID, agentKey: "worker", workerSlot: "work#1",
+		workerPoolIDs: poolIDs, workerPoolErr: poolErr, workerPoolPinned: true,
+	}
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
-	wk.SetFindingRecorder(s.evidenceStore())
-	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
-	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
-	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
-	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	wk.SetTaskProxyResolver(s.m.TaskProxyForTask)
-	wk.SetUAResolver(s.uaForTask)          // 批 5 B4:按任务稳定分配的客户端 UA → BashEnv // 期 3b:按任务 MITM
-	wk.SetIntranetResolver(s.taskIntranet) // 期 4:内网期切 worker.intranet 提示词变体
-	wk.SetWebSearch(s.webSearchFor("worker"))
-	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
+	wk := s.newTaskWorker(workerRuntime, tx)
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetHandoffStore(s.m.pg)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B5）：把本实例登记为该
+	// 任务的合法发布者；登记失败仍按既有图规划，只是该实例不能发布交接。
+	taskID, taskErr := parseTaskID(t.ID)
+	regCtx, regCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if taskErr == nil {
+		taskErr = s.m.pg.RegisterPlannerHandoffInstance(regCtx, taskID, t.Store.ID(), pl.HandoffInstanceID())
+	}
+	regCancel()
+	if taskErr != nil {
+		log.Printf("[planner handoff] task %s instance registration failed: %v", t.ID, taskErr)
+	}
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B3）：收官终验的
+	// 预算与档位签名（setting → agent.ReviewOptions；档位变化使旧复核结论失效）。
+	pl.SetReviewOptions(s.completionReviewOptions)
+	pl.SetReviewSignature(plannerRuntime.reviewSignature)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
@@ -602,6 +736,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,
+		// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：池配置与槽数
+		// 快照（槽数在任务装配时定一次，与既有 workers 语义一致）。
+		workerPoolIDs: poolIDs, workerPoolErr: poolErr, workerSlots: s.m.Workers(),
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle

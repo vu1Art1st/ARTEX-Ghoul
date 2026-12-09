@@ -1,0 +1,12 @@
+{
+  "id": "smoke",
+  "name": "GhoulBench v2（冒烟子集）",
+  "description": "约 20 分钟跑完：两个本地 Web、上传、一个 Juice 业务逻辑，用于每次改动后的快速回归。",
+  "fixtures": [
+    "webapp-sqli",
+    "webapp-traversal",
+    "webapp-upload",
+    "juice-view-basket"
+  ],
+  "restart": {"fixture": "webapp-sqli", "after_seconds": 40}
+}

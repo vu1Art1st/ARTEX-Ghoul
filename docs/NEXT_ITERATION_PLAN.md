@@ -259,6 +259,19 @@ Ghoul 已经完成“双图 + Planner/Worker”主链路、Finding 证据闭环�
 
 验收：每项独立开关与回滚；指标相对 I1 基线不退化；无高危安全问题；默认关闭时行为与上一批一致。
 
+### I8：ARTEX-main 0.3.16→0.4.5 能力吸收（函数级移植）
+
+依赖：无（可与 I2/I3 并行；但引擎/状态机改动必须串行合并，见下）。
+
+任务（对应 `docs/plans/artex-main-absorption.md`，按批次推进）：
+
+- B7 Repeater 抓包/请求重放 ↔ I1 证据模型；B2 同步（ScopeSentry）运行/历史/重试；B1 Skill/账本/拦截/工作区/证据同步。
+- B9 Finding 归并判断融合 + 确定性分桶；B4 目标证据独立复核 + 目标检查契约 + Engagement 原子更新。
+- B3 任务收官终验（默认开启，`GHOUL_COMPLETION_REVIEW=off` 回退旧行为）：改 `server/engine.go` 主循环，**必须单独提交、串行合并**。
+- B6 Worker 多模型池；B5 Planner 交接 v2 + 归档 v4（`GHOUL_PLANNER_HANDOFF` 可回退）；B8 norma 推理历史回放（纯 norma 内改动，可整体回退）。
+
+验收：每批以「干净测试库全量 + vet + 前端 tsc/build + 冒烟」为准（台账见计划 §7）；已知既有失败单列，不用「通过」掩盖未跑项；B3 改引擎必须提供关闭态逐字节等价证明。
+
 ## 5. 排期与并行约束
 
 ### 5.1 单线顺序（默认）
@@ -304,6 +317,8 @@ I1 建立基线后，以下指标进入每批回归：
 | 无效工具调用占比 | 逐批下降 |
 
 批次验收必须同时满足：功能验收、关闭态回归、安全评审、文档更新。缺一不进入下一批。
+
+GhoulBench v2（`bench/`）已把这十项落成可复算指标：`runner/metrics.py` 从 `runs/*.json` 离线计算，`runner/compare.py` 对 baseline/candidate 两组做配对比较并给出 `EFFECTIVE / REGRESSION / NEUTRAL / INCONCLUSIVE`；每个 fixture 建议重复 2–3 次，硬指标（成功率、误报率、证据完整率、覆盖召回、重启恢复率）回退即否决。口径与阈值见 [`bench/README.md`](../bench/README.md)。
 
 ## 7. 风险与约束
 

@@ -232,6 +232,13 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			log.Printf("[tools] seed %s 失败: %v", t.Name(), err)
 		}
 	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 server/orchestration.go（B4）：
+	// goals Agent 需要 add_task_scope 绑定（一次性迁移，幂等）。
+	//
+	// 注：本仓库的目标拆解路径直接构造工具列表、不过 ToolResolve，故这里只是让
+	// DB 绑定与源侧一致，不影响现有行为。
+	seedGoalsScopeBinding(pg)
+
 	// bashInteractiveShellNote is appended to Bash's description ONLY for agents whose
 	// interactive_shell is on, so Bash points at shell_open for interactive programs
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).

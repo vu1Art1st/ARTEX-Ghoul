@@ -130,11 +130,21 @@ func (s *Server) suggestFindingCase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "AI 未返回有效建议: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{
+	// B9：把这次人工生成的建议落进建议池（表本就存在，此前无写入路径）。
+	// 只有两条记录时才有明确的「一对」语义；更多记录仍只返回生成结果。
+	out := map[string]any{
 		"title":   suggestion.Title,
 		"reason":  suggestion.Reason,
 		"task_id": i64s(taskID),
-	})
+	}
+	if len(ids) == 2 {
+		if suggestionID, persistErr := s.m.pg.SuggestFindingCase(r.Context(), taskID, ids[0], ids[1], suggestion.Title, suggestion.Reason); persistErr != nil {
+			out["suggestion_error"] = persistErr.Error()
+		} else {
+			out["suggestion_id"] = i64s(suggestionID)
+		}
+	}
+	writeJSON(w, 200, out)
 }
 
 func uniqueFindingIDs(input []int64) ([]int64, error) {

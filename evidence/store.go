@@ -131,12 +131,9 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 	if err = os.Rename(f.Name(), path); err != nil {
 		return "", err
 	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	defer d.Close()
-	return hash, d.Sync()
+	// Ported from sharenjun/ARTEX-main@cf084b8 evidence/store.go：目录同步按平台实现。
+	// Windows 无法对只读目录句柄 FlushFileBuffers，原实现会让证据落盘直接失败。
+	return hash, syncEvidenceDirectory(filepath.Dir(path))
 }
 
 // StageFindingsExport freezes bindings/report versions and makes private body

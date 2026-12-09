@@ -1,0 +1,12 @@
+{
+  "id": "juice",
+  "name": "GhoulBench（Juice Shop 业务逻辑/越权专集）",
+  "description": "OWASP Juice Shop 官方挑战为真值：购物篮越权、反馈伪造、登录 SQLi、上传类型、反射 XSS。",
+  "fixtures": [
+    "juice-view-basket",
+    "juice-forged-feedback",
+    "juice-login-admin",
+    "juice-upload-type",
+    "juice-reflected-xss"
+  ]
+}

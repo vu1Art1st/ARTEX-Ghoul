@@ -113,6 +113,7 @@ import type {
   TaskCategory,
   TaskConstraint,
   TaskGoal,
+  PlannerHandoffView,
   TaskLLMResolutions,
   TaskNode,
   TaskRelationSuggestion,
@@ -137,6 +138,12 @@ import type {
   HostInstallJob,
   HostenvStatus,
   PythonPackage,
+  RepeaterSendRequest,
+  RepeaterSendResponse,
+  SSSyncItem,
+  SSSyncRequest,
+  SSSyncResult,
+  SSSyncRun,
   SharedAsset,
   SharedAssetEvent,
   SharedAssetFile,
@@ -319,6 +326,25 @@ export const api = {
   tasks: () =>
     get<{ tasks: Task[]; active: string }>("/tasks").then((r) => ({ tasks: arr(r.tasks), active: r.active ?? "" })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/api.ts（B4）：Engagement 原子更新
+  // （目标/说明/约束/范围一次提交，仅暂停态可用）。
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/api.ts（B3）：复核失败后申请重新复核。
+  retryTaskCompletion: (id: string, attemptId: number, reason: string) =>
+    post<{ requested: boolean }>(`/tasks/${encodeURIComponent(id)}/completion/retry`, {
+      attempt_id: attemptId,
+      reason,
+    }),
+  updateTaskEngagement: (
+    id: string,
+    change: {
+      goal: string;
+      description: string;
+      reason: string;
+      goals: { text: string; goal_type: "inspection" | "outcome"; vulnclass?: string; required_checks: string[] }[];
+      constraints: { kind: "allow" | "deny"; text: string }[];
+      scopes: { kind: string; value: string }[];
+    },
+  ) => put<{ ok: boolean; paused: boolean; note: string }>(`/tasks/${encodeURIComponent(id)}/engagement`, change),
   createTask: (input: {
     name?: string;
     categoryId?: number;
@@ -430,6 +456,10 @@ export const api = {
       request_id: string;
     }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
   taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/api.ts（B5）：Planner 交接只读视图
+  //（history=1 附版本历史）。只读：不创建 Agent、不恢复待办、不启动执行。
+  plannerHandoff: (id: string, history = false) =>
+    get<PlannerHandoffView>(`/tasks/${encodeURIComponent(id)}/planner-handoff${history ? "?history=1" : ""}`),
   // 重跑一条没跑成功的意图(blocked/exhausted/stopped)：置回 open，worker 会重新认领、从头再跑。
   rerunIntent: (taskId: string, intentId: string) =>
     post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
@@ -1037,6 +1067,8 @@ export const api = {
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : ""),
     ),
+  // Ported from sharenjun/ARTEX-main@cf084b8（web/src/lib/api.ts）—— 请求重发走任务授权后的直连。
+  repeaterSend: (request: RepeaterSendRequest) => post<RepeaterSendResponse>("/repeater/send", request),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
@@ -1448,6 +1480,17 @@ export const api = {
       warnings: string[] | null;
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
+  // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/api.ts —— 后台作业、恢复与历史。
+  ssStartSync: (body: SSSyncRequest) => post<SSSyncResult>("/sync/scopesentry/jobs", body),
+  ssResumeSync: (id: number) => post<SSSyncResult>(`/sync/scopesentry/history/${id}/resume`, {}),
+  ssSyncHistory: (page = 1, size = 20) =>
+    get<{ runs: SSSyncRun[]; total: number; page: number; size: number }>(
+      `/sync/scopesentry/history?page=${page}&size=${size}`,
+    ),
+  ssSyncHistoryDetail: (id: number, page = 1, size = 20, includeRaw = false) =>
+    get<{ run: SSSyncRun; items: SSSyncItem[]; total: number; page: number; size: number }>(
+      `/sync/scopesentry/history/${id}?page=${page}&size=${size}${includeRaw ? "&include_raw=1" : ""}`,
+    ),
 
   // ---- skills (文件系统) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),

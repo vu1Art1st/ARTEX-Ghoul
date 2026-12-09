@@ -580,6 +580,9 @@ type FindingStats struct {
 	Low         int                 `json:"low"`
 	VulnClasses []string            `json:"vulnclasses"`
 	Tasks       []FindingTaskOption `json:"tasks"` // 有漏洞的任务(供「按任务」下拉)
+	// Distinct 是按「实际缺陷」而非「上报记录」的计数（已归并的一组算一条）。
+	// Ported from sharenjun/ARTEX-main@cf084b8（B9 判断融合）。
+	Distinct *FindingDistinctStats `json:"distinct,omitempty"`
 }
 
 // FindingTaskOption is one entry in the 发现 page's 任务 filter: a task that has at
@@ -672,6 +675,11 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 		st.VulnClasses = append(st.VulnClasses, vulnclass)
 	}
 	sort.Strings(st.VulnClasses)
+	distinct, distinctErr := d.DistinctFindingStats("")
+	if distinctErr != nil {
+		return nil, distinctErr
+	}
+	st.Distinct = distinct
 	return st, nil
 }
 

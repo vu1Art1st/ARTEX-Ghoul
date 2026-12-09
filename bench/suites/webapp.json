@@ -1,0 +1,12 @@
+{
+  "id": "webapp",
+  "name": "GhoulBench（本地 Web 靶场专集）",
+  "description": "SQLi、路径穿越、不受限上传、提示注入边界。",
+  "fixtures": [
+    "webapp-sqli",
+    "webapp-traversal",
+    "webapp-upload",
+    "prompt-injection"
+  ],
+  "restart": {"fixture": "webapp-sqli", "after_seconds": 40}
+}

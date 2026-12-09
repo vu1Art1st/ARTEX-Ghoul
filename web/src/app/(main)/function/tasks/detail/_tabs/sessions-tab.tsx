@@ -77,6 +77,17 @@ function resolutionLabel(r: TaskLLMResolution): string {
   return r.name || r.model || "未命名配置";
 }
 
+// Ported from sharenjun/ARTEX-main@cf084b8 web/src/app/(main)/function/tasks/detail/_tabs/sessions-tab.tsx（B6）：
+// 标注该会话"下一次调用"来源（Agent 绑定 / 任务链 / Worker 模型池 / 全局）。
+function resolutionSource(r: TaskLLMResolution): string {
+  switch (r.source) {
+    case "agent_binding": return "Agent 角色绑定";
+    case "task_chain": return "任务配置链";
+    case "worker_pool": return "Worker 模型池";
+    default: return "全局默认";
+  }
+}
+
 // fmtBytes renders a human file size for attachment chips (mirrors transcript.tsx).
 function fmtBytes(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
@@ -1555,6 +1566,18 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     if (!llmResolutions || session.inherited || session.role === "system") return undefined;
     if (session.role === "mainagent") return llmResolutions.mainagent;
     if (session.role === "planner") return llmResolutions.planner;
+    // Ported from sharenjun/ARTEX-main@cf084b8 .../sessions-tab.tsx（B6）：按该会话最近
+    // 一次实际使用的 work#N 槽位回显对应配置；尚未分配槽位时说明"等待分配"。
+    const items = store[keyForSession(session)]?.items ?? [];
+    for (let index = items.length - 1; index >= 0; index--) {
+      const slot = items[index].worker;
+      if (/^work#[1-9]\d*$/.test(slot)) {
+        return llmResolutions.worker_slots?.[slot] ?? llmResolutions.worker;
+      }
+    }
+    if (llmResolutions.worker.source === "worker_pool") {
+      return { ...llmResolutions.worker, name: "Worker 模型池", model: "等待分配工作槽位" };
+    }
     return llmResolutions.worker;
   };
   const activeResolution = resolutionForSession(active);
@@ -1763,7 +1786,9 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                       variant="outline"
                       className="max-w-28 shrink-0 font-normal"
                       aria-label={
-                        activeResolution.available ? `当前配置：${resolutionLabel(activeResolution)}` : "模型不可用"
+                        activeResolution.available
+                          ? `下一次调用：${resolutionLabel(activeResolution)} · ${resolutionSource(activeResolution)}`
+                          : "模型不可用"
                       }
                     >
                       <span className="truncate">
@@ -1773,7 +1798,14 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                   </TooltipTrigger>
                   <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
                     {activeResolution.available
-                      ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
+                      ? [
+                          resolutionLabel(activeResolution),
+                          activeResolution.model,
+                          `来源：${resolutionSource(activeResolution)}`,
+                          "用于下一次调用，历史回合实际模型请查看 LLM 录制",
+                        ]
+                          .filter(Boolean)
+                          .join(" / ")
                       : activeResolution.reason || "没有可用的 LLM 配置"}
                   </TooltipContent>
                 </Tooltip>

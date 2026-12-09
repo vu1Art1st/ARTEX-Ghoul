@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -169,4 +170,48 @@ func (s *Server) deleteGoal(w http.ResponseWriter, r *http.Request) {
 	}
 	t.NotifyGoalDeleted(text) // 记「人删除了该目标:…」触发并唤醒 planner(不复活任务)
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// Ported from sharenjun/ARTEX-main@cf084b8 server/goals_api.go::reopenGoal（B4）：
+// 人工纠正错误的 met 判定——保留原证明与审核记录，把目标恢复 open 并复活任务。
+func (s *Server) reopenGoal(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		writeErr(w, 409, "任务正在删除，不能纠正目标")
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	goalID, err := strconv.ParseInt(r.PathValue("gid"), 10, 64)
+	if err != nil || goalID <= 0 {
+		writeErr(w, 400, "bad goal id")
+		return
+	}
+	var input struct {
+		Version *int   `json:"expected_version"`
+		Reason  string `json:"reason"`
+	}
+	if json.NewDecoder(r.Body).Decode(&input) != nil || input.Version == nil || *input.Version < 0 || strings.TrimSpace(input.Reason) == "" {
+		writeErr(w, 400, "目标版本和纠错原因必填")
+		return
+	}
+	if err = t.Store.ReopenGoal(r.Context(), goalID, *input.Version, "human", strings.TrimSpace(input.Reason)); err != nil {
+		if errors.Is(err, db.ErrGoalProofChanged) {
+			writeErr(w, 409, err.Error())
+		} else {
+			writeErr(w, 500, err.Error())
+		}
+		return
+	}
+	t.NotifyGoal([]string{"原完成判定已纠正：" + input.Reason})
+	s.reviveTask(t)
+	node, err := t.Store.GetNode(goalID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, goalDTO(node))
 }

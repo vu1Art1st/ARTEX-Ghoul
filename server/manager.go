@@ -99,6 +99,16 @@ type taskLifecycleState struct {
 	CategoryName  string
 }
 
+// setContract 在 Engagement 原子更新提交后同步内存中的任务契约。
+// Ported from sharenjun/ARTEX-main@cf084b8 server/manager.go::setContract（B4）：
+// 源侧的契约字段挂在 taskLifecycleState 上，本仓库的 Goal/Description 是 Task 字段，
+// 因此这里同样在 lifecycleMu 下写入，读侧保持既有直接读取方式不变。
+func (t *Task) setContract(goal, description string) {
+	t.lifecycleMu.Lock()
+	t.Goal, t.Description = goal, description
+	t.lifecycleMu.Unlock()
+}
+
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
 	if t == nil {
 		return taskLifecycleState{}
@@ -1305,6 +1315,9 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	var committedMode string
 	err = m.pg.QueryRow(`UPDATE tasks
 	SET status=$2,
+	    -- Ported from sharenjun/ARTEX-main@cf084b8 server/manager.go（B5）：状态/准入
+	    -- 变更递增交接代际 → 变更前发出的交接发布资格失效。
+	    planner_handoff_epoch=planner_handoff_epoch+1,
 	    completed_at=CASE
 	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
 	        ELSE NULL
@@ -1381,7 +1394,7 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL
+		SET paused=true, queued=false, queued_at=NULL, planner_handoff_epoch=planner_handoff_epoch+1
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
 		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
@@ -1419,6 +1432,7 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 	var committedMode string
 	err = m.pg.QueryRow(`UPDATE tasks
 		SET queued=true,
+		    planner_handoff_epoch=planner_handoff_epoch+1,
 		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
 		    queue_mode=CASE
 		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
