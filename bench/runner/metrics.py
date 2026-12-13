@@ -370,6 +370,9 @@ def _improved(base, cand, spec) -> bool:
         return False
     delta = (cand - base) * direction
     if kind == "abs":
+        if threshold <= 0:
+            # 与 _regressed 对称：阈值 0 表示「任何提升才算改进」，持平不算。
+            return delta > 0
         return delta >= threshold
     scale = abs(base) if abs(base) > 1e-9 else 1e-9
     return (delta / scale) >= threshold
@@ -380,7 +383,12 @@ def _regressed(base, cand, spec) -> bool:
     if base is None or cand is None:
         return False
     if kind == "abs":
-        return ((cand - base) * direction) <= -threshold
+        delta = (cand - base) * direction
+        if threshold <= 0:
+            # 阈值 0 表示「任何下降都算回退」：持平（delta == 0）不能算回退，
+            # 否则 restart_recovery_rate 这类 0/1 硬指标在两边都满分时会被误判。
+            return delta < 0
+        return delta <= -threshold
     scale = abs(base) if abs(base) > 1e-9 else 1e-9
     return ((cand - base) * direction / scale) <= -threshold
 

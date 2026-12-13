@@ -66,6 +66,16 @@ export interface Task {
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
+  // P10（RuoJi6/ARTEX@c556195）：累计实际运行秒数 + 无成果止损检查点/停止原因。
+  active_run_seconds?: number;
+  no_result_seconds?: number;
+  no_result_min_findings?: number;
+  no_result_min_severity?: string;
+  no_result_checked_at?: string;
+  stop_reason?: string;
+  worker_count?: number; // 任务级 worker 并发：0=跟随全局，1..50=固定槽位（P8 热更新）
+  worker_target_count?: number; // 目标并发（0 表示跟随全局，由后端按全局设置解析）
+  worker_actual_count?: number; // 当前存活的 worker 循环数
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
 }
 
@@ -378,6 +388,22 @@ export interface WorkspaceFile {
   binary: boolean;
   too_large?: boolean;
   content?: string;
+}
+
+// P11（RuoJi6/ARTEX@c556195）：只读任务文件浏览器。
+export interface TaskFileEntry extends WorkspaceEntry {
+  symlink: boolean;
+  intent_id?: number;
+  intent_title?: string;
+  intent_state?: string;
+}
+export interface TaskFileListing {
+  path: string;
+  entries: TaskFileEntry[];
+  total: number;
+  size: number;
+  truncated: boolean;
+  missing: boolean;
 }
 
 // ---- Host environment and shared artifact library ----
@@ -756,6 +782,7 @@ export interface Finding {
   summary: string;
   evidence: string;
   report?: string; // 详细报告(Markdown);仅详情接口返回,列表为空
+  remark?: string; // 人工备注(P14);仅详情/编辑接口返回
   intent_id?: string;
   param_id?: string;
   task_id?: string;
@@ -1273,6 +1300,9 @@ export interface Settings {
   traffic_capture: boolean;
   agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
   finding_auto_merge_enabled?: boolean; // 任务完成后自动复用漏洞归并 Agent
+  // Ported from RuoJi6/ARTEX@c556195: 运行期行为开关（默认开，环境变量可锁定）。
+  http_identity_enabled?: boolean; // 出站 HTTP 使用浏览器 UA 身份
+  tool_guard_enabled?: boolean; // 命令执行内存/超时/PID/输出限制
   llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -2524,3 +2554,104 @@ export interface PlannerHandoffView {
   limits: { bytes: number; todos: number; references: number; history: number };
 }
 
+
+// ---- P19（RuoJi6/ARTEX@c556195）：MCP 服务端 ----
+
+/** MCP 访问令牌权限范围。工具只能被带对应 scope 的令牌调用。 */
+export type McpServerScope = "read" | "task:create" | "task:control";
+
+export interface McpServerSettings {
+  enabled: boolean;
+  path: string;
+  basic_auth_enabled: boolean;
+  allowed_ips: string[];
+  trusted_proxies: string[];
+  /** 服务端按 /mcp 的解析规则看到的调用方地址；把它填进白名单即可。 */
+  client_ip?: string;
+}
+
+export interface McpServerToken {
+  id: number;
+  name: string;
+  token_prefix: string;
+  scopes: McpServerScope[];
+  company_ids: number[];
+  max_active_tasks: number;
+  max_tasks_per_hour: number;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface McpServerAuditEntry {
+  id: number;
+  token_id: number;
+  token_name: string;
+  tool: string;
+  args: string;
+  ok: boolean;
+  result: string;
+  remote_addr: string;
+  duration_ms: number;
+  created_at: string;
+}
+
+// ---- P21（RuoJi6/ARTEX@c556195）：一键备份/恢复 ----
+
+/** 上一次启动时应用待恢复备份的结果（失败也会回报原因）。 */
+export interface BackupRestoreResult {
+  id?: string;
+  applied: boolean;
+  error?: string;
+  at: string;
+  source_version?: string;
+  backup_created_at?: string;
+}
+
+// ---------- P26 容器沙箱（RuoJi6/ARTEX@c556195 web/src/lib/types.ts） ----------
+
+export type SandboxScope = "task" | "session" | "local";
+
+export interface SandboxContainerInfo {
+  scope: SandboxScope;
+  owner_id: string;
+  owner_title?: string;
+  task_running?: boolean;
+  name: string;
+  container_id?: string;
+  short_id?: string;
+  ip_address?: string;
+  image: string;
+  state: "running" | "exited" | "created" | "missing" | "local" | "error";
+  status_text?: string;
+  created_at?: string;
+  started_at?: string;
+  active_runs: number;
+  cpu_percent?: number;
+  mem_usage_bytes?: number;
+  mem_limit_bytes?: number;
+  pids_current?: number;
+  work_dir_container: string;
+  network?: string;
+  runtime?: string;
+  error?: string;
+}
+
+export interface SandboxGlobalStatus {
+  mode: "local" | "docker";
+  enabled: boolean;
+  available: boolean;
+  error?: string;
+  docker_proxy_needs_upgrade?: boolean;
+  image: string;
+  network: string;
+  runtime: string;
+  memory_mb: number;
+  cpus: number;
+  pids_limit: number;
+  shm_size_mb: number;
+  auto_stop_on_complete: boolean;
+  session_idle_minutes: number;
+  containers: SandboxContainerInfo[];
+}

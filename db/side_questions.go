@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/google/uuid"
@@ -19,7 +20,10 @@ var ErrSideParentGone = errors.New("旁路父会话已删除或归档")
 func lockSideParent(ctx context.Context, tx *sql.Tx, p sidequestion.Parent) error {
 	var id int64
 	var err error
-	if p.ConversationID > 0 {
+	if p.ApprovalID > 0 {
+		// 审批记录页的旁路上下文以审批行为父（P17 扩展）；审批被清理后不再重建。
+		err = tx.QueryRowContext(ctx, `SELECT id FROM intercept_pending WHERE id=$1 FOR SHARE`, p.ApprovalID).Scan(&id)
+	} else if p.ConversationID > 0 {
 		err = tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id=$1 FOR SHARE`, p.ConversationID).Scan(&id)
 	} else {
 		err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL AND archived_at IS NULL FOR SHARE`, p.TaskID, p.ExplorationID).Scan(&id)
@@ -53,10 +57,10 @@ func (d *DB) SaveSideSnapshot(ctx context.Context, s sidequestion.Snapshot) erro
 	if err = lockSideParent(ctx, tx, s.Parent); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
+	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,approval_id,run_id,version,snapshot)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
 WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.run_id,EXCLUDED.version)`,
-		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), s.RunID, s.Version, string(jsonbClean(b)))
+		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), nullableSideID(s.Parent.ApprovalID), s.RunID, s.Version, string(jsonbClean(b)))
 	if err != nil {
 		return err
 	}
@@ -231,6 +235,28 @@ func (d *DB) ClearSideHistory(ctx context.Context, key string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// PurgeApprovalSideSessions 删除「审批已终结且超过保留期」的旁路会话及其问答。
+//
+// 审批页的旁路问答把命令/脚本原文又存了一份（side_question_sessions.snapshot），
+// 且外键是 ON DELETE CASCADE——审批行被清时历史也会一起没。这里给一个按时间收敛的
+// 兜底：只清「审批已终结（非 pending）」且「判定时间早于 cutoff」的行，pending 的
+// 审批一律保留（用户可能还要追问）。返回删除的会话数。
+func (d *DB) PurgeApprovalSideSessions(ctx context.Context, retention time.Duration) (int64, error) {
+	if retention <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-retention)
+	res, err := d.ExecContext(ctx, `DELETE FROM side_question_sessions s
+USING intercept_pending p
+WHERE s.approval_id = p.id
+  AND p.status <> 'pending'
+  AND COALESCE(p.decided_at, p.created_at) < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (d *DB) SideMemory(ctx context.Context, e sidequestion.Exchange) (sidequestion.Memory, error) {

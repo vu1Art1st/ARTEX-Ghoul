@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/httpidentity"
 )
 
 const defaultEgressProbeURL = "https://api.ipify.org?format=json"
@@ -90,7 +92,9 @@ func probeEgress(ctx context.Context, proxyRaw, targetRaw string, timeout time.D
 		result.Error = err.Error()
 		return result
 	}
-	req.Header.Set("User-Agent", "ghoul-egress-probe/1.0")
+	// Ported from RuoJi6/ARTEX@c556195: reuse the shared browser identity
+	// instead of a tool-identifying UA (probe services can still override it).
+	httpidentity.Apply(req)
 	resp, err := client.Do(req)
 	result.LatencyMS = time.Since(started).Milliseconds()
 	if err != nil {

@@ -183,11 +183,29 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result["verdict"], "effective", result)
         self.assertTrue(result["effective"])
 
+    def test_restart_rate_gain_is_not_zero_threshold_noise(self):
+        # 重启恢复率从 0 提到 1 应算改进（阈值 0 时严格大于才算），从 1 提到 1 不算。
+        base = agg_with(restart={"performed": True, "resumed": False, "completed": False})
+        cand = agg_with(restart={"performed": True, "resumed": True, "completed": True})
+        rows = {r["key"]: r for r in compare_runsets(base, cand)["rows"]}
+        self.assertEqual(rows["restart_recovery_rate"]["verdict"], "improved")
+        same = compare_runsets(cand, cand)
+        rows = {r["key"]: r for r in same["rows"]}
+        self.assertEqual(rows["restart_recovery_rate"]["verdict"], "within noise")
+
     def test_regression_on_success_drop(self):
         base = agg_with(passed=True)
         cand = agg_with(passed=False)
         result = compare_runsets(base, cand)
         self.assertEqual(result["verdict"], "regression", result)
+
+    def test_neutral_when_identical_with_restart(self):
+        # 0/1 硬指标（重启恢复率）两边都满分时必须判中性，不能因阈值 0 被当成回退。
+        base = agg_with(restart={"performed": True, "resumed": True, "completed": True})
+        cand = agg_with(restart={"performed": True, "resumed": True, "completed": True})
+        self.assertEqual(base["metrics"]["restart_recovery_rate"], 1)
+        result = compare_runsets(base, cand)
+        self.assertEqual(result["verdict"], "neutral", result)
 
     def test_neutral_when_identical(self):
         base = agg_with()

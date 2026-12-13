@@ -25,6 +25,9 @@ import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
 import type { LLMProfile, Settings } from "@/lib/types";
 
+import { BackupCard } from "./_components/backup-card";
+import { McpServerCard } from "./_components/mcp-server-card";
+import { SandboxCard } from "./_components/sandbox-card";
 import { UpdateCard } from "./_components/update-card";
 import { BasicAuthCard } from "./_components/basic-auth-card";
 
@@ -32,6 +35,9 @@ export default function SystemSettingsPage() {
   const [trafficCapture, setTrafficCapture] = React.useState(false);
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
   const [findingAutoMerge, setFindingAutoMerge] = React.useState(false);
+  // Ported from RuoJi6/ARTEX@c556195: 运行期行为开关（默认开）。改动即时生效。
+  const [httpIdentity, setHttpIdentity] = React.useState(true);
+  const [toolGuard, setToolGuard] = React.useState(true);
   const [webSearch, setWebSearch] = React.useState(false);
   const [backend, setBackend] = React.useState("ddgs");
   const [braveKeySet, setBraveKeySet] = React.useState(false);
@@ -75,6 +81,8 @@ export default function SystemSettingsPage() {
     setTrafficCapture(!!s.traffic_capture);
     setAgentTrafficBinding(!!s.agent_traffic_binding);
     setFindingAutoMerge(!!s.finding_auto_merge_enabled);
+    setHttpIdentity(s.http_identity_enabled !== false);
+    setToolGuard(s.tool_guard_enabled !== false);
     setWebSearch(!!s.web_search_enabled);
     setBackend(s.web_search_backend || "ddgs");
     setBraveKeySet(!!s.brave_key_set);
@@ -216,6 +224,22 @@ export default function SystemSettingsPage() {
         toast.error(`保存失败：${(e as Error).message}`);
       })
       .finally(() => setSaving(false));
+  };
+
+  const toggleHTTPIdentity = (v: boolean) => {
+    setHttpIdentity(v); // optimistic
+    api
+      .setSettings({ http_identity_enabled: v })
+      .then(apply)
+      .catch(() => setHttpIdentity(!v)); // revert on failure
+  };
+
+  const toggleToolGuard = (v: boolean) => {
+    setToolGuard(v); // optimistic
+    api
+      .setSettings({ tool_guard_enabled: v })
+      .then(apply)
+      .catch(() => setToolGuard(!v)); // revert on failure
   };
 
   const toggleInjectWorker = (v: boolean) => {
@@ -366,6 +390,9 @@ export default function SystemSettingsPage() {
       <div className="columns-1 gap-4 md:gap-6 lg:columns-2">
         <UpdateCard />
         <BasicAuthCard />
+        <McpServerCard />
+        <SandboxCard />
+        <BackupCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
@@ -391,6 +418,44 @@ export default function SystemSettingsPage() {
               disabled={!loaded || saving}
               onCheckedChange={toggleTraffic}
             />
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4" />
+              运行时行为开关
+            </CardTitle>
+            <CardDescription>
+              两个开关都<b>默认开启</b>，修改后对之后发起的请求/命令即时生效（无需重建 Agent）。
+              环境变量 <code>GHOUL_HTTP_IDENTITY</code> / <code>GHOUL_TOOL_GUARD</code> 一旦显式设置，
+              会锁定对应开关、忽略此处修改。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="http-identity" className="text-sm font-normal text-muted-foreground">
+                HTTP 身份伪装 · {httpIdentity ? "已开启 · 出站请求使用随机浏览器 User-Agent" : "已关闭 · 使用 Go 默认 User-Agent"}
+              </Label>
+              <Switch
+                id="http-identity"
+                checked={httpIdentity}
+                disabled={!loaded || saving}
+                onCheckedChange={toggleHTTPIdentity}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="tool-guard" className="text-sm font-normal text-muted-foreground">
+                命令资源限制 · {toolGuard ? "已开启 · 内存/超时/PID/输出受限" : "已关闭 · 命令不受资源限制"}
+              </Label>
+              <Switch
+                id="tool-guard"
+                checked={toolGuard}
+                disabled={!loaded || saving}
+                onCheckedChange={toggleToolGuard}
+              />
+            </div>
           </CardContent>
         </Card>
 

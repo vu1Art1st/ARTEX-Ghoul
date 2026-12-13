@@ -25,6 +25,28 @@ var WrapupMaxTurnsOverride func(agentKey string) (int, bool)
 
 // 内置默认收尾提示词,按 agent key 索引。worker 复用历史上硬编码的 settleWrapUpPrompt
 // (定义在 worker.go),planner/mainagent 各有一版;未命中的(自定义 agent)走通用兜底。
+// workerWrapupSelfCheck 是 worker 收尾词末尾的【代码固定】自检段（链 L1 §4）。
+// 它不随后台覆盖变化：提示词正文可由管理员改，但「结束前必须对照自检」属于
+// 与「禁用探测工具」同类的策略约束，所以要拼在解析后的正文之后，而不是并进
+// settleWrapUpPrompt 常量（那个常量仍是正文基线，测试与文档都以它为前缀）。
+const workerWrapupSelfCheck = "\n\n【结束前对照自检】按顺序过一遍，缺哪条补哪条：\n" +
+	"1) 已得出的探索结论/事实是否都已经用 record_fact 写回（含版本、凭据、绝对路径这类可复现细节）？没写回的现在补。\n" +
+	"2) 新发现的主机/服务/接口是否已 insert_assets，确认的漏洞是否已 report_finding？\n" +
+	"3) 有哪些方向【被墙】（WAF/403/超时/连接重置）或判定【此路不通】？写下具体现象与结论，别让下一次重复踩坑。\n" +
+	"4) 这一轮试过哪些入口？接下来【换什么维度】更可能突破（换编码/换位置/换身份/换时间窗/换协议），留给后续执行。"
+
+// withWrapupPolicy 给收尾词拼上按 agent 固定的策略段（目前只有 worker 的自检段）。
+// 覆盖值也拼：策略不因管理员改文案而失效。
+func withWrapupPolicy(agentKey, prompt string) string {
+	if agentKey != "worker" || strings.TrimSpace(prompt) == "" {
+		return prompt
+	}
+	if strings.Contains(prompt, "【结束前对照自检】") {
+		return prompt
+	}
+	return prompt + workerWrapupSelfCheck
+}
+
 var wrapupDefaults = map[string]string{
 	"worker":    settleWrapUpPrompt,
 	"planner":   plannerWrapUpDefault,
@@ -93,7 +115,7 @@ func resolveWrapupTurns(agentKey string) int {
 // (reads DB live), so edits apply on the next run without a restart.
 func wrapupSettlement(agentKey string, disabledTools []string) *harness.Settlement {
 	return &harness.Settlement{
-		Prompt:        resolveWrapup(agentKey),
+		Prompt:        withWrapupPolicy(agentKey, resolveWrapup(agentKey)),
 		DisabledTools: disabledTools,
 		MaxTurns:      resolveWrapupTurns(agentKey),
 	}
@@ -154,14 +176,14 @@ func resolveTaskTimeoutTurns(agentKey string) int {
 //
 // 交给 harness 的 PromptByReason 在收尾时按【实际】reason 现场挑，无 build 时错配。
 func wrapupSettlementForTask(agentKey string, disabledTools []string, clamped bool) *harness.Settlement {
-	perRun := resolveWrapup(agentKey)
+	perRun := withWrapupPolicy(agentKey, resolveWrapup(agentKey))
 	st := &harness.Settlement{
 		Prompt:        perRun, // 兜底(也是非 clamped 时两种 reason 的取值)
 		DisabledTools: disabledTools,
 		MaxTurns:      resolveWrapupTurns(agentKey),
 	}
 	if clamped {
-		if tt := resolveTaskTimeoutWrapup(agentKey); tt != "" {
+		if tt := withWrapupPolicy(agentKey, resolveTaskTimeoutWrapup(agentKey)); tt != "" {
 			st.PromptByReason = map[harness.TerminalReason]string{
 				harness.ReasonTimeout:  tt,     // 任务到点
 				harness.ReasonMaxTurns: perRun, // 步数先耗尽、任务还剩时间

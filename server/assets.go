@@ -85,7 +85,39 @@ func (s *Server) listCompanies(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, companies)
+	q := r.URL.Query()
+	if !listPageRequested(q) {
+		writeJSON(w, 200, companies) // 不传分页参数 = 旧的裸数组
+		return
+	}
+	// Ported from RuoJi6/ARTEX@c556195 server/assets.go：带参数时分页并返回信封；
+	// 公司列表规模小，在内存里过滤/切片即可（与源侧语义一致）。
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	query := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	filtered := make([]*db.CompanyWithScope, 0, len(companies))
+	for _, c := range companies {
+		if query != "" && !strings.Contains(strings.ToLower(c.Name), query) {
+			continue
+		}
+		filtered = append(filtered, c)
+	}
+	total := len(filtered)
+	start := offset
+	if start > total {
+		start = total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	items := filtered[start:end]
+	writeJSON(w, 200, map[string]any{
+		"items":     items,
+		"total":     total,
+		"page":      page,
+		"page_size": limit,
+		"has_more":  offset+len(items) < total,
+	})
 }
 
 // =====================================================================

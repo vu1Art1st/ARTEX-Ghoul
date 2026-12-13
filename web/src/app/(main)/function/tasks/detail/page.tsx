@@ -33,6 +33,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
@@ -48,6 +49,7 @@ import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
+import { FilesTab } from "./_tabs/files-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
@@ -62,6 +64,7 @@ const TABS = [
   { value: "assets", label: "测试资产" },
   { value: "coverage", label: "资产覆盖图" },
   { value: "intercept", label: "拦截审批" },
+  { value: "files", label: "文件" },
   { value: "report", label: "报告" },
 ];
 
@@ -70,6 +73,81 @@ function taskProfileIDs(task: Task): string[] {
     return task.llm_profile_ids.map(String);
   }
   return task.llm_profile_id ? [String(task.llm_profile_id)] : [];
+}
+
+
+// P8（RuoJi6/ARTEX@c556195 worker_count 热更新）：任务级并发覆盖，0=跟随全局。
+// 增容立即补槽位；缩容时正在跑的意图先跑完再退出，不打断执行。
+function TaskWorkerControl({ task, onUpdated }: { task: Task; onUpdated: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [value, setValue] = React.useState(String(task.worker_count ?? 0));
+  const [saving, setSaving] = React.useState(false);
+  const override = task.worker_count ?? 0;
+  const target = task.worker_target_count ?? override;
+  const actual = task.worker_actual_count ?? 0;
+  const currentLabel = override > 0 ? `并发 ${override}` : "并发跟随全局";
+  const currentTitle = `目标并发 ${target}，当前运行 ${actual} 个 worker`;
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) setValue(String(task.worker_count ?? 0));
+  };
+
+  const save = async () => {
+    const parsed = Number.parseInt(value, 10);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 50) {
+      toast.error("并发必须在 0 到 50 之间（0 = 跟随全局）");
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.setTaskWorkerCount(task.id, parsed);
+      toast.success(parsed > 0 ? `并发已改为 ${parsed}` : "并发已改为跟随全局");
+      setOpen(false);
+      onUpdated();
+    } catch (error) {
+      toast.error("更新失败：" + (error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="outline" aria-label="查看或调整任务 worker 并发" title={currentTitle}>
+          {currentLabel}
+          <span className="ml-1 text-xs text-muted-foreground">
+            {actual}/{target}
+          </span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72">
+        <PopoverHeader>
+          <PopoverTitle>Worker 并发</PopoverTitle>
+          <PopoverDescription>
+            0 = 跟随全局设置；1–50 = 本任务固定槽位。增容立即生效，缩容等当前意图跑完。
+          </PopoverDescription>
+        </PopoverHeader>
+        <div className="flex items-center gap-2 pt-2">
+          <Input
+            type="number"
+            min={0}
+            max={50}
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            aria-label="worker 并发数"
+          />
+          <Button size="sm" onClick={save} disabled={saving}>
+            {saving ? "保存中" : "保存"}
+          </Button>
+        </div>
+        <p className="pt-1 text-xs text-muted-foreground">
+          当前目标 {target}，运行中 {actual}。重启后仍保留该设置。
+        </p>
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
@@ -225,15 +303,19 @@ function TaskDetailInner() {
 
   React.useEffect(() => {
     let alive = true;
-    const load = () =>
+    // P18（RuoJi6/ARTEX@c556195）：只轮询轻量汇总（计数），不每次拉全量待审行；
+    // 浏览器页签不可见时暂停轮询。
+    const load = () => {
+      if (document.hidden) return;
       api
-        .interceptTask(id)
-        .then((rows) => {
-          if (alive) setInterceptPendingCount(rows.filter((r) => r.status === "pending").length);
+        .interceptPendingSummary(id)
+        .then((summary) => {
+          if (alive) setInterceptPendingCount(summary.count);
         })
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
         });
+    };
     void load();
     const t = setInterval(load, 5000);
     return () => {
@@ -368,9 +450,10 @@ function TaskDetailInner() {
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+          <TaskWorkerControl task={task} onUpdated={load} />
           {/* Ported from sharenjun/ARTEX-main@cf084b8（B4）：Engagement 原子更新入口。 */}
           <TaskEngagementEditor task={task} onUpdated={load} />
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} stopReason={task.stop_reason} dot />
           {/* Ported from sharenjun/ARTEX-main@cf084b8（B3）：收官复核状态徽标。 */}
           <TaskCompletionBadge task={task} />
           {canArchive ? (
@@ -451,6 +534,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="intercept" className="mt-0">
           <InterceptTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="files" className="mt-0">
+          {task && <FilesTab task={task} active={tab === "files"} />}
         </TabsContent>
         <TabsContent value="report" className="mt-0">
           <ReportTab taskId={id} />

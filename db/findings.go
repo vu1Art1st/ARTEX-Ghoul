@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // DBFinding is a row in the standalone findings table. It persists across task
@@ -36,6 +37,7 @@ type DBFinding struct {
 	AssetIDs      []int64
 	Status        string
 	Report        string // 详细报告(Markdown);仅 GetFinding 填充,列表查询不带
+	Remark        string // 人工备注(P14);仅 GetFinding 填充
 	Fingerprint   string
 	EvidenceGrade string
 	CaseID        int64
@@ -185,6 +187,8 @@ type FindingFilter struct {
 	VulnClass string
 	TaskID    string // 任务 id(字符串形式;空/非法 = 不按任务筛选)
 	Query     string // 名称/类型/摘要/证据/报告正文的模糊检索关键词
+	From      string // 创建时间下界(RFC3339);空 = 不限
+	To        string // 创建时间上界(RFC3339);空 = 不限
 	Sort      string // "severity" | "time"
 	// ExcludeStatuses filters triage states out of delivery reports.
 	ExcludeStatuses []string
@@ -238,6 +242,18 @@ func (f FindingFilter) where() (string, []any) {
 	} else if tid, err := strconv.ParseInt(f.TaskID, 10, 64); err == nil && tid > 0 {
 		args = append(args, tid)
 		conds = append(conds, fmt.Sprintf("f.task_id = $%d", len(args)))
+	}
+	if from := strings.TrimSpace(f.From); from != "" {
+		if parsed, err := time.Parse(time.RFC3339, from); err == nil {
+			args = append(args, parsed)
+			conds = append(conds, fmt.Sprintf("f.created_at >= $%d", len(args)))
+		}
+	}
+	if to := strings.TrimSpace(f.To); to != "" {
+		if parsed, err := time.Parse(time.RFC3339, to); err == nil {
+			args = append(args, parsed)
+			conds = append(conds, fmt.Sprintf("f.created_at <= $%d", len(args)))
+		}
 	}
 	// 资产筛选:asset_ids 是 jsonb 数组,@> ANY(...) 能走 idx_findings_asset_ids。
 	switch {
@@ -516,7 +532,7 @@ RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8C
 // 再按时间倒序,与「导出汇总报告」的分组顺序一致。
 func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, error) {
 	const order = `ORDER BY CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC`
-	cols := findingSelectCols + `, COALESCE(f.report, '')`
+	cols := findingSelectCols + `, COALESCE(f.report, ''), COALESCE(f.remark, '')`
 
 	var q string
 	var args []any
@@ -559,7 +575,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.Fingerprint,
 			&f.EvidenceGrade, &f.EvidenceAudit, &f.Verification, &f.CounterEvidence,
 			&f.PivotHints, &f.TrafficCount, &f.CaseID, &f.CaseTitle, &f.CaseSeverity,
-			&f.CaseReason, &f.CaseCount, &f.Report); err != nil {
+			&f.CaseReason, &f.CaseCount, &f.Report, &f.Remark); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -689,7 +705,7 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	f := &DBFinding{}
 	var aidsJSON string
-	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
+	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, ''), COALESCE(f.remark, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
@@ -698,7 +714,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.Fingerprint,
 		&f.EvidenceGrade, &f.EvidenceAudit, &f.Verification, &f.CounterEvidence,
 		&f.PivotHints, &f.TrafficCount, &f.CaseID, &f.CaseTitle, &f.CaseSeverity,
-		&f.CaseReason, &f.CaseCount, &f.Report)
+		&f.CaseReason, &f.CaseCount, &f.Report, &f.Remark)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -732,6 +748,134 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 			}
 		}
 		n = 1
+		return nil
+	})
+	return
+}
+
+// DeleteFindings atomically deletes findings by explicit id set or by filter
+// scope. The archive-state guard fails the whole batch (ErrTaskArchiveState) when
+// any targeted finding belongs to an archived/soft-deleted task, so a bulk clean
+// can never half-delete evidence that is also in an archive.
+// Ported from RuoJi6/ARTEX@c556195 db/findings.go (P15).
+func (d *DB) DeleteFindings(ctx context.Context, f FindingFilter, ids []int64) (deleted int64, err error) {
+	var scoped FindingFilter
+	var uniqueIDs []int64
+	if len(ids) > 0 {
+		seen := make(map[int64]struct{}, len(ids))
+		for _, id := range ids {
+			if id <= 0 {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			uniqueIDs = append(uniqueIDs, id)
+		}
+		if len(uniqueIDs) == 0 {
+			return 0, nil
+		}
+	} else {
+		scoped, err = d.applyAssetScope(f)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		deleted = 0
+		var (
+			rows *sql.Rows
+			qerr error
+		)
+		if len(uniqueIDs) > 0 {
+			rows, qerr = tx.QueryContext(ctx, `SELECT f.id, f.task_id FROM findings f WHERE f.id = ANY($1::bigint[]) ORDER BY f.id ASC`, uniqueIDs)
+		} else {
+			where, args := scoped.where()
+			rows, qerr = tx.QueryContext(ctx, `SELECT f.id, f.task_id FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`+where+` ORDER BY f.id ASC`, args...)
+		}
+		if qerr != nil {
+			return qerr
+		}
+		var targetIDs []int64
+		taskSet := map[int64]struct{}{}
+		for rows.Next() {
+			var id int64
+			var taskID sql.NullInt64
+			if err := rows.Scan(&id, &taskID); err != nil {
+				rows.Close()
+				return err
+			}
+			targetIDs = append(targetIDs, id)
+			if taskID.Valid && taskID.Int64 > 0 {
+				taskSet[taskID.Int64] = struct{}{}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(targetIDs) == 0 {
+			return nil
+		}
+
+		taskIDs := make([]int64, 0, len(taskSet))
+		for tid := range taskSet {
+			taskIDs = append(taskIDs, tid)
+		}
+		sort.Slice(taskIDs, func(i, j int) bool { return taskIDs[i] < taskIDs[j] })
+		for _, tid := range taskIDs {
+			if err := LockTaskEvidenceTx(tx, tid); err != nil {
+				return err
+			}
+		}
+
+		lockRows, err := tx.QueryContext(ctx, `SELECT id FROM findings WHERE id = ANY($1::bigint[]) ORDER BY id ASC FOR UPDATE`, targetIDs)
+		if err != nil {
+			return err
+		}
+		for lockRows.Next() {
+		}
+		if err := lockRows.Err(); err != nil {
+			lockRows.Close()
+			return err
+		}
+		if err := lockRows.Close(); err != nil {
+			return err
+		}
+
+		delRows, err := tx.QueryContext(ctx, `DELETE FROM findings WHERE id = ANY($1::bigint[]) RETURNING node_id`, targetIDs)
+		if err != nil {
+			return err
+		}
+		var nodeIDs []int64
+		for delRows.Next() {
+			var nodeID sql.NullInt64
+			if err := delRows.Scan(&nodeID); err != nil {
+				delRows.Close()
+				return err
+			}
+			deleted++
+			if nodeID.Valid {
+				nodeIDs = append(nodeIDs, nodeID.Int64)
+			}
+		}
+		if err := delRows.Err(); err != nil {
+			delRows.Close()
+			return err
+		}
+		if err := delRows.Close(); err != nil {
+			return err
+		}
+		if len(nodeIDs) > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM exploration_nodes WHERE id = ANY($1::bigint[]) AND kind='finding'`, nodeIDs); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	return
@@ -789,6 +933,51 @@ func (d *DB) setFindingCol(id int64, col, jsonKey, val string) (int64, error) {
 			WHERE id = $2`, val, *nodeID)
 	}
 	return 1, nil
+}
+
+// MaxFindingRemarkRunes is the maximum rune count allowed for a finding remark.
+// Ported from RuoJi6/ARTEX@c556195 db/findings.go.
+const MaxFindingRemarkRunes = 2000
+
+// SetFindingSummary updates one finding's summary (+ node payload sync).
+// Ported from RuoJi6/ARTEX@c556195 db/findings.go.
+func (d *DB) SetFindingSummary(id int64, summary string) (int64, error) {
+	return d.setFindingCol(id, "summary", "summary", summary)
+}
+
+// SetFindingEvidence updates one finding's evidence text on the standalone row.
+// Ported from RuoJi6/ARTEX@c556195 db/findings.go.
+func (d *DB) SetFindingEvidence(id int64, evidence string) (int64, error) {
+	res, err := d.Exec(`UPDATE findings SET evidence=$1 WHERE id=$2`, evidence, id)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// SetFindingReport updates one finding's Markdown report and aligns
+// report_evidence_version with evidence_version, so a manual edit clears the
+// stale-report warning. Ported from RuoJi6/ARTEX@c556195 db/findings.go.
+func (d *DB) SetFindingReport(id int64, report string) (int64, error) {
+	res, err := d.Exec(`UPDATE findings SET report=$1, report_evidence_version=evidence_version WHERE id=$2`, report, id)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// SetFindingRemark updates one finding's manual remark.
+// Ported from RuoJi6/ARTEX@c556195 db/findings.go.
+func (d *DB) SetFindingRemark(id int64, remark string) (int64, error) {
+	remark = strings.TrimSpace(remark)
+	if utf8.RuneCountInString(remark) > MaxFindingRemarkRunes {
+		return 0, fmt.Errorf("备注最多 %d 个字符", MaxFindingRemarkRunes)
+	}
+	res, err := d.Exec(`UPDATE findings SET remark=$1 WHERE id=$2`, remark, id)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // SetFindingSeverity updates one finding's severity (+ node payload sync). Returns

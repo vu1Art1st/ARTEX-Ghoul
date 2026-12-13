@@ -161,16 +161,17 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
   );
 }
 
-// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
-// count badge when there are unresolved approval requests.
+// InterceptPendingBadge polls the lightweight summary endpoint (P18) instead of
+// the full pending list: it only needs a count, and history can grow large.
 function InterceptPendingBadge() {
   const [count, setCount] = React.useState(0);
   React.useEffect(() => {
     let live = true;
     async function poll() {
+      if (document.hidden) return; // 页签不可见时暂停轮询
       try {
-        const list = await api.interceptPending();
-        if (live) setCount(list.length);
+        const summary = await api.interceptPendingSummary();
+        if (live) setCount(summary.count);
       } catch { /* ignore */ }
     }
     poll();

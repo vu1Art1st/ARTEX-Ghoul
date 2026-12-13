@@ -13,6 +13,7 @@ import {
   InfoIcon,
   SearchIcon,
   ShieldAlertIcon,
+  Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -21,6 +22,7 @@ import { FindingRetestDialog } from "@/components/finding-retest-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -248,6 +250,11 @@ export default function FindingsPage() {
 
   // 勾选导出:按 finding_id(独立表 id)记选中项,跨页保留。
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
+  // P15（RuoJi6/ARTEX@c556195）：一键清理。范围必须显式选择 + 勾选确认才能提交。
+  const [cleanupOpen, setCleanupOpen] = React.useState(false);
+  const [cleanupScope, setCleanupScope] = React.useState<"selected" | "filtered" | "all">("filtered");
+  const [cleanupConfirmed, setCleanupConfirmed] = React.useState(false);
+  const [cleaning, setCleaning] = React.useState(false);
   // 导出弹窗状态:范围(当前筛选/全部/选中) × 格式(md 单文件/md 分文件 zip/csv/json)。
   const [exportOpen, setExportOpen] = React.useState(false);
   const [exportScope, setExportScope] = React.useState<"filtered" | "all" | "selected">("filtered");
@@ -648,13 +655,25 @@ export default function FindingsPage() {
         setEdit(null);
         return;
       }
-      setEdit({ name: f.name ?? "", vulnclass: f.vulnclass, severity: f.severity });
+      setEdit({
+        name: f.name ?? "",
+        vulnclass: f.vulnclass,
+        severity: f.severity,
+        summary: f.summary ?? "",
+        evidence: f.evidence ?? "",
+        report: reports[key]?.status === "done" ? (reports[key]?.text ?? "") : "",
+        remark: f.remark ?? "",
+      });
       if (!f.finding_id || reports[key]) return;
       const fid = f.finding_id;
       setReports((r) => ({ ...r, [key]: { status: "loading", text: "" } }));
       api
         .getFinding(fid)
-        .then((full) => setReports((r) => ({ ...r, [key]: { status: "done", text: full.report ?? "" } })))
+        .then((full) => {
+          setReports((r) => ({ ...r, [key]: { status: "done", text: full.report ?? "" } }));
+          // 报告是懒加载的:载入后回填编辑缓冲,用户不必重新输入才能微调。
+          setEdit((s0) => (s0 && s0.report.trim() === "" ? { ...s0, report: full.report ?? "" } : s0));
+        })
         .catch(() => setReports((r) => ({ ...r, [key]: { status: "error", text: "" } })));
     },
     [expanded, reports],
@@ -670,14 +689,30 @@ export default function FindingsPage() {
           name: edit.name.trim(),
           vulnclass: edit.vulnclass.trim(),
           severity: edit.severity,
+          summary: edit.summary,
+          evidence: edit.evidence,
+          report: edit.report,
+          remark: edit.remark,
         });
         setFindings((cur) =>
           cur.map((x) =>
             isSameFinding(x, f)
-              ? { ...x, name: updated.name, vulnclass: updated.vulnclass, severity: updated.severity }
+              ? {
+                  ...x,
+                  name: updated.name,
+                  vulnclass: updated.vulnclass,
+                  severity: updated.severity,
+                  summary: updated.summary,
+                  evidence: updated.evidence,
+                  remark: updated.remark,
+                }
               : x,
           ),
         );
+        // 报告正文改了 → 同步懒加载缓存,避免展开处仍显示旧报告。
+        if (reports[findingRowKey(f)]) {
+          setReports((r) => ({ ...r, [findingRowKey(f)]: { status: "done", text: edit.report } }));
+        }
         toast.success("已保存");
         api
           .findingStats()
@@ -692,7 +727,7 @@ export default function FindingsPage() {
         setSaving(false);
       }
     },
-    [edit, refreshAfterMutation, setFindings],
+    [edit, refreshAfterMutation, setFindings, reports],
   );
 
   // deleteFinding 删除一个漏洞(需二次确认):删成功后从列表移除、收起行、刷新统计。
@@ -750,6 +785,58 @@ export default function FindingsPage() {
       setDeepening(false);
     }
   }
+
+  // openCleanup 打开清理弹窗：有勾选默认清勾选，否则默认清当前筛选（绝不默认「全部」）。
+  const openCleanup = React.useCallback(() => {
+    setCleanupScope(selectedIds.size > 0 ? "selected" : "filtered");
+    setCleanupConfirmed(false);
+    setCleanupOpen(true);
+  }, [selectedIds.size]);
+
+  // doCleanup 执行一键清理：selected 传 ids，filtered 传当前筛选，all 显式全清。
+  const doCleanup = React.useCallback(async () => {
+    if (!cleanupConfirmed) return;
+    setCleaning(true);
+    try {
+      const ids = [...selectedIds].map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0);
+      const result = await api.deleteFindings(
+        cleanupScope,
+        cleanupScope === "selected"
+          ? { ids }
+          : cleanupScope === "filtered"
+            ? {
+                filters: {
+                  severity: severity === "all" ? "" : severity,
+                  status: status === "all" ? "" : status,
+                  vulnclass: vulnclass === "all" ? "" : vulnclass,
+                  task_id: task === "all" ? "" : task,
+                  q: query,
+                  asset_scope: assetScope ?? "",
+                },
+              }
+            : {},
+      );
+      toast.success(`已清理 ${result.deleted} 条漏洞`);
+      setCleanupOpen(false);
+      setSelectedIds(new Set());
+      // 全清走整页重载（列表/分组/资产树/统计全部归零）；其余视图就地刷新。
+      if (cleanupScope === "all") {
+        window.location.reload();
+        return;
+      }
+      if (view === "grouped") void refreshGroups();
+      else {
+        void loadFlat();
+        if (view === "asset") void loadAssetTree();
+      }
+      api.findingStats().then(setStats).catch(() => {});
+    } catch (e) {
+      // 归档/软删任务会返回 409：整批回滚，什么都不删。
+      toast.error(`清理失败：${(e as Error).message}`);
+    } finally {
+      setCleaning(false);
+    }
+  }, [cleanupConfirmed, cleanupScope, selectedIds, severity, status, vulnclass, task, query, assetScope, view, refreshGroups, loadFlat, loadAssetTree]);
 
   const statCards = [
     { label: "发现总数", value: stats.total, icon: BugIcon },
@@ -955,6 +1042,9 @@ export default function FindingsPage() {
             )}
             <Button size="sm" variant="outline" onClick={openExport}>
               <DownloadIcon /> 导出
+            </Button>
+            <Button size="sm" variant="outline" className="text-destructive" onClick={openCleanup}>
+              <Trash2Icon /> 清理
             </Button>
           </div>
         </div>
@@ -1196,6 +1286,67 @@ export default function FindingsPage() {
             <Button onClick={submitDeepen} disabled={deepening || !deepenDescription.trim()}>
               {deepening && <Spinner data-icon="inline-start" />}
               创建深入意图
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* P15 一键清理：范围必须显式勾选（默认不选「全部」），并勾选确认才可提交。 */}
+      <Dialog open={cleanupOpen} onOpenChange={(open) => !cleaning && setCleanupOpen(open)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>清理漏洞</DialogTitle>
+            <DialogDescription>
+              删除会同时移除来源探索节点、复测记录与归并关系，且不可恢复。命中已归档/已软删任务时会整批拒绝（409），不会删一半。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2">
+              <span className="text-xs text-muted-foreground">清理范围</span>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="cleanup-scope"
+                  checked={cleanupScope === "selected"}
+                  disabled={selectedIds.size === 0}
+                  onChange={() => setCleanupScope("selected")}
+                />
+                清理勾选的 {selectedIds.size} 条
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="cleanup-scope"
+                  checked={cleanupScope === "filtered"}
+                  onChange={() => setCleanupScope("filtered")}
+                />
+                清理当前筛选结果
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="cleanup-scope"
+                  checked={cleanupScope === "all"}
+                  onChange={() => setCleanupScope("all")}
+                />
+                清理全部漏洞（危险）
+              </label>
+            </div>
+            <label className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
+              <Checkbox
+                checked={cleanupConfirmed}
+                onCheckedChange={(v) => setCleanupConfirmed(v === true)}
+                className="mt-0.5"
+              />
+              <span>我已知晓该操作不可恢复，确认按上述范围清理。</span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCleanupOpen(false)} disabled={cleaning}>
+              取消
+            </Button>
+            <Button variant="destructive" onClick={() => void doCleanup()} disabled={!cleanupConfirmed || cleaning}>
+              {cleaning ? "清理中…" : "确认清理"}
             </Button>
           </DialogFooter>
         </DialogContent>

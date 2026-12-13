@@ -1,0 +1,121 @@
+# Ghoul 容器沙箱叠加编排（P26，源自 RuoJi6/ARTEX@c556195 docker-compose.yml）。
+#
+# 默认**不启用**：主 docker-compose.yml 保持原生执行，不引入沙箱网段、Docker API 代理
+# 与透明网关。需要容器隔离时叠加本文件：
+#
+#   GHOUL_SANDBOX_MODE=docker docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
+#
+# 叠加后：
+#   - ghoul 额外接入 ghoul-sandbox 网段，容器内执行改由沙箱容器承载；
+#   - docker-socket-proxy 只把 Docker API 的只读子集暴露给主服务（不发布到宿主机）；
+#   - ghoul-gateway 持有 CAP_NET_ADMIN + host 网络，接管沙箱网段全部 TCP/DNS/UDP 出站。
+# 宿主机还需执行一次 scripts/ghoul-sandbox-firewall.sh 丢掉沙箱网桥到 :8787、
+# 内部网络与 169.254.169.254 的直连。
+
+services:
+  docker-socket-proxy:
+    image: ${GHOUL_IMAGE:-ghoul}:${GHOUL_TAG:-${ARTEX_TAG:-local}}
+    entrypoint: ["/app/ghoul"]
+    command: ["docker-proxy"]
+    environment:
+      TZ: Asia/Shanghai
+      GHOUL_DOCKER_PROXY_LISTEN: ":2375"
+      GHOUL_DOCKER_PROXY_SOCKET: "/var/run/docker.sock"
+      GHOUL_DOCKER_PROXY_TOKEN: ${GHOUL_DOCKER_PROXY_TOKEN:-}
+      GHOUL_HOST_DATA_DIR: ${GHOUL_HOST_DATA_DIR:-${PWD}/data}
+      GHOUL_SANDBOX_NETWORK: ${GHOUL_SANDBOX_NETWORK:-ghoul-sandbox}
+      GHOUL_SANDBOX_ALLOW_NET_RAW: ${GHOUL_SANDBOX_ALLOW_NET_RAW:-true}
+      GHOUL_SANDBOX_RUNTIME: ${GHOUL_SANDBOX_RUNTIME:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - ghoul-internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 -H \"X-Artex-Docker-Token: $${GHOUL_DOCKER_PROXY_TOKEN}\" http://127.0.0.1:2375/_ping >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    restart: unless-stopped
+
+  ghoul:
+    environment:
+      GHOUL_SANDBOX_MODE: ${GHOUL_SANDBOX_MODE:-docker}
+      GHOUL_DOCKER_HOST: ${GHOUL_DOCKER_HOST:-tcp://docker-socket-proxy:2375}
+      GHOUL_DOCKER_PROXY_TOKEN: ${GHOUL_DOCKER_PROXY_TOKEN:-}
+      GHOUL_SANDBOX_IMAGE: ${GHOUL_SANDBOX_IMAGE:-ghoul-sandbox:latest}
+      GHOUL_SANDBOX_NETWORK: ${GHOUL_SANDBOX_NETWORK:-ghoul-sandbox}
+      GHOUL_SANDBOX_RUNTIME: ${GHOUL_SANDBOX_RUNTIME:-}
+      # auto 自动探测沙箱网桥网关地址（如 http://172.30.0.1:8788），兼容 enable_icc=false
+      GHOUL_SANDBOX_PROXY_URL: ${GHOUL_SANDBOX_PROXY_URL:-auto}
+      GHOUL_HOST_DATA_DIR: ${GHOUL_HOST_DATA_DIR:-${PWD}/data}
+      GHOUL_SANDBOX_MEMORY_MB: ${GHOUL_SANDBOX_MEMORY_MB:-2048}
+      GHOUL_SANDBOX_CPUS: ${GHOUL_SANDBOX_CPUS:-2}
+      GHOUL_SANDBOX_PIDS_LIMIT: ${GHOUL_SANDBOX_PIDS_LIMIT:-256}
+      GHOUL_SANDBOX_SHM_MB: ${GHOUL_SANDBOX_SHM_MB:-512}
+      GHOUL_SANDBOX_AUTO_STOP: ${GHOUL_SANDBOX_AUTO_STOP:-true}
+      GHOUL_SANDBOX_SESSION_IDLE_MIN: ${GHOUL_SANDBOX_SESSION_IDLE_MIN:-20}
+      GHOUL_SANDBOX_ALLOW_NET_RAW: ${GHOUL_SANDBOX_ALLOW_NET_RAW:-true}
+      GHOUL_PROXY_BLOCK_PRIVATE: ${GHOUL_PROXY_BLOCK_PRIVATE:-false}
+      GHOUL_SANDBOX_TRANSPARENT: ${GHOUL_SANDBOX_TRANSPARENT:-true}
+      GHOUL_SANDBOX_DNS: ${GHOUL_SANDBOX_DNS:-}
+      GHOUL_GATEWAY_TOKEN: ${GHOUL_GATEWAY_TOKEN:-}
+    networks:
+      - ghoul-internal
+      # 直接接入 ghoul-sandbox 二层网段以消除网桥 SNAT，让抓包代理拿到真实沙箱容器源 IP。
+      - ghoul-sandbox
+
+  # 独立透明代理网关：仅本容器持有 CAP_NET_ADMIN，接管沙箱网桥的全部 TCP/DNS/UDP 流量
+  # 并阻断直连外网 NAT；沙箱容器继续保持非 root + CapDrop: ALL。
+  ghoul-gateway:
+    image: ${GHOUL_GATEWAY_IMAGE:-ghoul-gateway}:${GHOUL_TAG:-${ARTEX_TAG:-local}}
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    depends_on:
+      ghoul:
+        condition: service_started
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TZ: Asia/Shanghai
+      GHOUL_GATEWAY_CONTROL_URL: http://127.0.0.1:8787
+      GHOUL_GATEWAY_MITM_ADDR: 127.0.0.1:8788
+      GHOUL_GATEWAY_TOKEN: ${GHOUL_GATEWAY_TOKEN:-}
+      GHOUL_GATEWAY_MODE: ${GHOUL_GATEWAY_MODE:-tun}
+      GHOUL_SANDBOX_SUBNET: ${GHOUL_SANDBOX_SUBNET:-172.30.0.0/16}
+      GHOUL_SANDBOX_GATEWAY: ${GHOUL_SANDBOX_GATEWAY:-172.30.0.1}
+      GHOUL_GATEWAY_TCP_PORT: ${GHOUL_GATEWAY_TCP_PORT:-15001}
+      GHOUL_GATEWAY_UDP_PORT: ${GHOUL_GATEWAY_UDP_PORT:-15002}
+      GHOUL_GATEWAY_DNS_PORT: ${GHOUL_GATEWAY_DNS_PORT:-15053}
+      GHOUL_GATEWAY_APPLY_IPTABLES: ${GHOUL_GATEWAY_APPLY_IPTABLES:-true}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    mem_limit: 256m
+    pids_limit: 128
+    restart: unless-stopped
+
+networks:
+  ghoul-internal:
+    name: ${GHOUL_INTERNAL_NETWORK:-ghoul-internal}
+    driver: bridge
+  ghoul-sandbox:
+    name: ${GHOUL_SANDBOX_NETWORK:-ghoul-sandbox}
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${GHOUL_SANDBOX_SUBNET:-172.30.0.0/16}
+          gateway: ${GHOUL_SANDBOX_GATEWAY:-172.30.0.1}
+    driver_opts:
+      # 关闭沙箱容器间互通，防止被反制的任务容器横向攻击其他任务容器。
+      com.docker.network.bridge.enable_icc: "false"

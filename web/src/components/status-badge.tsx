@@ -12,13 +12,17 @@ export function StatusBadge({
   value,
   dot = false,
   className,
+  // P10（RuoJi6/ARTEX@c556195）：timeout 终态下区分「无成果止损」与普通超时。
+  stopReason,
 }: {
   domain: StatusDomain;
   value: string;
   dot?: boolean;
   className?: string;
+  stopReason?: string;
 }) {
   const meta = statusMeta(domain, value);
+  const label = domain === "task" && value === "timeout" && stopReason === "no_result" ? "无成果止损" : meta.label;
   return (
     <span
       className={cn(
@@ -30,7 +34,7 @@ export function StatusBadge({
       {dot && (
         <span className={cn("size-1.5 rounded-full", toneDot[meta.tone])} />
       )}
-      {meta.label}
+      {label}
     </span>
   );
 }

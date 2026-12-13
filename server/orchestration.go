@@ -90,6 +90,9 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolListLLMProfiles(),
 		s.toolSpawnTask(),
 		s.toolPauseTask(),
+		s.toolResumeTask(),
+		s.toolSetTaskGoals(),
+		s.toolAddTaskIntent(),
 		s.toolGetTaskGraph(),
 		s.toolListTaskFindings(),
 		s.toolAddHint(),
@@ -97,6 +100,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolListWorkerTraces(),
 		s.toolSearchWorkerTraces(),
 		s.toolGetTaskNodeDetail(),
+		s.toolReadTaskFile(),
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
@@ -272,8 +276,12 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "可选：任务级超时(秒)。到点后触发优雅收尾并进入 timeout 终态；留空或 0 = 不限时"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "可选：planner 心跳触发间隔(秒)。距上轮规划结束/任务开始满该值且期间无触发 → 触发一轮规划(兜底死锁 + 唤醒去监督飞行中的 worker)。留空或 0 = 默认 600(10min)；"},
 			"seed_first_intent":      map[string]any{"type": "boolean", "description": "可选：对于简单任务可开启，创建时直接下发一条种子意图(内容=描述+目标)让 worker 免等首轮 planner 直接开跑测试；默认 false(走标准先规划再执行)。"},
+			"no_result_seconds":      map[string]any{"type": "integer", "description": "可选：累计实际运行这些秒后仅检查一次，不足达标漏洞数时停止。0=关闭，正数最低60秒；暂停和排队不计时"},
+			"no_result_min_findings": map[string]any{"type": "integer", "description": "无成果止损最少独立漏洞数，默认1；误报不计"},
+			"no_result_min_severity": map[string]any{"type": "string", "enum": []string{"", "low", "medium", "high", "critical"}, "description": "计数的最低漏洞等级（含以上），空=不限"},
+			"attachments":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要从当前对话工作区附带到新任务工作区(/workspace/uploads/)的文件路径列表，如 [\"uploads/targets.txt\"]。"},
 		}, "description", "goal"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Description          string          `json:"description"`
 				Goal                 string          `json:"goal"`
@@ -283,6 +291,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				TimeoutSeconds       int             `json:"timeout_seconds"`
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
+				NoResultSeconds      int             `json:"no_result_seconds"`
+				NoResultMinFindings  int             `json:"no_result_min_findings"`
+				NoResultMinSeverity  string          `json:"no_result_min_severity"`
+				// P26：从当前对话工作区附带到新任务工作区的文件（相对会话根）。
+				Attachments []string `json:"attachments"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
@@ -332,6 +345,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
+				NoResultSeconds:      a.NoResultSeconds,
+				NoResultMinFindings:  a.NoResultMinFindings,
+				NoResultMinSeverity:  a.NoResultMinSeverity,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -340,6 +356,18 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				t.ParentRef = a.ParentRef
 				if id, e := strconv.ParseInt(t.ID, 10, 64); e == nil {
 					_ = s.m.PG().SetParentRef(id, a.ParentRef)
+				}
+			}
+			// P26（RuoJi6/ARTEX@c556195 server/orchestration.go）：从会话里 spawn 的任务，
+			// 把本轮附件搬进任务工作目录并把描述/目标里的引用改写为任务内路径。
+			if sessID := agent.RunInfoFrom(ctx).SessionID; sessID != "" {
+				newDesc, newGoal, copied := transferSessionAttachmentsToTask(s.m.dir, sessID, t.ID, a.Attachments, a.Description, a.Goal)
+				if copied > 0 {
+					a.Description, a.Goal = newDesc, newGoal
+					t.Description, t.Goal = newDesc, newGoal
+					if id, e := strconv.ParseInt(t.ID, 10, 64); e == nil && s.m.pg != nil {
+						_, _ = s.m.pg.Exec(`UPDATE tasks SET description=$2, goal=$3 WHERE id=$1`, id, newDesc, newGoal)
+					}
 				}
 			}
 			// 共享的建后流程,与 HTTP 建任务(server.go createTask)复用同一段 launchTask:
@@ -366,6 +394,75 @@ func (s *Server) toolPauseTask() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			return actool.Text("task paused: " + a.TaskID), nil
+		})
+}
+
+// resume_task：恢复暂停任务，或原地重开仍有未完成目标/待执行意图的终态任务。
+// Ported from RuoJi6/ARTEX@c556195 server/orchestration.go。
+func (s *Server) toolResumeTask() actool.CoreTool {
+	return wrTool("resume_task",
+		"恢复已暂停的任务，或原地重新打开已结束(done/failed/timeout)且仍有未完成目标或待执行(open)意图的任务继续运行（保留已有探索图、发现与 frontier，不新建重复任务）。当用户要求继续/重开已有任务时，优先使用本工具（或 set_task_goals / add_task_intent），不要用 spawn_task 另起重复任务。",
+		objSchema(map[string]any{"task_id": strParam("要恢复/重新打开的任务 id；在任务内主 Agent 对话中可省略（默认当前任务）")}),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID string `json:"task_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			rawID := strings.TrimSpace(a.TaskID)
+			if info := agent.RunInfoFrom(ctx); info.TaskID > 0 {
+				curID := strconv.FormatInt(info.TaskID, 10)
+				if rawID == "" {
+					rawID = curID
+				} else if canon, ok := canonicalTaskID(rawID); !ok || canon != curID {
+					return actool.Errorf(fmt.Sprintf("当前在任务 #%s 上下文中，只能恢复当前任务", curID)), nil
+				}
+			}
+			if rawID == "" {
+				return actool.Errorf("task_id 为必填"), nil
+			}
+			t, ok := s.m.Task(rawID)
+			if !ok {
+				return actool.Errorf("task 不存在: " + rawID), nil
+			}
+			res, err := s.resumeOrReopenTask(t, agent.AbortPausedByOrchestrator)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return jsonResult(map[string]any{"task_id": t.ID, "status": res.Status, "queued": res.Queued})
+		})
+}
+
+// set_task_goals：给指定任务新增目标并自动复活任务（保留图谱与发现）。
+// Ported from RuoJi6/ARTEX@c556195 server/orchestration.go。
+func (s *Server) toolSetTaskGoals() actool.CoreTool {
+	return wrTool("set_task_goals",
+		"给指定任务新增探索目标(goal)，写入任务图并自动把已完成/暂停的任务拉回运行态继续规划执行（保留已有图谱与发现，无需另起新任务）。当用户要求继续/重开已有任务时优先用本工具。",
+		objSchema(map[string]any{
+			"task_id":   strParam("任务 id"),
+			"goals":     map[string]any{"type": "array", "description": "要新增的目标数组，每个元素：text（必填）+ vulnclass（可选）", "items": objSchema(map[string]any{"text": strParam("一个独立可验证的最终目标"), "vulnclass": strParam("可选：对应漏洞类，如 SQLi/IDOR")}, "text")},
+			"text":      strParam("[单条] 一个独立可验证的最终目标"),
+			"vulnclass": strParam("[单条] 对应漏洞类(若明确)，如 SQLi/IDOR"),
+		}, "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)
+		})
+}
+
+// add_task_intent：直接下发意图到目标任务 frontier 并自动复活任务。
+// Ported from RuoJi6/ARTEX@c556195 server/orchestration.go。
+func (s *Server) toolAddTaskIntent() actool.CoreTool {
+	return wrTool("add_task_intent",
+		"给指定任务直接下发探索意图(intent)写入 frontier，并自动把已完成/暂停的任务拉回运行态让 worker 领取执行（保留已有图谱与发现，无需另起新任务）。",
+		objSchema(map[string]any{
+			"task_id":    strParam("任务 id"),
+			"intents":    map[string]any{"type": "array", "description": "要新增的探索方向数组，每个元素字段同顶层（summary/asset_ids/parent_ids/priority）", "items": objSchema(map[string]any{"summary": strParam("探索方向摘要"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "priority": map[string]any{"type": "integer"}}, "summary")},
+			"summary":    strParam("[单条] 一句话描述这个探索方向：做什么+为什么"),
+			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "目标资产 id（可选）"},
+			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点节点 id（可选；顶层全新方向请留空）"},
+			"priority":   map[string]any{"type": "integer", "description": "优先级 0-10，默认 5"},
+		}, "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			return s.delegateToTask(ctx, in, (*agent.ToolSet).AddIntentTool)
 		})
 }
 
@@ -515,6 +612,8 @@ func (s *Server) seedOrchestrationTools() {
 	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
+	s.seedReopenToolBindings()
+	s.reseedReopenPrompt()
 	s.seedPlannerDefaultBindings()
 	s.seedPlannerListAssetsBinding()
 	s.seedCompanyScopeRebind()
@@ -1000,6 +1099,56 @@ func (s *Server) seedWorkerReadbackRebind() {
 	}); err != nil {
 		log.Printf("[worker] 回看/详情工具补绑失败: %v", err)
 		return // 出错则不落 flag，下次启动重试
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedReopenToolBindings 一次性把 resume_task / set_task_goals / add_task_intent
+// 绑给 auto+mainagent（老库里这三行 seed 时还不存在；新库走 seedOrchestrationTools
+// 的默认绑定）。Ported from RuoJi6/ARTEX@c556195 server/orchestration.go。
+// reseedReopenPrompt 一次性把 auto/mainagent 提示词刷成含 resume_task 的新默认，
+// 让「原地继续优先于新建任务」成为默认行为（旧库提示词里没有这段）。
+// Ported from RuoJi6/ARTEX@c556195 server/orchestration.go。
+func (s *Server) reseedReopenPrompt() {
+	const flag = "reopen_prompt_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	seeds := agent.BuiltinPromptSeeds()
+	for _, key := range []string{"auto", "mainagent"} {
+		tmpl := seeds[key]
+		if tmpl == "" {
+			continue
+		}
+		a, err := s.m.pg.GetAgentByKey(key)
+		if err != nil || a == nil {
+			continue
+		}
+		cur, err := s.m.pg.CurrentPrompt(a.ID)
+		if err != nil || cur == tmpl {
+			continue
+		}
+		if strings.Contains(cur, "resume_task") {
+			continue // 用户/旧迁移已包含原地继续指引,不覆盖
+		}
+		if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+			log.Printf("[prompts] %s 提示词重刷(原地继续)失败: %v", key, err)
+		}
+	}
+}
+
+func (s *Server) seedReopenToolBindings() {
+	const flag = "reopen_tools_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	names := []string{"resume_task", "set_task_goals", "add_task_intent"}
+	for _, agentKey := range []string{"auto", "mainagent"} {
+		if err := s.m.pg.AddAgentToToolBinding(agentKey, names); err != nil {
+			log.Printf("[tools] 原地继续工具绑定失败(%s): %v", agentKey, err)
+			return
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

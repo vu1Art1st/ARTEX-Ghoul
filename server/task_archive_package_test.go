@@ -4,8 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 
 	pgdb "github.com/Autumn-27/artex/db"
@@ -252,5 +255,62 @@ func TestTaskArchivePackageRejectsTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape.txt")); !os.IsNotExist(err) {
 		t.Fatalf("traversal wrote outside destination: %v", err)
+	}
+}
+
+// Ported from RuoJi6/ARTEX@c556195 server/task_archive_package.go
+func TestUnsupportedArchiveEntryKind(t *testing.T) {
+	cases := []struct {
+		mode fs.FileMode
+		want string
+	}{
+		{fs.ModeSymlink, "符号链接"},
+		{fs.ModeSocket, "Unix socket"},
+		{fs.ModeNamedPipe, "命名管道"},
+		{fs.ModeDevice, "设备文件"},
+	}
+	for _, tc := range cases {
+		if got := unsupportedArchiveEntryKind(tc.mode); got != tc.want {
+			t.Errorf("unsupportedArchiveEntryKind(%v) = %q, want %q", tc.mode, got, tc.want)
+		}
+	}
+	if got := unsupportedArchiveEntryKind(fs.ModeCharDevice); got == "" {
+		t.Error("char device must still produce a description")
+	}
+}
+
+// A FIFO in the work tree must not break (or block) the archive: only regular
+// files and directories are archived. Ported from RuoJi6/ARTEX@c556195.
+func TestTaskArchivePackageSkipsFIFO(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mkfifo unavailable on windows")
+	}
+	dataDir := t.TempDir()
+	payload := filepath.Join(dataDir, "payload")
+	if err := os.MkdirAll(payload, archiveDirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payload, "keep.txt"), []byte("keep me"), archiveFileMode); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(payload, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+	archivePath := filepath.Join(dataDir, "archive.tar.zst")
+	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 43}
+	_, _, checksum, err := writeTaskArchivePackage(archivePath, payload, snapshot)
+	if err != nil {
+		t.Fatalf("archive should skip FIFO, not fail: %v", err)
+	}
+	extracted := filepath.Join(dataDir, "restore")
+	if err := extractTaskArchivePackage(archivePath, checksum, extracted); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(extracted, "keep.txt")); err != nil || string(got) != "keep me" {
+		t.Fatalf("regular file not archived: got=%q err=%v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(extracted, "pipe")); !os.IsNotExist(err) {
+		t.Fatalf("fifo should have been skipped, but pipe exists: %v", err)
 	}
 }

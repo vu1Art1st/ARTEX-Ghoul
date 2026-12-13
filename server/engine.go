@@ -119,6 +119,8 @@ type Engine struct {
 	// waits for all goroutines, then releases every task-level Engine reference.
 	runtimeMu sync.Mutex
 	runtimes  map[string]*taskRuntime
+	// workerSets: taskID -> *taskWorkerSet, live worker loops (P8 hot reconcile).
+	workerSets sync.Map
 
 	// per-task execution context: each planner.Plan / worker.Execute runs under it,
 	// so pausing can CANCEL an in-flight run (not just skip the next one). Recreated
@@ -913,7 +915,6 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
-	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -924,14 +925,13 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 1+workers)
+	rt := e.registerTaskRoutines(ctx, t.ID, 1)
 	e.deleteMu.RUnlock()
 	e.touch(t.ID)
+	// P8：worker 数量取任务级 worker_count（0=跟随全局），每个槽位独立循环，
+	// 之后可在不重启任务的情况下增/缩容。
+	e.startWorkers(ctx, t, rt)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
-	for i := 0; i < workers; i++ {
-		name := fmt.Sprintf("work#%d", i+1)
-		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
-	}
 	e.startDeadlineCoordinator(ctx, t) // 任务级超时定时器(仅 timeout>0;去重)
 	// 仅在「完全没有活动意图(open+running)」时才 kick 首轮规划。带种子意图的任务:种子已
 	// 是 open,或已被上面刚起的 worker 抢先 claim 成 running——两种都算「有活干」,一律跳过
@@ -1085,6 +1085,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		}
 		defer e.decInflight(t.ID)
+		if err := e.m.StartTaskRunSegment(t.ID); err != nil { // P10：累计实际运行时长
+			log.Printf("[runtime] task %s start segment failed: %v", t.ID, err)
+		}
 		e.stampFirstRun(t) // 首次真正规划 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 		e.touch(t.ID)
 		emit := func(r db.Activity) { e.emitActivity(t, r) }
@@ -1165,12 +1168,18 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	}
 }
 
-func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
+func (e *Engine) workerLoop(ctx context.Context, t *Task, slot *workerLoopSlot) {
+	name := slot.name
+	defer e.finishWorkerSlot(t.ID, slot)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
+		}
+		// 缩容：已退休槽位不再领新意图；正在跑的意图会先跑完再回到这里退出。
+		if slot.retired.Load() {
+			return
 		}
 		// 多模型池：每个 work#N 槽位用自己绑定的 runtime。
 		worker := e.workerSnapshotFor(t, name)
@@ -1243,6 +1252,9 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker
 // cannot observe quiescence between the LLM return and the final DB writes.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
 	hasChatMessage := message != ""
+	if err := e.m.StartTaskRunSegment(t.ID); err != nil { // P10：累计实际运行时长
+		log.Printf("[runtime] task %s start segment failed: %v", t.ID, err)
+	}
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
 	emit := func(r db.Activity) { e.emitActivity(t, r) }

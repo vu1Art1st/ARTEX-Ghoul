@@ -18,11 +18,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/hosttools"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/httpidentity"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
@@ -34,6 +37,13 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+)
+
+// Runtime behavior switches (default on). Stored as settings so the UI can flip
+// them without a redeploy; the GHOUL_* environment variables still win.
+const (
+	settingRuntimeHTTPIdentity = "runtime.http_identity"
+	settingRuntimeToolGuard    = "runtime.tool_guard"
 )
 
 // BuildVersion is the backend application version, injected from cmd/ghoul at
@@ -48,20 +58,24 @@ type Server struct {
 	engine *Engine
 	ctx    context.Context
 
-	skillDir  string              // root directory for skill subdirectories
-	jwtKey    []byte              // HS256 signing key loaded from / generated into dataDir/jwt.key
-	stage     *stagepkg.Manager   // 受管文件投递暂存(F13,见 stage.go);nil = 降级关闭
-	sessReg   *session.Registry   // 立足点会话注册表(期 1a,见 session.go);nil = DB 未就绪
-	sessStore *db.SessionStore    // 会话落库访问层(secret AES-GCM,密钥由 jwtKey 派生)
-	credStore *db.CredentialStore // 凭据落库访问层(期 2,secret AES-GCM,与 sessions 不同域标签)
-	reverse   *PenelopeHandler    // 反弹 shell handler(期 5,见 reverse.go);nil = DB 未就绪
-	tunnels   *tunnel.Manager     // 多层代理隧道(期 3a,见 tunnel.go);nil = DB 未就绪
-	basicAuth basicAuthGate
-	vulnIntel *vulnIntelService
-	c2        *c2Service
-	shared    *shared.Service
-	installer *hosttools.Installer
-	jobs      hosttools.JobRunner
+	skillDir string // root directory for skill subdirectories
+	dataDir  string // runtime data directory (sandbox/P26 needs it)
+	// P26（RuoJi6/ARTEX@c556195 server/gateway_api.go）：进程内透明网关句柄，
+	// 仅在设置了 GHOUL_EMBEDDED_TRANSPARENT_* 时非空，停机时关闭。
+	embeddedGW *traffic.TransparentGateway
+	jwtKey     []byte              // HS256 signing key loaded from / generated into dataDir/jwt.key
+	stage      *stagepkg.Manager   // 受管文件投递暂存(F13,见 stage.go);nil = 降级关闭
+	sessReg    *session.Registry   // 立足点会话注册表(期 1a,见 session.go);nil = DB 未就绪
+	sessStore  *db.SessionStore    // 会话落库访问层(secret AES-GCM,密钥由 jwtKey 派生)
+	credStore  *db.CredentialStore // 凭据落库访问层(期 2,secret AES-GCM,与 sessions 不同域标签)
+	reverse    *PenelopeHandler    // 反弹 shell handler(期 5,见 reverse.go);nil = DB 未就绪
+	tunnels    *tunnel.Manager     // 多层代理隧道(期 3a,见 tunnel.go);nil = DB 未就绪
+	basicAuth  basicAuthGate
+	vulnIntel  *vulnIntelService
+	c2         *c2Service
+	shared     *shared.Service
+	installer  *hosttools.Installer
+	jobs       hosttools.JobRunner
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -71,6 +85,12 @@ type Server struct {
 	// ssJobMu bounds ScopeSentry background sync concurrency and resume ownership.
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go.
 	ssJobMu sync.Mutex
+
+	// P19（RuoJi6/ARTEX@c556195 server/mcp_server.go）：MCP 服务端状态。
+	// mcpCreateMu 串行化「限额检查 + 建任务」，避免同一令牌的并发请求都按同一份计数通过。
+	mcpCreateMu sync.Mutex
+	// mcpStoreOverride 仅供测试注入内存/桩存储；生产始终走 s.m.pg。
+	mcpStoreOverride mcpStore
 
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
@@ -166,7 +186,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -195,9 +215,16 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 	}
 	if m.pg != nil {
+		// Ported from RuoJi6/ARTEX@c556195: the UA identity and the per-command
+		// resource guard are runtime switches (default on). The environment
+		// variables GHOUL_HTTP_IDENTITY / GHOUL_TOOL_GUARD still take precedence.
+		httpidentity.SetEnabledProvider(func() bool { return m.pg.GetBool(settingRuntimeHTTPIdentity, true) })
+		toolguard.SetEnabledProvider(func() bool { return m.pg.GetBool(settingRuntimeToolGuard, true) })
 		if err := s.basicAuth.load(m.pg); err != nil {
 			log.Printf("[auth] HTTP Basic Auth 配置加载失败，已保持关闭: %v", err)
 		}
+		// P17 审批页旁路问答的保留策略：只清「审批已终结且超过保留期」的历史。
+		s.startApprovalSideRetention(ctx)
 		s.vulnIntel = newVulnIntelService(m.pg, dataDir)
 		s.vulnIntel.wireAgentTools()
 		go s.vulnIntel.Run(ctx)
@@ -305,6 +332,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedReverseTools()
 		s.initTunnels(dataDir) // 期 3a:chisel/suo5 受管隧道 + 健康巡检
 		s.seedTunnelTools()
+		// P26（RuoJi6/ARTEX@c556195 server/server.go）：装配容器沙箱管理器、应用设置页
+		// 覆盖项、按需启动进程内透明网关；默认 mode=local 时只记一行日志。
+		s.initSandbox()
 		if err := m.pg.RecoverInterruptedFindingMergeJobs(ctx); err != nil {
 			log.Printf("[finding-merger] 恢复中断任务失败: %v", err)
 		}
@@ -793,6 +823,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/task-templates/{id}", s.pgDeleteTaskTemplate)
 	mux.HandleFunc("GET /api/tasks/{id}", s.getTask)
 	mux.HandleFunc("PATCH /api/tasks/{id}", s.updateTaskMetadata)
+	// P11（RuoJi6/ARTEX@c556195）：只读任务文件浏览器。所有访问都在 os.Root 内，
+	// 任务根软链接/路径穿越一律拒绝；GET 语义，无写入面。
+	mux.HandleFunc("GET /api/tasks/{id}/files", s.taskFilesList)
+	mux.HandleFunc("GET /api/tasks/{id}/files/all", s.taskFilesAll)
+	mux.HandleFunc("GET /api/tasks/{id}/files/read", s.taskFilesServe)
+	mux.HandleFunc("GET /api/tasks/{id}/files/download", s.taskFilesServe)
+	mux.HandleFunc("GET /api/tasks/{id}/files/preview", s.taskFilesServe)
+	mux.HandleFunc("GET /api/tasks/{id}/files/archive", s.taskFilesArchive)
 	mux.HandleFunc("PATCH /api/tasks/{id}/category", s.updateTaskCategory)
 	// 任务级资产拦截/允许规则
 	mux.HandleFunc("GET /api/tasks/{id}/intercept-rules", s.taskInterceptListRules)
@@ -870,6 +908,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
 	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
+	// P9（RuoJi6/ARTEX@c556195）：原地恢复/重开——暂停任务恢复，或终态任务在仍有
+	// 未完成目标/待执行意图时重新打开，保留探索图与发现，不新建重复任务。
+	mux.HandleFunc("POST /api/tasks/{id}/resume", s.resumeTaskHTTP)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go（B5）：交接只读管理视图
@@ -919,6 +960,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
+	// P15（RuoJi6/ARTEX@c556195）：漏洞一键清理——必须显式 scope（selected/all/filtered），
+	// 原子删除并与证据写锁串行；命中归档/软删任务整批 409，前端二次确认。
+	mux.HandleFunc("DELETE /api/exploration/findings", s.deleteFindings)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 	mux.HandleFunc("GET /api/exploration/finding-cases", s.listFindingCases)
 	mux.HandleFunc("POST /api/exploration/finding-cases", s.mergeFindingCase)
@@ -965,6 +1009,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/records/tasks", s.pgLLMTasks)
 	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // 按模型聚合本任务 token 用量
 	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
+	// P26（RuoJi6/ARTEX@c556195 server/server.go）：容器沙箱、出口黑名单与透明网关。
+	mux.HandleFunc("GET /api/sandbox/status", s.sandboxStatus)
+	mux.HandleFunc("PUT /api/sandbox/settings", s.updateSandboxSettings)
+	mux.HandleFunc("POST /api/sandbox/prune", s.pruneSandboxContainers)
+	mux.HandleFunc("GET /api/sandbox/containers/{scope}/{id}", s.getSandboxContainer)
+	mux.HandleFunc("POST /api/sandbox/containers/{scope}/{id}/start", s.startSandboxContainer)
+	mux.HandleFunc("POST /api/sandbox/containers/{scope}/{id}/stop", s.stopSandboxContainer)
+	mux.HandleFunc("POST /api/sandbox/containers/{scope}/{id}/recreate", s.recreateSandboxContainer)
+	mux.HandleFunc("DELETE /api/sandbox/containers/{scope}/{id}", s.removeSandboxContainer)
+	mux.HandleFunc("GET /api/tasks/{id}/sandbox", s.getTaskSandbox)
+	mux.HandleFunc("POST /api/tasks/{id}/sandbox/start", s.startTaskSandbox)
+	mux.HandleFunc("POST /api/tasks/{id}/sandbox/stop", s.stopTaskSandbox)
+	mux.HandleFunc("POST /api/tasks/{id}/sandbox/recreate", s.recreateTaskSandbox)
+	mux.HandleFunc("GET /api/proxy/blacklist", s.getEgressBlacklist)
+	mux.HandleFunc("PUT /api/proxy/blacklist/settings", s.updateEgressBlacklistSettings)
+	mux.HandleFunc("POST /api/proxy/blacklist/rules", s.createEgressBlacklistRule)
+	mux.HandleFunc("PUT /api/proxy/blacklist/rules/{id}", s.updateEgressBlacklistRule)
+	mux.HandleFunc("DELETE /api/proxy/blacklist/rules/{id}", s.deleteEgressBlacklistRule)
+	mux.HandleFunc("DELETE /api/proxy/blacklist/events", s.clearEgressBlockEvents)
+	mux.HandleFunc("PUT /api/proxy/gateway/settings", s.updateGatewaySettings)
+	mux.HandleFunc("GET /api/internal/gateway/policy", s.getGatewayPolicy)
+	mux.HandleFunc("POST /api/internal/gateway/events", s.postGatewayEvents)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("POST /api/settings/proxy/test", s.proxyTest)
@@ -1122,6 +1188,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/asset-intercept/rules/{id}/toggle", s.assetInterceptToggleRule)
 
 	mux.HandleFunc("GET /api/intercept/pending", s.interceptListPending)
+	// P18（RuoJi6/ARTEX@c556195）：审批列表轻量轮询——只读计数/待审 agent 名，
+	// 不加载 tool_input 与历史行；前端隐藏页签时停止轮询。
+	mux.HandleFunc("GET /api/intercept/pending/summary", s.interceptPendingSummary)
 	mux.HandleFunc("GET /api/intercept/pending/{id}", s.interceptGetOne)
 	mux.HandleFunc("POST /api/intercept/pending/{id}/decide", s.interceptDecide)
 	mux.HandleFunc("GET /api/intercept/history", s.interceptHistory)
@@ -1158,6 +1227,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/stage/{token}", s.stageDelete)
 	// 期 4:被动侦察发现的未授权网段,人工批准后才扩 scope
 	mux.HandleFunc("GET /api/tasks/{id}/pending-scope", s.pendingScopeList)
+	// P21（RuoJi6/ARTEX@c556195）：一键备份/恢复。导出常开；恢复需 GHOUL_RESTORE=on
+	// 且请求带 confirm=restore（见 system_backup_gate.go）。
+	mux.HandleFunc("GET /api/system/backup/status", s.backupStatus)
+	mux.HandleFunc("GET /api/system/backup/export", s.backupExport)
+	mux.HandleFunc("HEAD /api/system/backup/export", s.backupExport)
+	mux.HandleFunc("POST /api/system/backup/restore", s.gateBackupRestore)
+	// P19（RuoJi6/ARTEX@c556195）：MCP 服务端管理面（JWT + 可选 Basic Auth，与其它 /api 一致）。
+	mux.HandleFunc("GET /api/mcp-server/settings", s.getMCPServerSettings)
+	mux.HandleFunc("PUT /api/mcp-server/settings", s.putMCPServerSettings)
+	mux.HandleFunc("GET /api/mcp-server/tokens", s.listMCPServerTokens)
+	mux.HandleFunc("POST /api/mcp-server/tokens", s.createMCPServerToken)
+	mux.HandleFunc("POST /api/mcp-server/tokens/{id}/revoke", s.revokeMCPServerToken)
+	mux.HandleFunc("DELETE /api/mcp-server/tokens/{id}", s.deleteMCPServerToken)
+	mux.HandleFunc("GET /api/mcp-server/audit", s.listMCPServerAudit)
 	mux.HandleFunc("POST /api/pending-scope/{id}/decide", s.pendingScopeDecide)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
@@ -1169,7 +1252,12 @@ func (s *Server) Handler() http.Handler {
 	// 受管暂存下载面(F13):目标机 curl/wget 直取,无 JWT,靠随机 token + 一致性 404。
 	root.HandleFunc("GET /s/{token}/{name}", s.stageDownload)
 	root.Handle("/", s.webuiHandler())
-	return s.requireBasicAuth(root)
+	// /mcp 有意放在 Basic Auth 门之外：外部 MCP 客户端只有一个 Authorization 头，
+	// 里面装的是访问令牌，无法同时满足 Basic 凭证；该端点只认访问令牌。
+	top := http.NewServeMux()
+	top.HandleFunc(mcpEndpointPath, s.serveMCP)
+	top.Handle("/", s.requireBasicAuth(root))
+	return top
 }
 
 // --- handlers ---
@@ -1264,19 +1352,162 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	paged := listPageRequested(q)
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	query := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	if statusFilter == "all" {
+		statusFilter = ""
+	}
+	categoryFilter := strings.TrimSpace(q.Get("category"))
+	if categoryFilter == "all" {
+		categoryFilter = ""
+	}
+	sortField := strings.TrimSpace(q.Get("sort"))
+	if sortField == "" {
+		sortField = "id"
+	}
+	sortDir := strings.ToLower(strings.TrimSpace(q.Get("direction")))
+	if sortDir == "" {
+		sortDir = strings.ToLower(strings.TrimSpace(q.Get("order")))
+	}
+	if sortDir != "asc" {
+		sortDir = "desc"
+	}
+
 	active := ""
 	if t := s.m.ActiveTask(); t != nil {
 		active = t.ID
 	}
 	list := s.m.List()
+	allTotal := len(list)
+	statusCounts := make(map[string]int, 7)
+	nowUnix := time.Now().Unix()
+
+	type taskEntry struct {
+		task      *Task
+		lifecycle taskLifecycleState
+		status    string
+		duration  int64
+		liveAct   int64
+	}
+	filtered := make([]taskEntry, 0, len(list))
+	for _, t := range list {
+		lc := t.lifecycleSnapshot()
+		st := s.resolvedTaskStatusFromSnapshot(t, lc)
+		statusCounts[st]++
+		if statusFilter != "" && st != statusFilter {
+			continue
+		}
+		if categoryFilter == "uncategorized" {
+			if lc.CategoryID != nil {
+				continue
+			}
+		} else if categoryFilter != "" {
+			if lc.CategoryID == nil || strconv.FormatInt(*lc.CategoryID, 10) != categoryFilter {
+				continue
+			}
+		}
+		if query != "" {
+			if !strings.Contains(strings.ToLower(lc.Name), query) &&
+				!strings.Contains(strings.ToLower(lc.CategoryName), query) &&
+				!strings.Contains(strings.ToLower(t.Description), query) &&
+				!strings.Contains(strings.ToLower(t.Goal), query) &&
+				!strings.Contains(strings.ToLower(t.ID), query) {
+				continue
+			}
+		}
+		filtered = append(filtered, taskEntry{
+			task:      t,
+			lifecycle: lc,
+			status:    st,
+			duration:  taskRunSeconds(lc.ActiveRunSeconds, lc.RunSegmentStartedAt, nowUnix, st, lc.Paused, lc.Queued),
+			liveAct:   s.engine.LastActivity(t.ID),
+		})
+	}
+
+	// Ported from RuoJi6/ARTEX@c556195 server/server.go：置顶优先，再按 sort 字段排序，
+	// 同值回退 id，保证分页稳定不重叠。
+	sort.Slice(filtered, func(i, j int) bool {
+		a, b := filtered[i], filtered[j]
+		if sortField != "activity" {
+			aPinned, bPinned := a.lifecycle.PinnedAt > 0, b.lifecycle.PinnedAt > 0
+			if aPinned != bPinned {
+				return aPinned
+			}
+			if aPinned && a.lifecycle.PinnedAt != b.lifecycle.PinnedAt {
+				return a.lifecycle.PinnedAt > b.lifecycle.PinnedAt
+			}
+		}
+		var cmp int
+		switch sortField {
+		case "created":
+			if a.task.CreatedAt < b.task.CreatedAt {
+				cmp = -1
+			} else if a.task.CreatedAt > b.task.CreatedAt {
+				cmp = 1
+			}
+		case "duration":
+			if a.duration < b.duration {
+				cmp = -1
+			} else if a.duration > b.duration {
+				cmp = 1
+			}
+		case "status":
+			cmp = taskStatusSortRank[a.status] - taskStatusSortRank[b.status]
+		case "activity":
+			aa := a.liveAct
+			if aa == 0 {
+				aa = a.task.CreatedAt
+			}
+			bb := b.liveAct
+			if bb == 0 {
+				bb = b.task.CreatedAt
+			}
+			if aa < bb {
+				cmp = -1
+			} else if aa > bb {
+				cmp = 1
+			}
+		default:
+			cmp = compareTaskIDStrings(a.task.ID, b.task.ID)
+		}
+		if cmp != 0 {
+			if sortDir == "asc" {
+				return cmp < 0
+			}
+			return cmp > 0
+		}
+		return compareTaskIDStrings(a.task.ID, b.task.ID) > 0
+	})
+
+	total := len(filtered)
+	start := 0
+	if paged {
+		start = offset
+		if start > total {
+			start = total
+		}
+	}
+	end := total
+	if paged {
+		end = start + limit
+		if end > total {
+			end = total
+		}
+	}
+	pageItems := filtered[start:end]
+
 	metrics, _ := s.m.PG().TaskListMetricsAll()
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_api.go（B3）：一次取全量收官
 	// 状态，避免每任务一查。
 	completions, _ := s.m.PG().TaskCompletionSummaries(r.Context())
-	dtos := make([]TaskDTO, 0, len(list))
-	for _, t := range list {
-		dto := taskDTO(t, s.resolvedTaskStatus(t))
+	dtos := make([]TaskDTO, 0, len(pageItems))
+	for _, item := range pageItems {
+		t := item.task
+		dto := taskDTO(t, item.status)
 		if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
 			dto.Completion = completionDTO(completions[id])
 		}
@@ -1300,7 +1531,41 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		dtos = append(dtos, dto)
 	}
-	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
+	resp := map[string]any{
+		"tasks":         dtos,
+		"active":        active,
+		"all_total":     allTotal,
+		"total":         total,
+		"status_counts": statusCounts,
+	}
+	if paged {
+		resp["page"] = page
+		resp["page_size"] = limit
+		resp["has_more"] = offset+len(dtos) < total
+	}
+	writeJSON(w, 200, resp)
+}
+
+// resolvedTaskStatusFromSnapshot resolves a task status from an already-taken
+// lifecycle snapshot (avoids a second lock in list paths).
+func (s *Server) resolvedTaskStatusFromSnapshot(t *Task, lifecycle taskLifecycleState) string {
+	if t == nil {
+		return "created"
+	}
+	switch {
+	case isTerminalStatus(lifecycle.Status):
+		return lifecycle.Status
+	case lifecycle.Queued:
+		return "queued"
+	case lifecycle.Paused || s.engine.IsPaused(t.ID):
+		return "paused"
+	case t.llmStateSnapshot().FailoverState == "chain_exhausted" && s.engine.Started(t.ID):
+		return "running"
+	case s.engine.ReadyFor(t) && s.engine.Started(t.ID):
+		return "running"
+	default:
+		return "created"
+	}
 }
 
 func (s *Server) resolvedTaskStatus(t *Task) string {
@@ -1324,6 +1589,21 @@ func (s *Server) resolvedTaskStatus(t *Task) string {
 	default:
 		return "created"
 	}
+}
+
+// resumeTaskHTTP 原地恢复或重开任务。Ported from RuoJi6/ARTEX@c556195 server/server.go。
+func (s *Server) resumeTaskHTTP(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	result, err := s.resumeOrReopenTask(t, agent.AbortPausedByUser)
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	writeJSON(w, 200, result)
 }
 
 func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
@@ -1693,6 +1973,10 @@ type createTaskReq struct {
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
+	// P10（RuoJi6/ARTEX@c556195）：无成果止损。no_result_seconds=0 关闭，正数最低 60 秒。
+	NoResultSeconds     int    `json:"no_result_seconds"`
+	NoResultMinFindings int    `json:"no_result_min_findings"`
+	NoResultMinSeverity string `json:"no_result_min_severity"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -1713,6 +1997,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
+	}
+	if err := db.NormalizeNoResultOptions(&db.TaskCreateOptions{
+		NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity,
+	}); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("关联任务最多选择 %d 个", db.MaxTaskSourceCount))
@@ -1750,6 +2040,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
+		NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -1762,6 +2053,16 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, 500, err.Error())
 		return
+	}
+	// P26（RuoJi6/ARTEX@c556195 server/server.go）：把草稿阶段上传、在描述/目标里以
+	// uploads/ 相对路径引用的附件搬进任务工作目录，并把引用重写为任务内路径。
+	if newDesc, newGoal, copied := transferDraftUploadsToTask(s.m.dir, t.ID, t.Description, t.Goal); copied > 0 {
+		if id, convErr := strconv.ParseInt(t.ID, 10, 64); convErr == nil && (newDesc != t.Description || newGoal != t.Goal) {
+			if _, err := s.m.pg.Exec(`UPDATE tasks SET description=$2, goal=$3 WHERE id=$1`, id, newDesc, newGoal); err == nil {
+				t.Description, t.Goal = newDesc, newGoal
+			}
+		}
+		log.Printf("[task] 任务 #%s 迁入 %d 个草稿附件", t.ID, copied)
 	}
 	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
 	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
@@ -2506,19 +2807,34 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad finding id")
 		return
 	}
+	// P14（RuoJi6/ARTEX@c556195）：漏洞编辑扩展到摘要/证据/报告/备注。
 	var body struct {
 		Status    *string `json:"status"`
 		Severity  *string `json:"severity"`
 		Name      *string `json:"name"`
 		VulnClass *string `json:"vulnclass"`
+		Summary   *string `json:"summary"`
+		Evidence  *string `json:"evidence"`
+		Report    *string `json:"report"`
+		Remark    *string `json:"remark"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	if body.Status == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass")
+	if body.Status == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil &&
+		body.Summary == nil && body.Evidence == nil && body.Report == nil && body.Remark == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/summary/evidence/report/remark")
 		return
+	}
+	// 备注按字符数限长，先校验再落库，避免写一半失败。
+	var remark string
+	if body.Remark != nil {
+		remark = strings.TrimSpace(*body.Remark)
+		if utf8.RuneCountInString(remark) > db.MaxFindingRemarkRunes {
+			writeErr(w, 400, fmt.Sprintf("备注最多 %d 个字符", db.MaxFindingRemarkRunes))
+			return
+		}
 	}
 	if body.Status != nil {
 		if !db.ValidFindingStatus(*body.Status) {
@@ -2578,6 +2894,58 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.Summary != nil {
+		n, err := s.m.pg.SetFindingSummary(id, strings.TrimSpace(*body.Summary))
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if n == 0 {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+	}
+	if body.Evidence != nil {
+		ev := *body.Evidence
+		if strings.TrimSpace(ev) == "" {
+			ev = ""
+		}
+		n, err := s.m.pg.SetFindingEvidence(id, ev)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if n == 0 {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+	}
+	if body.Report != nil {
+		rep := *body.Report
+		if strings.TrimSpace(rep) == "" {
+			rep = ""
+		}
+		n, err := s.m.pg.SetFindingReport(id, rep)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if n == 0 {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+	}
+	if body.Remark != nil {
+		n, err := s.m.pg.SetFindingRemark(id, remark)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if n == 0 {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -2588,6 +2956,119 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, findingFromDB(f, s.resolveAssetIDs(f.AssetIDs)))
+}
+
+// deleteFindings 批量删除漏洞：scope=selected（ids）/all/filtered（filters 或查询串）。
+// Ported from RuoJi6/ARTEX@c556195 server/server.go（P15）。
+func (s *Server) deleteFindings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Scope   string            `json:"scope"`
+		IDs     []json.RawMessage `json:"ids"`
+		Filters *struct {
+			Severity   string `json:"severity"`
+			Status     string `json:"status"`
+			VulnClass  string `json:"vulnclass"`
+			TaskID     string `json:"task_id"`
+			Query      string `json:"q"`
+			From       string `json:"from"`
+			To         string `json:"to"`
+			AssetScope string `json:"asset_scope"`
+		} `json:"filters"`
+	}
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, 400, "invalid body")
+			return
+		}
+	}
+
+	q := r.URL.Query()
+	scope := strings.TrimSpace(req.Scope)
+	if scope == "" {
+		scope = strings.TrimSpace(q.Get("scope"))
+	}
+
+	var (
+		ids    []int64
+		filter db.FindingFilter
+	)
+	switch scope {
+	case "selected":
+		if len(req.IDs) > 0 {
+			for _, raw := range req.IDs {
+				var (
+					id  int64
+					str string
+				)
+				if err := json.Unmarshal(raw, &id); err != nil {
+					if err2 := json.Unmarshal(raw, &str); err2 != nil {
+						writeErr(w, 400, "bad finding id")
+						return
+					}
+					parsed, err2 := strconv.ParseInt(strings.TrimSpace(str), 10, 64)
+					if err2 != nil {
+						writeErr(w, 400, "bad finding id: "+str)
+						return
+					}
+					id = parsed
+				}
+				if id <= 0 {
+					writeErr(w, 400, "bad finding id")
+					return
+				}
+				ids = append(ids, id)
+			}
+		} else {
+			for _, part := range strings.Split(q.Get("ids"), ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				id, err := strconv.ParseInt(part, 10, 64)
+				if err != nil || id <= 0 {
+					writeErr(w, 400, "bad finding id: "+part)
+					return
+				}
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			writeErr(w, 400, "no findings selected")
+			return
+		}
+	case "all":
+		// 空筛选 = 清空独立 findings 表（仅限未归档任务，命中归档会整批 409）。
+	case "filtered":
+		if req.Filters != nil {
+			filter = db.FindingFilter{
+				Severity:   normFilter(req.Filters.Severity),
+				Status:     normFilter(req.Filters.Status),
+				VulnClass:  normFilter(req.Filters.VulnClass),
+				TaskID:     normFilter(req.Filters.TaskID),
+				Query:      req.Filters.Query,
+				From:       strings.TrimSpace(req.Filters.From),
+				To:         strings.TrimSpace(req.Filters.To),
+				AssetScope: strings.TrimSpace(req.Filters.AssetScope),
+			}
+		} else {
+			filter = findingFilterFromQuery(q)
+		}
+	default:
+		writeErr(w, 400, "bad scope: "+scope)
+		return
+	}
+
+	n, err := s.m.pg.DeleteFindings(r.Context(), filter, ids)
+	if err != nil {
+		if errors.Is(err, db.ErrTaskArchiveState) {
+			writeErr(w, 409, err.Error())
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": n})
 }
 
 // deleteFinding removes a finding (findings row + originating exploration node).
@@ -3568,6 +4049,9 @@ func (s *Server) settingsPayload() map[string]any {
 		"planner_handoff_restore": s.m.pg.GetBool(db.PlannerHandoffRestoreSetting, true),
 		// 漏洞 IM 推送的全局项。渠道本身是独立资源，走 /api/notify/* 管理；
 		// 这里只放「作用于全部渠道」的三项。
+		// 运行期行为开关（默认开）：出站 HTTP 身份、命令资源限制。改完即时生效。
+		"http_identity_enabled":      s.m.pg.GetBool(settingRuntimeHTTPIdentity, true),
+		"tool_guard_enabled":         s.m.pg.GetBool(settingRuntimeToolGuard, true),
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
@@ -3650,6 +4134,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		PlannerHandoffRestore *bool `json:"planner_handoff_restore"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
 		// 不需要重建 agent 或重启。
+		// 运行期行为开关（默认开），即时生效，无需重建 agent。
+		HTTPIdentity     *bool   `json:"http_identity_enabled"`
+		ToolGuard        *bool   `json:"tool_guard_enabled"`
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
@@ -3657,6 +4144,18 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if req.HTTPIdentity != nil {
+		if err := s.m.pg.SetBool(settingRuntimeHTTPIdentity, *req.HTTPIdentity); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.ToolGuard != nil {
+		if err := s.m.pg.SetBool(settingRuntimeToolGuard, *req.ToolGuard); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	if req.ConstraintsInjectPlanner != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
@@ -3753,6 +4252,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
+		// P8：全局并发变化即时同步到「跟随全局」的运行中任务（有任务级覆盖的不动）。
+		s.engine.ReconcileDefaultWorkers()
 	}
 	if req.WorkerPoolProfileIDs != nil {
 		// Ported from sharenjun/ARTEX-main@cf084b8 server/settings_api.go（B6）：先校验
@@ -4263,4 +4764,20 @@ func atoiDefault(s string, d int) int {
 		return n
 	}
 	return d
+}
+
+// lookupTask resolves a task by exact id string or canonical numeric id.
+// Ported from RuoJi6/ARTEX@c556195 server/orchestration.go（沙箱 API 用）。
+func (s *Server) lookupTask(raw string) (*Task, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, false
+	}
+	if t, ok := s.m.Task(trimmed); ok {
+		return t, true
+	}
+	if id, ok := canonicalTaskID(trimmed); ok {
+		return s.m.Task(id)
+	}
+	return nil, false
 }
