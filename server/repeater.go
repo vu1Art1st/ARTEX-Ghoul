@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/httpidentity"
 	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/http2"
 )
@@ -26,16 +27,16 @@ const (
 )
 
 type repeaterRequest struct {
-	TaskID             string            `json:"task_id"`
-	Method             string            `json:"method"`
-	URL                string            `json:"url"`
-	HTTPVersion        string            `json:"http_version"`
-	Headers            map[string]string `json:"headers"`
-	Body               string            `json:"body"`
+	TaskID      string            `json:"task_id"`
+	Method      string            `json:"method"`
+	URL         string            `json:"url"`
+	HTTPVersion string            `json:"http_version"`
+	Headers     map[string]string `json:"headers"`
+	Body        string            `json:"body"`
 	// UseRecordingProxy 由前端固定传 false；显式要求录制代理时明确拒绝，而不是静默忽略。
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/repeater.go（v0.4.4）。
-	UseRecordingProxy  bool              `json:"use_recording_proxy"`
-	InsecureSkipVerify bool              `json:"insecure_skip_verify"`
+	UseRecordingProxy  bool `json:"use_recording_proxy"`
+	InsecureSkipVerify bool `json:"insecure_skip_verify"`
 }
 
 type repeaterResponse struct {
@@ -290,7 +291,9 @@ func sendRepeater(ctx context.Context, input repeaterRequest, u *url.URL, versio
 		}
 	}
 	if _, set := req.Header["User-Agent"]; !set {
-		req.Header["User-Agent"] = []string{""}
+		// Ported from RuoJi6/ARTEX@c556195 server/repeater.go: when the operator
+		// did not set one, send the shared browser identity instead of an empty UA.
+		httpidentity.Apply(req)
 	}
 	port := u.Port()
 	if port == "" {

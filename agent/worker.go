@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/agent/chainskel"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -190,7 +191,7 @@ func defaultToolsExcept(exclude ...string) []actool.CoreTool {
 	for _, n := range exclude {
 		drop[n] = true
 	}
-	all := actool.DefaultTools()
+	all := guardedDefaultTools()
 	out := make([]actool.CoreTool, 0, len(all))
 	for _, t := range all {
 		if !drop[t.Name()] {
@@ -456,7 +457,35 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// worker 刻意不给 MultiEdit/Glob/Grep：文件精改用 Edit、检索走 Bash(grep/find)，
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
+	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
+	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	runProxyAddr, runProxyCACert := w.proxyForTask(taskID)
+	// P13：任务私有 .tmp + 文件工具限定在任务根（相对路径默认落在本意图目录）。
+	// Ported from RuoJi6/ARTEX@c556195 agent/worker.go
+	taskRoot := ensureRunDir(w.workDir, taskID, 0)
+	// P26：沙箱开启时 worker 跑在任务容器里（文件工具映射到意图子目录）；
+	// local 模式维持 P13 的任务私有 .tmp。
+	// Ported from RuoJi6/ARTEX@c556195 agent/worker.go
+	displayRunDir := runDir
+	displayDataDir := w.workDir
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: strconv.FormatInt(taskID, 10)}
+	if preset, ok := sandbox.TargetFrom(ctx); ok && preset.Valid() {
+		sbTarget = preset
+	}
+	sbCtx, sbHostRoot, sbEnv, sbRelease, sandboxActive := beginSandboxRun(ctx, sbTarget, "", runProxyAddr, runProxyCACert)
+	var tmpDir string
+	var bashEnv []string
+	if sandboxActive {
+		defer sbRelease()
+		ctx = sbCtx
+		base = wrapSandboxFileTools(base, sbHostRoot, "i"+strconv.FormatInt(intent.ID, 10))
+		bashEnv = sbEnv
+		displayRunDir = sandbox.HostToContainerPath(sbHostRoot, runDir)
+		displayDataDir = sandbox.ContainerWorkDir
+	} else {
+		base, tmpDir, bashEnv = isolateRunTools(base, taskRoot, "i"+strconv.FormatInt(intent.ID, 10), RuntimeEnv(w.workDir, runProxyAddr, runProxyCACert))
+	}
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 
@@ -466,14 +495,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 混入 per-intent 易变数据、失去跨意图缓存复用；这是刻意的取舍（意图丢失比省 token 严重得多）。
 	// 与 planner「态势块放 user turn」分叉是有意的：planner 本身是产意图的那个、没有单一 mandate，
 	// worker 有。仅【全局态势 overview】留在启动 user 消息里——它可降级、容忍 stale，压掉无碍。
-	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
-	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
-	runProxyAddr, runProxyCACert := w.proxyForTask(taskID)
-	sysBody := workerSystem(runProxyAddr, runProxyCACert, w.workDir, runDir, w.intranetForTask(taskID))
+	sysBody := workerSystem(runProxyAddr, runProxyCACert, displayDataDir, displayRunDir, w.intranetForTask(taskID))
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
@@ -539,7 +565,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		DeepSeekSearchModel:   w.webSearch.DeepSeekModel,
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
-		BashEnv:    uaEnv(RuntimeEnv(w.workDir, runProxyAddr, runProxyCACert), w.uaForTask(taskID)),
+		BashEnv:    uaEnv(bashEnv, w.uaForTask(taskID)),
 		WorkingDir: runDir,
 		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
@@ -583,7 +609,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)
 	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
-	s := agentcore.NewSession(opts)
+	s := newAgentSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 
 	// Resume prior conversation if this intent was paused/blocked/exhausted and is

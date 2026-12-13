@@ -17,6 +17,13 @@ import type {
   AssetInterceptRule,
   AssetInterceptRuleInput,
   Audit,
+  BackupRestoreResult,
+  SandboxContainerInfo,
+  SandboxGlobalStatus,
+  McpServerAuditEntry,
+  McpServerScope,
+  McpServerSettings,
+  McpServerToken,
   TunnelInfo,
   ShellSession,
   SessionReadResult,
@@ -134,6 +141,7 @@ import type {
   VulnIntelHit,
   VulnIntelStatus,
   WorkspaceFile,
+  TaskFileListing,
   WorkspaceListing,
   HostInstallJob,
   HostenvStatus,
@@ -354,6 +362,9 @@ export const api = {
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
+    noResultSeconds?: number;
+    noResultMinFindings?: number;
+    noResultMinSeverity?: string;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
@@ -368,6 +379,10 @@ export const api = {
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
+      // P10（RuoJi6/ARTEX@c556195）：无成果止损；0 = 关闭，正数最低 60 秒。
+      no_result_seconds: input.noResultSeconds ?? 0,
+      no_result_min_findings: input.noResultMinFindings ?? 1,
+      no_result_min_severity: input.noResultMinSeverity ?? "",
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
@@ -377,6 +392,8 @@ export const api = {
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
+  // P8（RuoJi6/ARTEX@c556195）：热更新任务级 worker 并发（0=跟随全局）。
+  setTaskWorkerCount: (id: string, workerCount: number) => patch<Task>(`/tasks/${id}`, { worker_count: workerCount }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
   renameTaskCategory: (id: number, name: string) => patch<TaskCategory>(`/task-categories/${id}`, { name }),
   deleteTaskCategory: (id: number) => del<{ deleted: number }>(`/task-categories/${id}`),
@@ -412,6 +429,10 @@ export const api = {
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
   controlTask: (id: string, action: "pause" | "resume") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+  // P9（RuoJi6/ARTEX@c556195）：原地恢复/重开——暂停任务恢复，或终态任务在仍有
+  // 未完成目标/待执行意图时重新打开（保留探索图与发现，不新建任务）。
+  resumeTask: (id: string) =>
+    post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/resume`, {}),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
@@ -536,6 +557,11 @@ export const api = {
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),
   workspaceRead: (path: string) => get<WorkspaceFile>(`/workspace/read?path=${encodeURIComponent(path)}`),
+  // P11（RuoJi6/ARTEX@c556195）：只读任务文件浏览（任务根内，符号链接/穿越一律拒绝）。
+  taskFiles: (id: string, path = "") => get<TaskFileListing>(`/tasks/${id}/files?path=${encodeURIComponent(path)}`),
+  taskFilesAll: (id: string) => get<TaskFileListing>(`/tasks/${id}/files/all`),
+  taskFileRead: (id: string, path: string) =>
+    get<WorkspaceFile>(`/tasks/${id}/files/read?path=${encodeURIComponent(path)}`),
   workspaceWrite: (path: string, content: string) =>
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
@@ -830,10 +856,25 @@ export const api = {
   // 一次保存漏洞的名称/类别/严重等级(发现列表行内编辑用),只传出现的字段。
   updateFinding: (
     id: string,
-    fields: { name?: string; vulnclass?: string; severity?: Severity; status?: FindingStatus },
+    fields: {
+      name?: string;
+      vulnclass?: string;
+      severity?: Severity;
+      status?: FindingStatus;
+      // P14（RuoJi6/ARTEX@c556195）：摘要/证据/报告/备注也可编辑。
+      summary?: string;
+      evidence?: string;
+      report?: string;
+      remark?: string;
+    },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // 删除漏洞:移除 findings 记录 + 来源探索节点(从发现列表/任务发现 Tab/探索图一并消失)。
   deleteFinding: (id: string) => del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}`),
+  // P15（RuoJi6/ARTEX@c556195）：一键清理，scope 必须显式（selected/all/filtered）。
+  deleteFindings: (
+    scope: "selected" | "all" | "filtered",
+    body: { ids?: number[]; filters?: Record<string, string> } = {},
+  ) => del<{ deleted: number }>("/exploration/findings", { scope, ...body }),
   findingRetests: (id: string) =>
     get<{ retests: FindingRetest[] }>(`/exploration/findings/${encodeURIComponent(id)}/retests`).then((r) =>
       arr(r.retests),
@@ -1567,7 +1608,73 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
+  // P21（RuoJi6/ARTEX@c556195）：一键备份/恢复。导出常开；恢复需服务端
+  // GHOUL_RESTORE=on，且请求带 confirm=restore。
+  // P26（RuoJi6/ARTEX@c556195 web/src/lib/api.ts）：容器沙箱状态与控制。
+  sandboxStatus: (stats = false) => get<SandboxGlobalStatus>(`/sandbox/status${stats ? "?stats=1" : ""}`),
+  sandboxUpdateSettings: (body: Record<string, unknown>) => put<SandboxGlobalStatus>("/sandbox/settings", body),
+  sandboxPrune: () => post<{ removed: number }>("/sandbox/prune"),
+  sandboxContainer: (scope: string, id: string) =>
+    get<SandboxContainerInfo>(`/sandbox/containers/${encodeURIComponent(scope)}/${encodeURIComponent(id)}`),
+  sandboxContainerAction: (scope: string, id: string, action: "start" | "stop" | "recreate") =>
+    post<SandboxContainerInfo>(
+      `/sandbox/containers/${encodeURIComponent(scope)}/${encodeURIComponent(id)}/${action}`,
+    ),
+  sandboxContainerRemove: (scope: string, id: string) =>
+    del<{ removed: boolean }>(`/sandbox/containers/${encodeURIComponent(scope)}/${encodeURIComponent(id)}`),
+  taskSandbox: (taskID: string) => get<SandboxContainerInfo>(`/tasks/${encodeURIComponent(taskID)}/sandbox`),
+  taskSandboxAction: (taskID: string, action: "start" | "stop" | "recreate") =>
+    post<SandboxContainerInfo>(`/tasks/${encodeURIComponent(taskID)}/sandbox/${action}`),
+  backupStatus: () => get<{ pending: boolean; last_restore: BackupRestoreResult | null }>("/system/backup/status"),
+  backupExport: () => downloadFile("/system/backup/export", "ghoul-backup.tar.zst"),
+  backupRestore: async (file: File) => {
+    const token = getToken();
+    const r = await fetch("/api/system/backup/restore?confirm=restore", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/zstd",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: file,
+    });
+    const payload = (await r.json().catch(() => ({}))) as {
+      ok?: boolean;
+      restore_id?: string;
+      version?: string;
+      error?: string;
+      code?: string;
+    };
+    if (!r.ok) throw new Error(payload.error ?? `restore: ${r.status}`);
+    return payload as { ok: boolean; restore_id: string; version?: string };
+  },
+  // P19（RuoJi6/ARTEX@c556195）：MCP 服务端管理面。开关关闭时 /mcp 一律 404。
+  mcpServerSettings: () => get<McpServerSettings>("/mcp-server/settings"),
+  setMcpServerSettings: (body: {
+    enabled?: boolean;
+    allowed_ips?: string[];
+    trusted_proxies?: string[];
+  }) => put<McpServerSettings>("/mcp-server/settings", body),
+  mcpServerTokens: () => get<{ tokens: McpServerToken[] }>("/mcp-server/tokens").then((r) => arr(r.tokens)),
+  createMcpServerToken: (body: {
+    name: string;
+    scopes: McpServerScope[];
+    company_ids?: number[];
+    max_active_tasks?: number;
+    max_tasks_per_hour?: number;
+    expires_in_days?: number;
+  }) => post<{ token: string; item: McpServerToken }>("/mcp-server/tokens", body),
+  revokeMcpServerToken: (id: number) => post<{ ok: boolean }>(`/mcp-server/tokens/${id}/revoke`, {}),
+  deleteMcpServerToken: (id: number) => del<{ ok: boolean }>(`/mcp-server/tokens/${id}`),
+  mcpServerAudit: (tokenId?: number) =>
+    get<{ entries: McpServerAuditEntry[] }>(
+      tokenId ? `/mcp-server/audit?token_id=${tokenId}` : "/mcp-server/audit",
+    ).then((r) => arr(r.entries)),
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
+  // P18（RuoJi6/ARTEX@c556195）：轻量待审汇总，只读计数/agent 名，轮询不再拉全量行。
+  interceptPendingSummary: (taskId?: string) =>
+    get<{ count: number; agent_names?: string[] }>(
+      taskId ? `/intercept/pending/summary?task_id=${encodeURIComponent(taskId)}` : "/intercept/pending/summary",
+    ),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
   interceptDecide: (id: number, decision: "allowed" | "denied") =>
     post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),

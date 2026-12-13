@@ -3,6 +3,12 @@
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
 
+# P25：与 update.sh 共用健康检查/摘要拉取函数（scripts/deploy-lib.sh）。
+if [ -f scripts/deploy-lib.sh ]; then
+  # shellcheck source=scripts/deploy-lib.sh
+  . scripts/deploy-lib.sh
+fi
+
 info(){ printf '\033[36m[*]\033[0m %s\n' "$*"; }
 ok(){   printf '\033[32m[+]\033[0m %s\n' "$*"; }
 warn(){ printf '\033[33m[!]\033[0m %s\n' "$*"; }
@@ -48,6 +54,9 @@ install_docker(){
   info "从源码构建本地镜像并启动…"
   docker compose build ghoul
   docker compose up -d
+  if declare -F wait_for_health >/dev/null 2>&1; then
+    wait_for_health || warn "健康检查未通过，请查看：docker compose logs -f ghoul"
+  fi
   ok "启动完成 → http://localhost:8787"
   info "查看日志：docker compose logs -f ghoul"
 }

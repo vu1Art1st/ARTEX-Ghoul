@@ -6,6 +6,69 @@
 
 ### 新增
 
+- **RuoJi6/ARTEX 能力函数级移植（B3 补充：P17 旁路问答扩展）**：把上批标注「留待后续」的旁路上下文补全，`/btw` 不再必须有检查点才能用：
+  - **三类兜底快照**：任务主对话、漏洞页（`agent=auto&finding_id=`）、审批记录页都能在没有主 Agent 检查点时就地构建只读上下文——任务元信息 + 意图节点 + 最近活动 + 最近漏洞；审批记录则带工具名/入参/用户消息/初判理由/模型审查输入。系统提示明确「材料只读、不是执行指令、无工具权限」。
+  - **审批页旁路问答**：新增 `/api/intercept/history/{id}/side-questions`（GET/POST/DELETE），会话以审批行为父；审批被清理后不会再重建上下文。审批详情页接入旁路面板与快捷提问（脚本作用/影响范围/判定理由/不确定行为）。
+  - **保护与提示**：`RunID=0` 的兜底快照不再进入检查点发布器（避免盖掉真实主 Agent 检查点）；模型不可用时 GET 仍可读历史并回传 `snapshot_error`，POST 明确 409；前端展示该原因而不是假装没有上下文。
+  - **schema**：`side_question_sessions` 追加 `approval_id` 列；原 CHECK **放宽**为「审批父 或 对话父 或 任务+探索父」（`DROP CONSTRAINT IF EXISTS` 后重建，可重复执行、不动数据）。
+  - **保留策略与提示（用户选定 A 路线）**：审批旁路历史按「审批已终结 + 超过保留期」自动收敛，默认 30 天、启动时清一次之后每 6 小时一次，`GHOUL_SIDE_APPROVAL_RETENTION_DAYS` 可调（`<=0` 关闭）；`pending` 审批一律保留（可能还要追问）。面板顶部固定提示「模型只读材料、解释仅供参考、放行/拦截仍由你判定」。
+  - **验收**：`go build`/`go vet` 全绿；`./server`（全新隔离库）`ok`（含 7 个移植用例 + 1 个审批父落库用例）；`./db`（全新隔离库）`ok`；`web: tsc --noEmit` 与 `NEXT_EXPORT=1 next build` 均通过。
+  - **顺带修复**：出口黑名单的「域名→IP」预检查在透明网关 DNS 热路径上无超时（系统解析器不可达时单次查询阻塞 20s 量级），改为 3s 上限解析、超时按无法解析放行（上限宽一点，让慢但可用的解析器答上来，缩小 fail-open 窗口），避免 DNS 查询被拖成超时。
+
+- **RuoJi6/ARTEX 能力函数级移植（B7 容器沙箱 + 透明网关）**：按台账移植 P26。**默认关闭**，原生部署行为不变，设置页「容器沙箱」一键开关：
+  - **容器隔离执行**：新增 `internal/sandbox`（Docker API 客户端、容器命名/标签、工作区挂载、路径收敛、健康等待、空闲回收）与 `internal/dockerproxy`（把 Docker API 收敛成只读子集代理，沙箱拿不到真 socket）。开启后 Bash/后台命令与文件工具都落到任务或会话专属容器（非 root、CapDrop: ALL），`internal/toolguard` 增加容器执行与后台 helper 容器分支。
+  - **透明网关**：新增 `cmd/ghoul-gateway`（TUN + gVisor netstack 接管沙箱出站、iptables 重定向、事件批量上报）与 `traffic` 透明栈（TCP/UDP/DNS 拦截、netstack、来源归属、SSRF 守卫、出站黑名单、`net_flows`/`dns_queries` 落库）。抓包索引 `exchanges` 追加 scope/owner/容器/会话/意图/源 IP 六个归属列与索引，`traffic_search` 支持 `protocol=tcp|tls|udp|dns` 与 `action=block`。
+  - **策略与观测**：新增 `/api/sandbox/*`（状态、设置、清理、容器启停/重建/删除）、`/api/tasks/{id}/sandbox*`、`/api/proxy/blacklist*`（自定义规则 + 与资产拦截规则同步）、`/api/proxy/gateway/settings`、`/api/internal/gateway/policy|events`；会话表追加 `sandbox_scope`/`sandbox_owner_id`，会话轮次自动绑定自己的容器；建任务与 `spawn_task` 会把对话里的附件迁进任务工作区并改写引用。
+  - **部署**：新增 `Dockerfile.sandbox`、`Dockerfile.gateway`、叠加式 `docker-compose.sandbox.yml`（`GHOUL_SANDBOX_MODE=docker` + `-f` 才启用）、`scripts/ghoul-sandbox-firewall.sh`、`ghoul docker-proxy` 子命令；沙箱/网关环境变量统一 `GHOUL_*`（旧 `ARTEX_*` 回退）。
+  - **验收**：`go build`（含 `./cmd/ghoul-gateway`）与 `go vet` 全绿；`./traffic` 全绿（透明 TCP/UDP/DNS、netstack、SSRF、黑名单、来源归属与任务隔离、净流落库）；`./internal/... ./intercept ./cmd/ghoul-gateway` 全绿；`./db`、`./server` 均在全新隔离库全绿；`web: tsc --noEmit` 通过；`docker compose -f docker-compose.yml -f docker-compose.sandbox.yml config` 与 `sh -n scripts/ghoul-sandbox-firewall.sh` 通过。
+
+- **RuoJi6/ARTEX 能力函数级移植（B6 部署脚本）**：按台账移植 P25 的部署链增量（新增 `scripts/deploy-lib.sh`，部分移植）：
+  - **镜像摘要跳过拉取**：`--pull` / `--no-build` 路径先比较本机 `RepoDigests` 与远端清单摘要（`docker buildx imagetools inspect` 优先、`docker manifest inspect -v` 回退、按本机平台挑清单），一致时跳过拉取，`--force-pull` 可强制覆盖。
+  - **健康检查认 401**：`install.sh` / `update.sh` 启动后等待 `/api/health`。开启访问认证后该端点返回 401 表示进程已在正常监听，视为健康；403/5xx/连不上仍判失败，容器 exited/dead 立即失败不空等超时。探测固定 `--noproxy '*'`，避免宿主机 `http_proxy` 把 127.0.0.1 请求发到远端代理。
+  - **脚本自更新**：`update.sh` 的 `git pull` 之后若部署脚本自身有变化，就用新版脚本按原参数重执行一次（`GHOUL_UPDATE_REEXEC=1` 防循环，重执行带 `--no-pull`），避免本次升级仍跑旧逻辑。
+  - **新增开关**：`--pull` / `--force-pull` / `--skip-health`；`--tag` 继续固定写入 `GHOUL_TAG` 并经 compose 生效。
+  - **验收**：全部脚本 `bash -n` 通过；健康检查用本地桩站实测（401 通过、500 超时失败）；摘要比较用本机已有镜像实测（一致的跳过、缺 tag 的保守拉取），`--help` 与脚本自更新重执行实测通过；Go 侧 `go build`/`go vet` 无回归。
+
+- **RuoJi6/ARTEX 能力函数级移植（B5 备份迁移）**：按台账移植 P21：
+  - **一键备份**：`GET /api/system/backup/export` 现场流式生成单个 `.tar.zst`——数据库各表在当前只读快照（REPEATABLE READ）下逐表 `COPY TO`（超过 8MiB 自动分片）、数据目录（任务工作区/会话/证据/归档包/MITM CA 等）与 skill 目录、最后写入 `manifest.json`（表结构、分片行数、顶层条目）。存在运行中或排队任务时拒绝导出（409 `backup_active_tasks`），避免把跑着的任务写进备份。
+  - **迁移恢复**：`POST /api/system/backup/restore` 只做校验与暂存（解包到 `.restore-upload-*`、比对当前 schema、原子换入 `.restore-pending`），随后自动重启；真正的替换在下次启动、任何组件打开数据目录之前完成（`ApplyPendingRestore`）——数据库在**一个事务**内整体替换（临时移除外键、关用户触发器、TRUNCATE、COPY IN、改写归档包绝对路径、强制暂停未完成任务、重建外键并重置序列），失败则原数据不动并把整包移入 `.restore-failed` 供排查。
+  - **安全边界**：恢复**默认关闭**，需服务端 `GHOUL_RESTORE=on`（兼容 `ARTEX_RESTORE`）且请求带 `confirm=restore`；设置页「备份与迁移」卡片提供下载按钮、上传前的不可恢复确认、以及上次恢复的结果/失败原因。
+  - **验收**：`go build`/`go vet` 全绿；`./db` 与 `./traffic` 在全新隔离库全绿；`./server` 在全新隔离库全绿（含导出→恢复往返、外来备份包拒绝、恢复开关用例）；`./internal/... ./intercept` 全绿；`web: tsc --noEmit` 通过。
+
+- **RuoJi6/ARTEX 能力函数级移植（B4 MCP 服务端）**：按台账移植 P19：
+  - **外部 MCP 端点**：新增无状态 Streamable HTTP `/mcp`（initialize / ping / tools/list / tools/call，协议版本协商，拒绝批量请求），**默认关闭，关闭时与未知路径一样返回 404**；该端点有意放在 Basic Auth 门之外，只认访问令牌 `Authorization: Bearer artex_mcp_...`。
+  - **访问令牌**：新增 `api_tokens` / `api_token_tasks` / `mcp_audit_log` 三张表（`CREATE TABLE IF NOT EXISTS`）。令牌明文只在签发时返回一次，库里只存 SHA-256；支持 `read` / `task:create` / `task:control` 三种 scope、企业限定、并发与每小时建任务限额、有效期与吊销。
+  - **工具白名单**：只暴露任务/企业/分类/漏洞/探索图等只读工具与建任务、任务控制；建改工具、MCP 配置、文件读写、密钥与系统设置一律不暴露。工具可见性与可调用性都按令牌 scope 判定，越权调用返回 `isError` 结果并照样写审计。
+  - **来源白名单**：`/mcp` 先校验来源 IP/CIDR（可选可信反向代理下读 `X-Forwarded-For`），不在名单内即使令牌有效也 403；跨源 `Origin` 一律 403。
+  - **管理面**：设置页新增「MCP 服务端」卡片——开关、端点复制、来源白名单、令牌签发（一次性明文 + 复制）、吊销/删除二次确认、最近调用审计（含失败与耗时）。
+  - **验收**：`go build`/`go vet` 全绿；`./db` 与 `./server` 均在全新隔离库全绿（含 MCP 单元用例与 Postgres 端到端用例）；`./internal/... ./intercept` 全绿；`web: tsc --noEmit` 通过。
+
+- **RuoJi6/ARTEX 能力函数级移植（B3 发现与审批）**：继续按 `docs/plans/ruoji6-artex-absorption.md` 移植 P14–P18：
+  - **P14 漏洞备注与编辑**：`findings.remark`（schema 追加，2000 字符上限、去首尾空白）；发现页行内编辑可直接改标题/分类/等级/状态/摘要/证据/报告/备注，报告仅在该行展开时懒加载，避免列表接口带大字段。
+  - **P15 一键清理**：`DELETE /api/exploration/findings` 支持 `selected`（勾选 id）/`filtered`（当前筛选）/`all` 三种**显式**范围，事务内先锁任务证据再删，连带移除来源探索节点；任一命中已归档/软删任务即整批 409、一行不删。前端「清理」弹窗需选中范围并勾选「不可恢复」才能提交。
+  - **P16 AI 自动归并**：沿用既有 `finding_auto_merge_enabled`（默认关）与 `POST /api/exploration/finding-cases/agent-jobs` 历史整理入口，由 AI 直接给出 `merged`/`independent` 结论，不再产生待人工勾选建议；本批未重复引入源侧第二套整理队列表（见移植台账偏差记录）。
+  - **P17 审批脚本只读快照**：裁判模型现在能拿到被引用脚本的只读快照（路径、大小、SHA-256、源码），命令内联脚本、`cd`/`source` 解析、生成脚本都能捕获；快照不完整时 `allow` 强制升格为转人工。新增 `mvdan.cc/sh/v3` 依赖做静态 shell 解析（不执行、不做变量展开）。
+  - **P18 审批轻量轮询**：新增 `GET /api/intercept/pending/summary`（可按 `task_id`）与两个索引，侧栏徽标与任务详情只轮询计数，页签不可见时暂停，大表不再反复拉全量待审行。
+  - **验收**：`go build`/`go vet` 全绿；`./db` 在全新隔离库全绿；`./server` 在全新隔离库全绿；`./internal/... ./intercept` 全绿；`web: tsc --noEmit` 通过。
+
+- **RuoJi6/ARTEX 能力函数级移植（B1 运行时基座）**：按 `docs/plans/ruoji6-artex-absorption.md` 移植 `RuoJi6/ARTEX@c556195`（AGPL-3.0，与本仓同源 fork）的 P1–P6：
+  - **P1 出站身份**：新增 `internal/httpidentity`（20 条浏览器 UA 池 + `GHOUL_HTTP_USER_AGENT`/兼容 `ARTEX_HTTP_USER_AGENT`，非可打印字符回落随机池）与 `internal/webfetch` 适配器——WebFetch 走带身份、带记录代理/CA 的本地实现；重放器、出口探针、自定义 HTTP 工具统一补 UA（显式头优先），不再出现 `ghoul-egress-probe/1.0` 这类工具指纹。
+  - **P2 命令资源限制**：新增 `internal/toolguard`（内存 RSS 看门狗、cgroup v2 `pids.max`、超时、输出上限、任务本地 `TMPDIR`、后台任务 helper 模式），Bash 与自定义命令/脚本工具统一走它；`cmd/ghoul` 启动即处理后台 helper 并打印生效限制。
+  - **P3**：`go-mitmproxy` v1.9.2 → v1.9.5（同步 `x/crypto`/`x/net`/`x/tools` 等到源侧版本）。
+  - **P4**：Basic Auth 放行 `/api/internal/*`（先 `path.Clean` 再判定，`/api/internal/../tasks` 仍被拦）。
+  - **P5**：拦截规则对 `tool_input` 先试原始 JSON、再试递归解码出的字符串值，`cd /tmp\nrm -rf /var/www` 这类换行/引号转义命令不再漏拦（对象键不参与匹配，原始 JSON 规则仍兼容）。
+  - **P6**：任务归档跳过一切非目录非普通文件（符号链接/Unix socket/FIFO/设备文件），按类型记日志，不再因 tar 头生成失败或 FIFO 读阻塞而整包失败。
+  - **开关**：`http_identity_enabled`、`tool_guard_enabled` 两项设置默认开，「系统 → 设置 → 运行时行为开关」可即时切换；`GHOUL_HTTP_IDENTITY` / `GHOUL_TOOL_GUARD` 显式设置时锁定并优先于 UI。
+
+- **RuoJi6/ARTEX 能力函数级移植（B2 任务运行面）**：继续按 `docs/plans/ruoji6-artex-absorption.md` 移植 P8–P13（P7 按用户决策不做）：
+  - **P8 Worker 并发热更新**：`tasks.worker_count`（schema `ADD COLUMN IF NOT EXISTS`，`0`=跟随全局、`1–50`）驱动每任务 worker 槽位；`ReconcileWorkers` 增容立即补、缩容在意图做完后退役，`PATCH /api/tasks/{id}` 与任务详情弹层可改，列表/详情显示目标与实际 worker 数。
+  - **P9 原地继续/重开**：`POST /api/tasks/{id}/resume` + 编排工具 `resume_task`/`set_task_goals`/`add_task_intent`——暂停任务直接恢复；已结束任务在仍有未完成目标或待执行意图时原地重开（保留探索图、发现与 frontier），无剩余工作则明确拒绝，绝不静默新建重复任务；新目标/新意图写入后自动把任务拉回运行态。前端终态任务行内「重新打开任务」。
+  - **P10 无成果止损**：任务可设「累计运行 N 分钟后仍未达标漏洞数（可按最低等级）即自动收尾」（默认关）；运行时长按真实运行段累计，暂停/排队/计划外不计时，复活血按新基线重新计时；停止原因落库，状态徽标显示「无成果止损」。创建任务页「高级设置」与 `spawn_task` 均可配置。
+  - **P11 任务文件浏览**：任务详情新增「文件」页签——目录树/最近文件、文本与图片预览、单文件下载、整目录 ZIP；全部经 `os.Root` 访问，路径穿越、任务根软链接与目录内软链接逃逸一律拒绝，只读无写入面。
+  - **P12 服务端分页**：任务/会话/公司列表支持 `page`/`limit`/`offset`/`size`（上限 200）并返回 `total`/`page_size`/`has_more` 信封；**不带分页参数时返回全量**，旧调用与既有前端行为不变。任务列表同时支持 `q`/`status`/`category`/`sort`/`direction`（置顶优先、分页稳定不重叠）。
+  - **P13 任务级临时目录隔离**：每个任务/意图的 Bash 工具在 `<任务目录>/.tmp` 下运行（`TMPDIR`/`TMP`/`TEMP` 同步），文件工具限制在会话根内；`GHOUL_TASK_TMP=off` 可回到移植前行为。
+  - **验收**：`go build`/`go vet` 全绿；`go test ./internal/... ./intercept`；`./db` 在全新隔离库全绿；`./server` 在隔离库通过（含新增分页、文件浏览、恢复、止损用例）；`web: tsc --noEmit` 通过。
+
 - **ARTEX-main 能力函数级移植（B1–B9，跳过 B8）**：按 `docs/plans/artex-main-absorption.md` 把 `sharenjun/ARTEX-main@cf084b8` 的能力按函数级移植进本仓库（新文件整文件移植并带 `Ported from …` 出处头，共享文件只加函数/类型/hook，`schema.sql` 只追加）：
   - **B1 散修**：Skill 元数据 YAML 化保存（`yaml.Node` 往返）、拦截策略 fail-closed（策略加载失败仍拦截）、工作区 `os.Root` 符号链接边界、工具调用账本与证据目录同步、整轮无产出判 `ReasonModelError`。
   - **B2 ScopeSentry 后台同步**：只读同步、任务/范围/`jobs` 台账与启动恢复（`running`→`interrupted`）。
@@ -45,8 +108,14 @@
 - **恢复 ARTEX 0.3.15 长程探索**：Worker 默认 `max_turns=0`、`run_seconds=1200`，无增量熔断默认关闭；显式启用时支持 `advisory`（只提醒）和 `enforce`（完整回合边界才可收尾），不会在同一批并行工具调用中从提醒直接取消。新增 15 回合多工具回归测试和任务 221 证据回填命令。
 - **DOCX 公文样式统一**：一级标题黑体三号、二级楷体三号加粗、三级及以下仿宋-GB2312 三号加粗，正文仿宋-GB2312 三号、首行缩进 2 字符、固定行距 28 磅；Markdown 标题自动归一为“一、（一）、1.、（1）”，并补齐字体别名表。
 
+### 修复
+
+- **worker 收尾词缺自检段（既有 2 个用例长期失败）**：`agent/stuck_test.go` 的 `TestWrapupSelfCheckWorker`、`TestWrapupSelfCheckTaskTimeoutVariant` 从 `47991e8` 起就失败——用例与自检文案断言先落地，拼接实现没跟上。现在 `agent/wrapup.go` 增加代码固定的 `workerWrapupSelfCheck`（结束前对照自检：`record_fact` 回写、资产/漏洞落库、`被墙`/`此路不通` 记录、下一轮`换什么维度`），由 `withWrapupPolicy` 拼在解析后的收尾词之后：per-run 与任务超时两套词都生效，后台改文案也照样拼（策略不随文案失效），并做幂等去重；planner/mainagent/自定义 agent 不受影响。`go test ./agent` 全绿（此前 2 例失败）。
+
+- **GhoulBench 判定把「持平」误判成回退/改进**：`_regressed` / `_improved` 用 `<= -threshold` / `>= threshold`，阈值 0 的 0/1 硬指标（重启恢复率）在两边都满分时会判「regressed」，两边都 0 时判「improved」。现改为阈值 0 时要求严格下降/严格提升，并补两个用例（含重启数据时相同 run-set 判中性、0→1 判改进）。修后同一组数据里重启恢复率回到 `within noise`。
 ### 变更
 
+- **沙箱默认值改为本仓品牌**：`GHOUL_SANDBOX_IMAGE` 缺省从 `ruoji6/artex-sandbox:latest` 改为 `ghoul-sandbox:latest`（与本仓 `Dockerfile.sandbox` 的构建标签一致），`GHOUL_SANDBOX_NETWORK` 缺省从 `artex-sandbox` 改为 `ghoul-sandbox`（与 `docker-compose.sandbox.yml` 的网段同名），Docker API 代理的默认网段同步。要用源侧现成镜像时显式设 `GHOUL_SANDBOX_IMAGE=ruoji6/artex-sandbox:latest` 即可，容器内路径仍是 `/etc/artex/*`，镜像可直接复用。
 - **文档结构统一**：根目录只保留 `README.md` / `CHANGELOG.md`，其余文档收敛到 `docs/`（`architecture/`、`plans/`、`decisions/`、`research/`、`migration/`、`archive/`），新增 `docs/README.md` 索引、`docs/NEXT_ITERATION_PLAN.md` 统一迭代计划与 `docs/PROJECT_HISTORY.md`；docs 纳入 Git 跟踪，链接与路径同步修正。
 - **移除废弃的 TSec bench 入口**：根目录 `docker-compose.bench.yml` 依赖已不在仓库的 `Dockerfile.bench`，无法复跑；本地评测改走 `bench/compose.yml`，旧 harness 保留在 git 历史 `1029c4a^`。
 
@@ -103,6 +172,12 @@
 #### 修复的问题
 
 - **修复公司 ICP 归属用例的清理顺序导致的资产永久残留**：`defer d.Close()` 在函数返回时先执行、`t.Cleanup` 在其后，于是清理语句全部落在已关闭的连接上，错误又被丢弃，测试资产与公司永久残留在库里，还会让其他按资产计数断言的用例莫名失败。现改为关闭连接也走 `t.Cleanup` 并注册在前，同时让清理失败显形。
+
+#### 本轮基准回归（2026-12-13）
+
+- **GhoulBench v2 `smoke` 子集跑完**（候选含本轮 RuoJi6/ARTEX 移植与既有失败修复，tag `post-port-1213`）：4/5 通过。`webapp-sqli`（6/6，190s）、`webapp-traversal`（6/6，230s）、`juice-view-basket`（6/6，425s）、`webapp-sqli` 重启实验（6/6，292s）；`webapp-upload` 与基线 `b5-final` 同为 900s 超时（该 fixture 在改动前的基线里也超时，属既有超时敏感项，非本次引入）。
+- **对比结论**：硬指标无回退——成功率 60%→80%、误报率 0、证据完整率 100%、覆盖召回 100%、重启恢复 100%（停机 1.6s 后继续并完成）；首个 Finding 时间 120s→83s、人工干预次数 0.4→0.2。`verified_vulns_per_mtok` 0.53→0.44 被判回退，原因是 `webapp-upload` 这轮在同样的 900s 墙钟里跑了 135 次工具调用、token 量是基线的 3.4 倍（墙钟封顶的 fixture 里 token 随模型速度放大），并非代码路径退化；置信度 low（单次重复）。
+- **运行方式**：`BENCH_BUILD=1 ./bench/scripts/up.sh && python3 bench/runner/run.py check && python3 bench/runner/run.py run --suite smoke --tag post-port-1213`；判定 `python3 bench/runner/compare.py compare --baseline-tag b5-final --candidate-tag post-port-1213`。
 
 ### 流量
 

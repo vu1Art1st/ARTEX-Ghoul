@@ -47,14 +47,34 @@ export function SideQuestionButton({ side }: { side: SideQuestions }) {
   );
 }
 
+type SuggestedQuestion = string | { label: string; question: string };
+
+function suggestPrompt(item: SuggestedQuestion): string {
+  return typeof item === "string" ? item : item.question;
+}
+
+function suggestLabel(item: SuggestedQuestion): string {
+  return typeof item === "string" ? item : item.label;
+}
+
 function SidePanel({
   side,
   label,
   composerLayout,
+  suggestions,
+  placeholder,
+  noSnapshotHint,
+  emptyDescription,
+  disclaimer,
 }: {
   side: SideQuestions;
   label: string;
   composerLayout: ComposerLayout;
+  suggestions?: SuggestedQuestion[];
+  placeholder?: string;
+  noSnapshotHint?: string;
+  emptyDescription?: string;
+  disclaimer?: string;
 }) {
   const inlineComposer = composerLayout === "inline";
   const [confirm, setConfirm] = useState(false);
@@ -88,6 +108,9 @@ function SidePanel({
           <XIcon />
         </Button>
       </div>
+      {disclaimer ? (
+        <p className="border-b bg-muted/30 px-3 py-2 text-muted-foreground text-xs">{disclaimer}</p>
+      ) : null}
       <div className="border-b px-3 py-2 text-muted-foreground text-xs">
         {side.snapshot ? (
           <>
@@ -95,7 +118,7 @@ function SidePanel({
             <p>上下文更新于 {new Date(side.snapshot.captured_at).toLocaleString()}</p>
           </>
         ) : (
-          "主 Agent 首次运行后即可提问"
+          (noSnapshotHint ?? "主 Agent 首次运行后即可提问")
         )}
       </div>
       <div
@@ -112,11 +135,25 @@ function SidePanel({
           </Button>
         )}
         {side.loading && <Skeleton className="h-16 w-full" />}
+        {!side.loading && side.items.length === 0 && suggestions?.length ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {suggestions.map((item) => (
+              <Button
+                key={suggestPrompt(item)}
+                variant="outline"
+                size="sm"
+                onClick={() => side.setDraft(suggestPrompt(item))}
+              >
+                {suggestLabel(item)}
+              </Button>
+            ))}
+          </div>
+        ) : null}
         {!side.loading && side.items.length === 0 && (
           <Empty>
             <EmptyHeader>
               <EmptyTitle>随时问一个问题</EmptyTitle>
-              <EmptyDescription>根据当前 Agent 的上下文回答，主任务继续运行。</EmptyDescription>
+              <EmptyDescription>{emptyDescription ?? "根据当前 Agent 的上下文回答，主任务继续运行。"}</EmptyDescription>
             </EmptyHeader>
           </Empty>
         )}
@@ -154,9 +191,9 @@ function SidePanel({
         </div>
       </div>
       <div className="shrink-0 border-t p-3">
-        {(side.error || side.snapshot?.reason) && (
+        {(side.error || side.snapshotError || side.snapshot?.reason) && (
           <Alert variant="destructive" className="mb-2">
-            <AlertDescription>{side.error || side.snapshot?.reason}</AlertDescription>
+            <AlertDescription>{side.error || side.snapshotError || side.snapshot?.reason}</AlertDescription>
           </Alert>
         )}
         <InputGroup className={inlineComposer ? "min-h-10" : "min-h-9"}>
@@ -164,7 +201,7 @@ function SidePanel({
             rows={1}
             className={cn("overflow-y-auto", inlineComposer ? "max-h-40 min-h-0" : "max-h-36 min-h-9")}
             aria-label="旁路问题"
-            placeholder="询问当前上下文…"
+            placeholder={placeholder ?? "询问当前上下文…"}
             value={side.draft}
             maxLength={4000}
             disabled={side.busy}
@@ -229,24 +266,51 @@ export function SideQuestionWorkspace({
   label,
   children,
   composerLayout = "stacked",
+  suggestions,
+  placeholder,
+  noSnapshotHint,
+  emptyDescription,
+  disclaimer,
+  className,
+  mainClassName,
 }: {
   side: SideQuestions;
   label: string;
   children: ReactNode;
   composerLayout?: ComposerLayout;
+  suggestions?: SuggestedQuestion[];
+  placeholder?: string;
+  noSnapshotHint?: string;
+  emptyDescription?: string;
+  disclaimer?: string;
+  className?: string;
+  mainClassName?: string;
 }) {
   const mobile = useIsMobile();
   return (
     <>
-      <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-        <ResizablePanel id="main-conversation" minSize="35%" className="flex min-h-0 min-w-0 flex-col">
+      <ResizablePanelGroup orientation="horizontal" className={cn("min-h-0 min-w-0 flex-1", className)}>
+        <ResizablePanel
+          id="main-conversation"
+          minSize="35%"
+          className={cn("flex min-h-0 min-w-0 flex-col", mainClassName)}
+        >
           {children}
         </ResizablePanel>
         {side.open && side.enabled && !mobile && (
           <>
             <ResizableHandle withHandle />
             <ResizablePanel id="side-question" defaultSize="38%" minSize="280px" maxSize="65%">
-              <SidePanel side={side} label={label} composerLayout={composerLayout} />
+              <SidePanel
+                side={side}
+                label={label}
+                composerLayout={composerLayout}
+                suggestions={suggestions}
+                placeholder={placeholder}
+                noSnapshotHint={noSnapshotHint}
+                emptyDescription={emptyDescription}
+                disclaimer={disclaimer}
+              />
             </ResizablePanel>
           </>
         )}
@@ -257,7 +321,16 @@ export function SideQuestionWorkspace({
             <DrawerTitle>旁路提问</DrawerTitle>
             <DrawerDescription>{label} 的独立问答</DrawerDescription>
           </DrawerHeader>
-          <SidePanel side={side} label={label} composerLayout={composerLayout} />
+          <SidePanel
+            side={side}
+            label={label}
+            composerLayout={composerLayout}
+            suggestions={suggestions}
+            placeholder={placeholder}
+            noSnapshotHint={noSnapshotHint}
+            emptyDescription={emptyDescription}
+            disclaimer={disclaimer}
+          />
         </DrawerContent>
       </Drawer>
     </>

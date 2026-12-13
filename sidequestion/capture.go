@@ -20,9 +20,14 @@ type Parent struct {
 	TaskID         int64 `json:"task_id,omitempty"`
 	ExplorationID  int64 `json:"exploration_id,omitempty"`
 	IntentID       int64 `json:"intent_id,omitempty"`
+	// ApprovalID 支持审批记录页的旁路问答（P17 扩展）；>0 时该记录独立成一个上下文。
+	ApprovalID     int64 `json:"approval_id,omitempty"`
 }
 
 func (p Parent) Key() string {
+	if p.ApprovalID > 0 {
+		return fmt.Sprintf("approval-%d", p.ApprovalID)
+	}
 	if p.ConversationID > 0 {
 		return fmt.Sprintf("conv-%d", p.ConversationID)
 	}

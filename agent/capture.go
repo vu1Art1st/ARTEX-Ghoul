@@ -31,7 +31,7 @@ import (
 var errEmptyModelResponse = errors.New("本轮模型未返回可用文本或工具调用；请检查模型配置、接口格式与 LLM 录制原文")
 
 func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
-	s := agentcore.NewSession(opts)
+	s := newAgentSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 	return captureRunSession(ctx, s, input, emit)
 }

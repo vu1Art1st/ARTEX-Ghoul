@@ -56,11 +56,15 @@ export const FINDING_STATUSES: FindingStatus[] = [
 
 export const UNASSIGNED_TASK = "__unassigned__";
 
-// 行内编辑缓冲:当前展开行的名称/类别/严重等级。
+// 行内编辑缓冲:名称/类别/严重等级 + P14 的摘要/证据/报告/备注。
 export interface FindingEdit {
   name: string;
   vulnclass: string;
   severity: Severity;
+  summary: string;
+  evidence: string;
+  report: string;
+  remark: string;
 }
 
 export type FindingReport = { status: "loading" | "done" | "error"; text: string };
@@ -367,6 +371,41 @@ export function FindingsTable({
                                 ))}
                               </SelectContent>
                             </Select>
+                          </div>
+                          <div className="flex w-full flex-col gap-1">
+                            <Label className="text-xs text-muted-foreground">摘要</Label>
+                            <Input
+                              value={edit.summary}
+                              onChange={(e) => onEditChange((s) => (s ? { ...s, summary: e.target.value } : s))}
+                              placeholder="一句话描述这个漏洞"
+                            />
+                          </div>
+                          <div className="flex w-full flex-col gap-1">
+                            <Label className="text-xs text-muted-foreground">证据</Label>
+                            <textarea
+                              className="border-input min-h-24 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs"
+                              value={edit.evidence}
+                              onChange={(e) => onEditChange((s) => (s ? { ...s, evidence: e.target.value } : s))}
+                              placeholder="请求/响应或复现证据"
+                            />
+                          </div>
+                          <div className="flex w-full flex-col gap-1">
+                            <Label className="text-xs text-muted-foreground">详细报告（Markdown）</Label>
+                            <textarea
+                              className="border-input min-h-32 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs"
+                              value={edit.report}
+                              onChange={(e) => onEditChange((s) => (s ? { ...s, report: e.target.value } : s))}
+                              placeholder="留空则清除报告；手工编辑会刷新报告与证据的版本一致性"
+                            />
+                          </div>
+                          <div className="flex w-full flex-col gap-1">
+                            <Label className="text-xs text-muted-foreground">备注</Label>
+                            <textarea
+                              className="border-input min-h-16 w-full rounded-md border bg-transparent px-3 py-2 text-xs"
+                              value={edit.remark}
+                              onChange={(e) => onEditChange((s) => (s ? { ...s, remark: e.target.value } : s))}
+                              placeholder="人工备注，最多 2000 字"
+                            />
                           </div>
                           <Button size="sm" disabled={saving} onClick={() => onSave(f)}>
                             {saving ? "保存中…" : "保存"}

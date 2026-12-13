@@ -8,7 +8,7 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 
 🌐 **在线 Demo（模拟数据）**： [https://artex-demo.mhtsec.com](https://artex-demo.mhtsec.com)
 
-📦 **Ghoul 由 ARTEX 演进而来，现为独立仓库：[vu1Art1st/Ghoul](https://github.com/vu1Art1st/Ghoul)。默认使用本地构建镜像 `ghoul:local`，不依赖 Docker Hub 账号；发布标签会推送到 GHCR `ghcr.io/vu1art1st/ghoul`。**
+📦 **Ghoul 由 ARTEX 演进而来，现为独立仓库：[vu1Art1st/ARTEX-Ghoul](https://github.com/vu1Art1st/ARTEX-Ghoul)。默认使用本地构建镜像 `ghoul:local`，不依赖 Docker Hub 账号；发布标签会推送到 GHCR `ghcr.io/vu1art1st/ghoul`。**
 
 </div>
 
@@ -34,21 +34,23 @@ Ghoul 面向**授权范围内的安全测试、靶场验证与本地研究**。�
 
 | 模块 | 当前已落地能力 |
 | --- | --- |
-| Agent 主链路 | goals / planner / worker / mainagent；事件驱动 frontier；跨唤醒 todolist；重复调用拦截、空转收场、deadline 与暂停/恢复 |
-| 资产与探索 | 全局资产图、每任务探索图、资产锚点、覆盖率与资产覆盖图 |
-| 漏洞闭环 | 漏洞情报、证据硬闸、流量快照、验证/反证、复测、Finding 归并、显式派发与 DOCX 报告 |
+| Agent 主链路 | goals / planner / worker / mainagent；事件驱动 frontier；跨唤醒 todolist；重复调用拦截、空转收场、deadline 与暂停/恢复；worker 数热更新；无成果止损；计划器交接与完成复核；worker 收尾自检 |
+| 资产与探索 | 全局资产图、每任务探索图、资产锚点、覆盖率与资产覆盖图；任务资产页（附件与产出文件） |
+| 漏洞闭环 | 漏洞情报、证据硬闸、流量快照、验证/反证、复测、Finding 归并（含自动归并判断层）、显式派发与 DOCX 报告；漏洞备注、编辑与批量清理 |
 | C2 | Toshell sidecar；13 个只读 MCP 工具；10 个 Ghoul 原生 `c2_*` 工具；审批、证据物化和 Finding 绑定 |
 | 共享空间 | 审核发布的脚本、工具、Skill、模板与语言库；不可变版本、文件浏览、下载和按版本复制 |
 | 运行时 | 共享 Python 优先，uv 管理 venv 与包；mise 管理 Java/Node.js/Go；共享运行时不可用时允许系统回退 |
 | 宿主环境 | Agent 容器工具体检、白名单安装、安装任务、安装代理与 Linux `ghoul-hostd` |
 | 知识沉淀 | 内部 PoC、CTF 赛题档案、公开漏洞情报，以及新建任务时的历史任务推荐 |
-| 运维与安全 | JWT、HTTP Basic Auth、拦截审批、全局代理、出口探测、通知、日志、任务归档与页面一键更新 |
+| 旁路问答 | 任务主对话、漏洞详情、审批记录三处 `/btw`：只读上下文、无工具权限、不影响主链路；审批页问答按保留期自动清理 |
+| 集成接口 | 外部 MCP 服务端（API Token 鉴权，默认关闭）；任务日历视图与计划任务 |
+| 运维与安全 | JWT、HTTP Basic Auth、拦截审批、全局代理、出口探测、通知、日志、任务归档、页面一键更新；一键备份/恢复（恢复需显式开关）；容器沙箱与透明 egress 网关（默认关闭，原生部署不受影响） |
 
 ### 当前实现边界
 
 - Docker 部署会启动 PostgreSQL、Toshell、宿主回环代理和 Ghoul；本地源码模式只启动 Ghoul，C2 与宿主能力需要自行提供对应依赖。
 - C2 写操作继续由 Ghoul Adapter 管理审批和证据；监听器高级配置、插件、AV-Ops、驱动与注入等能力保留在 Toshell 控制台。
-- 当前执行面提供每意图工作目录、流量记录代理、命令审批与范围校验；**每任务独立容器、网络命名空间和强制 egress 网关仍属于后续规划**。
+- 当前执行面提供每意图工作目录、流量记录代理、命令审批与范围校验。**每任务独立容器、网络命名空间与强制 egress 网关已落地但默认关闭**：设置页「容器沙箱」一键开启（原生执行仍是默认），透明网关需同时运行 `ghoul-gateway`（或设置 `GHOUL_EMBEDDED_TRANSPARENT_*` 让主进程内嵌启动），详见 [`docs/plans/ruoji6-artex-absorption.md`](docs/plans/ruoji6-artex-absorption.md)。
 - README 只描述当前代码已落地的能力；迭代计划、未实现设计与历史记录见 [`docs/README.md`](docs/README.md)。
 
 ## 目录
@@ -62,6 +64,7 @@ Ghoul 面向**授权范围内的安全测试、靶场验证与本地研究**。�
 - [共享空间与运行时](#共享空间与运行时)
 - [PoC、赛题与任务关联](#poc赛题与任务关联)
 - [系统技术架构](#系统技术架构)
+- [基准测试](#基准测试)
 - [开发](#开发)
 - [文档索引](docs/README.md)
 - [许可与免责声明](#许可与免责声明)
@@ -330,6 +333,9 @@ CGO_ENABLED=0 go build -tags embedui -o ghoul ./cmd/ghoul
 | Docker 镜像仓库 / tag | `GHOUL_IMAGE` / `GHOUL_TAG` | `ARTEX_TAG` |
 | 通知本地目标开关 | `GHOUL_NOTIFY_ALLOW_LOCAL` | `ARTEX_NOTIFY_ALLOW_LOCAL` |
 | `/btw` 输出上限 | `GHOUL_BTW_MAX_OUTPUT_TOKENS` | `ARTEX_BTW_MAX_OUTPUT_TOKENS` |
+| 出站 HTTP 身份（UA） | `GHOUL_HTTP_IDENTITY` / `GHOUL_HTTP_USER_AGENT` | `ARTEX_HTTP_IDENTITY` / `ARTEX_HTTP_USER_AGENT` |
+| 命令资源限制 | `GHOUL_TOOL_GUARD`（`off` 关闭） | `ARTEX_TOOL_GUARD` |
+| 资源限制明细 | `GHOUL_TOOL_MEMORY_LIMIT_MB` / `GHOUL_TOOL_TIMEOUT_S` / `GHOUL_TOOL_PIDS_LIMIT` | `ARTEX_TOOL_*` |
 
 Docker 模式会把 `./config.json` 只读挂载到 `/app/config.json`，并由 Compose 环境变量覆盖数据库和 C2 地址。Toshell 密钥由 `toshell-bootstrap` 写入 `toshell_secrets` 命名卷，不写入仓库或 `.env`。
 
@@ -479,6 +485,23 @@ PoC 与赛题不是新的权威事实源，而是基于 Finding、探索图、�
 - 接受推荐后写入现有 `source_task_ids`，只读继承事实、Finding 和 PoC 引用；不复制凭据、流量、临时文件，也不自动扩大测试范围。
 
 对应页面为「共享空间」和「PoC 与赛题」，Agent 侧通过 `knowledge_search`、`shared_*` 和任务关联能力使用这些数据。
+
+## 基准测试
+
+仓库自带本地基准 `bench/`（GhoulBench v2）：Ghoul 以原生二进制运行，配隔离 PostgreSQL 与仅回环可达的靶场（本地 Web 靶场、OWASP Juice Shop 20.5.0、4 个 2025/2026 CVE 命令执行靶场），用真实 LLM 跑固定 fixture，产出 `bench/runs/*.json`，再由 `compare.py` 判定「这次改动是否有效」。
+
+```bash
+cp bench/.env.example bench/.env      # 填 LLM key/base_url/model 与管理员密码
+./bench/scripts/fetch-targets.sh      # 下载 Juice Shop（约 60MB，缓存）
+BENCH_BUILD=1 ./bench/scripts/up.sh   # PG + 靶场 + 原生 Ghoul
+python3 bench/runner/run.py check
+python3 bench/runner/run.py run --suite smoke --tag <名称>
+python3 bench/runner/compare.py compare --baseline-tag <基线> --candidate-tag <名称>
+```
+
+- 10 项指标：成功率、首个 Finding 时间、每百万 token 验证漏洞数、误报率、重复意图率、证据完整率、覆盖召回、重启恢复率、人工干预次数、无效工具调用率；其中成功率、误报率、证据完整率、覆盖召回、重启恢复率是硬指标。
+- 建议每个 fixture 重复 2–3 次再下结论；单次结果置信度为 low。
+- 最近一轮（2026-12-13，`smoke` 子集，候选含本轮 RuoJi6/ARTEX 移植与修复）：4/5 通过，唯一失败项 `webapp-upload` 与基线同为「900s 超时」（同一 fixture 在改动前也超时，非本次引入）；硬指标无回退（成功率 60% → 80%、误报率 0、证据完整率 100%、覆盖召回 100%、重启恢复 100%），重启恢复实验通过（停机 1.6s 后继续并完成）。逐条数字与判定见 [`bench/reports/`](bench/reports/)（本地生成，不入库）与 [`docs/plans/ruoji6-artex-acceptance.md`](docs/plans/ruoji6-artex-acceptance.md)。
 
 ## 开发
 
@@ -778,13 +801,13 @@ flowchart TB
 
 以下项目统一作为 Ghoul 的来源、对照或演进参考列出；具体代码吸收按合并计划和对应工作包逐项记录，未复制项目的许可证以各自仓库为准。
 
-- [Ghoul](https://github.com/vu1Art1st/Ghoul)：本仓库，AGPL-3.0。
+- [Ghoul](https://github.com/vu1Art1st/ARTEX-Ghoul)：本仓库，AGPL-3.0。
 - [ARTEX](https://github.com/Autumn-27/ARTEX)：Ghoul 的上游演进基础，AGPL-3.0。
 - [ARTEX-main](https://github.com/sharenjun/ARTEX-main)：可靠性、Planner handoff、完成审计、Worker 池和 Repeater 参考。
 - [Pojun](https://github.com/chu0119/Pojun)：漏洞情报、证据硬闸、意图预算、DOCX 报告和 Skill 参考。
 - [artex-ymh](https://github.com/panda0x123/artex-ymh)：LLM 墙钟、deadline、chains、RoE、伪装门控和 doctor 参考。
 - [artex-ld](https://github.com/IcebergN2026/artex-ld)：意图审核、场景模板、Finding 派发和证据版本参考。
-- [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX)：Basic Auth、日历任务、代理池、Egress Probe 和 Finding 归并参考。
+- [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX)：Basic Auth、日历任务、代理池、Egress Probe 和 Finding 归并参考；2026-12 起按函数级移植了运行期开关、旁路问答、外部 MCP、备份恢复、容器沙箱与透明网关等能力（固定 commit `c556195`，逐文件来源见 [`docs/plans/ruoji6-artex-provenance.md`](docs/plans/ruoji6-artex-provenance.md)）。
 - [Toshell](https://github.com/iQingshan/Toshell)：唯一 C2 后端，锁定 `v1.4.3 / 8bf4643`，MIT。
 - [ScopeSentry](https://github.com/Autumn-27/ScopeSentry)：资产同步参考。
 - [AegisHook](https://github.com/RuoJi6/AegisHook)：审批详情组件展示结构参考。
@@ -793,4 +816,4 @@ flowchart TB
 
 ### AGPL 来源与修改说明
 
-Ghoul 的修改、分发和网络部署继续适用 AGPL-3.0。Toshell 通过独立 sidecar、REST/WS 与只读 MCP 集成；镜像基于上游固定 Release 下载并校验 `checksums.txt`，未复制、修改或静态链接 Toshell 源码。契约快照仅记录公开 API 响应。若后续复制或修改 Toshell 代码，必须保留其 MIT notice，并在本文件、发布说明和对应源文件中记录变更与日期。
+Ghoul 的修改、分发和网络部署继续适用 AGPL-3.0。从 RuoJi6/ARTEX 移植的代码保留其 AGPL-3.0 许可与文件头出处标注（`Ported from RuoJi6/ARTEX@c556195 <path>`），本仓库继续以 AGPL-3.0 分发。Toshell 通过独立 sidecar、REST/WS 与只读 MCP 集成；镜像基于上游固定 Release 下载并校验 `checksums.txt`，未复制、修改或静态链接 Toshell 源码。契约快照仅记录公开 API 响应。若后续复制或修改 Toshell 代码，必须保留其 MIT notice，并在本文件、发布说明和对应源文件中记录变更与日期。

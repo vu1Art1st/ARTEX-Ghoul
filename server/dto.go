@@ -64,6 +64,17 @@ type TaskDTO struct {
 	ArchiveBlockedBy   string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs         []int64            `json:"company_ids"`
 	CoverageEnabled    bool               `json:"coverage_enabled"` // 资产覆盖度功能开关(创建时定)
+	// P10（RuoJi6/ARTEX@c556195）：无成果止损配置与结果；stop_reason=no_result 时前端
+	// 把 timeout 终态显示为「无成果止损」。
+	ActiveRunSeconds    int64  `json:"active_run_seconds"`
+	NoResultSeconds     int    `json:"no_result_seconds"`
+	NoResultMinFindings int    `json:"no_result_min_findings"`
+	NoResultMinSeverity string `json:"no_result_min_severity"`
+	NoResultCheckedAt   string `json:"no_result_checked_at,omitempty"`
+	StopReason          string `json:"stop_reason,omitempty"`
+	// P8（RuoJi6/ARTEX@c556195）：worker 目标并发与实际存活循环数，前端据此显示热更新状态。
+	WorkerTargetCount int `json:"worker_target_count"`
+	WorkerActualCount int `json:"worker_actual_count"`
 }
 
 // FindingSeverityDTO 是任务列表里按严重度分档的漏洞计数（严重/高/中/低）。
@@ -113,30 +124,37 @@ func taskDTO(t *Task, status string) TaskDTO {
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
 	return TaskDTO{
-		ID:                 t.ID,
-		ExplorationID:      t.ExpID,
-		Name:               lifecycle.Name,
-		CategoryID:         lifecycle.CategoryID,
-		CategoryName:       lifecycle.CategoryName,
-		Pinned:             lifecycle.PinnedAt > 0,
-		PinnedAt:           completedRFC(lifecycle.PinnedAt),
-		Description:        t.Description,
-		Goal:               t.Goal,
-		Status:             status,
-		CreatedAt:          rfc3339(time.Unix(t.CreatedAt, 0)),
-		CreatedUnix:        t.CreatedAt,
-		CompletedAt:        completedRFC(lifecycle.CompletedAt),
-		CompletedUnix:      lifecycle.CompletedAt,
-		Paused:             lifecycle.Paused,
-		Queued:             lifecycle.Queued,
-		LLMProfileID:       llmState.ProfileID,
-		LLMProfileIDs:      profileIDs,
-		ActiveLLMProfileID: llmState.ActiveID,
-		LLMFailoverState:   llmState.FailoverState,
-		LLMFailoverReason:  llmState.FailoverReason,
-		SourceTaskIDs:      sourceIDs,
-		CompanyIDs:         lifecycle.CompanyIDs,
-		CoverageEnabled:    t.CoverageEnabled,
+		ID:                  t.ID,
+		ExplorationID:       t.ExpID,
+		Name:                lifecycle.Name,
+		CategoryID:          lifecycle.CategoryID,
+		CategoryName:        lifecycle.CategoryName,
+		Pinned:              lifecycle.PinnedAt > 0,
+		PinnedAt:            completedRFC(lifecycle.PinnedAt),
+		Description:         t.Description,
+		Goal:                t.Goal,
+		Status:              status,
+		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
+		CreatedUnix:         t.CreatedAt,
+		CompletedAt:         completedRFC(lifecycle.CompletedAt),
+		CompletedUnix:       lifecycle.CompletedAt,
+		Paused:              lifecycle.Paused,
+		Queued:              lifecycle.Queued,
+		LLMProfileID:        llmState.ProfileID,
+		LLMProfileIDs:       profileIDs,
+		ActiveLLMProfileID:  llmState.ActiveID,
+		LLMFailoverState:    llmState.FailoverState,
+		LLMFailoverReason:   llmState.FailoverReason,
+		SourceTaskIDs:       sourceIDs,
+		CompanyIDs:          lifecycle.CompanyIDs,
+		CoverageEnabled:     t.CoverageEnabled,
+		WorkerTargetCount:   lifecycle.WorkerCount,
+		ActiveRunSeconds:    lifecycle.ActiveRunSeconds,
+		NoResultSeconds:     lifecycle.NoResultSeconds,
+		NoResultMinFindings: lifecycle.NoResultMinFindings,
+		NoResultMinSeverity: lifecycle.NoResultMinSeverity,
+		NoResultCheckedAt:   completedRFC(lifecycle.NoResultCheckedAt),
+		StopReason:          lifecycle.StopReason,
 	}
 }
 
@@ -337,6 +355,7 @@ type FindingDTO struct {
 	Summary   string `json:"summary"`
 	Evidence  string `json:"evidence"`
 	Report    string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
+	Remark    string `json:"remark,omitempty"` // 人工备注(P14);仅详情/编辑接口返回
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -486,6 +505,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Summary:   f.Summary,
 		Evidence:  f.Evidence,
 		Report:    f.Report,
+		Remark:    f.Remark,
 		TS:        rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)

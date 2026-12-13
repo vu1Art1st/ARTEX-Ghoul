@@ -1104,6 +1104,9 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+-- P26（RuoJi6/ARTEX@c556195 db/schema.sql）：会话绑定的沙箱容器（scope=task|session）。
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS sandbox_scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS sandbox_owner_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
@@ -1776,6 +1779,14 @@ CREATE INDEX IF NOT EXISTS idx_side_sessions_conv ON side_question_sessions(conv
 CREATE INDEX IF NOT EXISTS idx_side_sessions_task ON side_question_sessions(task_id);
 CREATE INDEX IF NOT EXISTS idx_side_sessions_exp ON side_question_sessions(exploration_id);
 CREATE INDEX IF NOT EXISTS idx_side_sessions_intent ON side_question_sessions(intent_id);
+-- P17 旁路问答扩展（RuoJi6/ARTEX@c556195 db/schema.sql）：审批记录页的上下文以审批行为父。
+-- 追加列；CHECK 只是**放宽**允许的组合（先 DROP IF EXISTS 再 ADD，可重复执行、不动任何数据）。
+ALTER TABLE side_question_sessions ADD COLUMN IF NOT EXISTS approval_id BIGINT REFERENCES intercept_pending(id) ON DELETE CASCADE;
+ALTER TABLE side_question_sessions DROP CONSTRAINT IF EXISTS side_question_sessions_check;
+ALTER TABLE side_question_sessions ADD CONSTRAINT side_question_sessions_check CHECK (approval_id IS NOT NULL OR
+    (conversation_id IS NOT NULL AND task_id IS NULL AND exploration_id IS NULL AND intent_id IS NULL)
+    OR (conversation_id IS NULL AND task_id IS NOT NULL AND exploration_id IS NOT NULL));
+CREATE INDEX IF NOT EXISTS idx_side_sessions_approval ON side_question_sessions(approval_id);
 
 CREATE TABLE IF NOT EXISTS side_question_requests (
     id TEXT PRIMARY KEY,
@@ -2286,3 +2297,80 @@ CREATE TABLE IF NOT EXISTS planner_handoff_history (
  checked_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(task_id,version)
 );
+
+-- P8（RuoJi6/ARTEX@c556195）：任务级 worker 并发覆盖。0 = 跟随全局 workers 设置，
+-- 1..50 = 该任务固定槽位数（增容立即补、缩容等当前意图结束）。只追加，不改既有行。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS worker_count integer NOT NULL DEFAULT 0;
+
+-- P10（RuoJi6/ARTEX@c556195）：无成果止损 + 累计实际运行时长。
+-- active_run_seconds/run_segment_started_at 由暂停/排队/终态转换维护；no_result_* 是
+-- 一次性检查点；stop_reason 记录已提交但尚未完成的停止原因（重启可恢复）。只追加。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS active_run_seconds BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_segment_started_at TIMESTAMPTZ;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS no_result_seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS no_result_min_findings INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS no_result_min_severity TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS no_result_base_seconds BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS no_result_checked_at TIMESTAMPTZ;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS stop_reason TEXT NOT NULL DEFAULT '';
+
+-- P14（RuoJi6/ARTEX@c556195）：漏洞人工备注。只追加列，历史行默认空串。
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS remark TEXT NOT NULL DEFAULT '';
+
+-- P18（RuoJi6/ARTEX@c556195）：审批列表轻量轮询的部分覆盖索引。
+-- 只覆盖 pending 行，COUNT/按任务汇总不再全表扫。
+CREATE INDEX IF NOT EXISTS idx_intercept_pending_created ON intercept_pending(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_intercept_pending_pending_task
+    ON intercept_pending(task_id, created_at DESC)
+    INCLUDE (agent_name)
+    WHERE status = 'pending';
+
+-- =====================================================================
+-- P19（RuoJi6/ARTEX@c556195）：MCP 服务端访问令牌与调用审计。
+--   api_tokens       访问令牌：长期、可吊销、可限权，只存 SHA-256，明文仅创建时返回一次
+--   api_token_tasks  令牌建过的任务，用于并发/每小时限额
+--   mcp_audit_log    每次 tools/call 的审计记录
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id                 BIGSERIAL PRIMARY KEY,
+    name               TEXT NOT NULL,
+    -- SHA-256(明文) 的十六进制。令牌本身是 32 字节随机数，不需要 bcrypt 这类慢哈希。
+    token_hash         TEXT NOT NULL UNIQUE,
+    -- 明文前缀，仅用于在列表里辨认是哪一个令牌。
+    token_prefix       TEXT NOT NULL,
+    -- 权限范围：read / task:create / task:control，由 server 侧白名单校验。
+    scopes             JSONB NOT NULL DEFAULT '[]',
+    -- 限定企业：非空时只能在这些企业下建任务、也只能看到/控制这些企业下的任务。
+    company_ids        JSONB NOT NULL DEFAULT '[]',
+    -- 限额，0 = 不限。max_active_tasks 统计本令牌建的、尚未进入终态的任务(含暂停/排队)。
+    max_active_tasks   INTEGER NOT NULL DEFAULT 0,
+    max_tasks_per_hour INTEGER NOT NULL DEFAULT 0,
+    expires_at         TIMESTAMPTZ,
+    last_used_at       TIMESTAMPTZ,
+    revoked_at         TIMESTAMPTZ,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- task_id 不加外键：任务删除后这行仍要计入「每小时建任务数」，否则建了就删可绕过限额。
+CREATE TABLE IF NOT EXISTS api_token_tasks (
+    token_id   BIGINT NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+    task_id    BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (token_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_api_token_tasks_recent ON api_token_tasks(token_id, created_at DESC);
+
+-- token_id 不加外键：令牌删除后审计仍要留存，token_name 冗余保存当时的名称。
+CREATE TABLE IF NOT EXISTS mcp_audit_log (
+    id          BIGSERIAL PRIMARY KEY,
+    token_id    BIGINT NOT NULL,
+    token_name  TEXT NOT NULL DEFAULT '',
+    tool        TEXT NOT NULL,
+    args        TEXT NOT NULL DEFAULT '',
+    ok          BOOLEAN NOT NULL,
+    result      TEXT NOT NULL DEFAULT '',
+    remote_addr TEXT NOT NULL DEFAULT '',
+    duration_ms BIGINT NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_log_token ON mcp_audit_log(token_id, id DESC);

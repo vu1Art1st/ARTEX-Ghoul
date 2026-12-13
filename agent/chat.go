@@ -9,6 +9,8 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
@@ -118,12 +120,44 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// Pure assistant: DefaultTools as the base; AugmentTools layers in the key's
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
-	base := actool.DefaultTools()
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
+	// P26：容器沙箱开启时，命令与文件工具都落到该会话的容器里（宿主侧只做路径映射）；
+	// local 模式维持 P13 的会话私有 .tmp + 文件工具限定。
+	// Ported from RuoJi6/ARTEX@c556195 agent/chat.go
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID}
+	if preset, ok := sandbox.TargetFrom(ctx); ok && preset.Valid() {
+		sbTarget = preset
+	}
+	sbCtx, sbHostRoot, sbEnv, sbRelease, sandboxActive := beginSandboxRun(ctx, sbTarget, sessionID, c.proxyAddr, c.proxyCACert)
+	displayWorkDir := sessionWorkDir
+	displayDataDir := c.workDir
+	var base []actool.CoreTool
+	var tmpDir string
+	var bashEnv []string
+	if sandboxActive {
+		defer sbRelease()
+		ctx = sbCtx
+		base = wrapSandboxFileTools(guardedDefaultTools(), sbHostRoot, "")
+		bashEnv = sbEnv
+		displayWorkDir = sandbox.ContainerWorkDir
+		displayDataDir = sandbox.ContainerWorkDir
+	} else {
+		base, tmpDir, bashEnv = isolateRunTools(guardedDefaultTools(), sessionWorkDir, "", RuntimeEnv(c.workDir, c.proxyAddr, c.proxyCACert))
+	}
+	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, WorkDir: sessionWorkDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
-	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
+	system, boundary := deferredSystem(chatSystem(agentKey, displayDataDir, displayWorkDir), def)
+	// P26：web_fetch 也带上本轮来源归属（会话容器），抓包代理据此把流量记到正确的
+	// 会话/任务名下；没有 CA 或代理时退回原始代理地址。
+	webFetchProxy := c.proxyAddr
+	if c.proxyCACert != "" && c.proxyAddr != "" {
+		webFetchProxy = traffic.FormatProxyContextURL(c.proxyAddr, traffic.SourceIdentity{
+			Scope:     string(sbTarget.Scope),
+			OwnerID:   sbTarget.OwnerID,
+			SessionID: sessionID,
+		})
+	}
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    system,
@@ -133,7 +167,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
 		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
-		WebFetchProxy:   c.proxyAddr,
+		WebFetchProxy:   webFetchProxy,
 		WebFetchCACert:  c.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
@@ -145,7 +179,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		DeepSeekSearchAPIKey:  ws.DeepSeekAPIKey,
 		DeepSeekSearchModel:   ws.DeepSeekModel,
 		WebSearchProxy:        ws.Proxy,
-		BashEnv:               RuntimeEnv(c.workDir, c.proxyAddr, c.proxyCACert), // Bash 子命令默认走代理+信任 CA
+		BashEnv:               bashEnv, // Bash 子命令默认走代理+信任 CA，并带会话私有 TMPDIR
 		WorkingDir:            sessionWorkDir,
 		MaxTurns:              maxTurns,
 		MaxDuration:           maxDuration,
@@ -170,7 +204,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
 	enableNoa(&opts, c.noaEnabledFn, c.workDir, "chat-"+sessionID, noaWarn("chat-"+sessionID))
 	ctx = attachSideCapture(ctx, &opts)
-	s := agentcore.NewSession(opts)
+	s := newAgentSession(opts)
 	defer s.Close()
 	// reload prior conversation so the agent has context across turns (each Chat is
 	// a fresh session). First turn: no file yet → Resume loads nothing and proceeds.

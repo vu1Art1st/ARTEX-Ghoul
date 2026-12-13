@@ -496,6 +496,9 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	default:
 		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: cfg.FailAction, Message: "模型输出无法解析,按失败策略处理"}
 	}
+	// P17（RuoJi6/ARTEX@c556195）：脚本快照不完整时，即便模型给出 allow 也强制
+	// 转人工——只看到半截脚本就无法排除隐藏副作用。deny/ask 不受影响。
+	out = applyIncompleteScriptPolicy(input, out)
 	// A model verdict never carries a rule; keep RuleID 0 (→ NULL) for history.
 	out.RuleID = 0
 	if len(modelInput) > 0 {
@@ -519,6 +522,17 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 		out.TimeoutAction = cfg.AskTimeoutAction
 	}
 	return out, true
+}
+
+// applyIncompleteScriptPolicy escalates an "allow" to human review when the
+// referenced script could not be fully captured. Ported from
+// RuoJi6/ARTEX@c556195 intercept/intercept.go (P17).
+func applyIncompleteScriptPolicy(input ReviewInput, out Decision) Decision {
+	if input.ScriptCaptureStatus == "incomplete" && out.Action == "allow" {
+		out.Action = "ask"
+		out.Message = "脚本未能完整附加，无法排除隐藏副作用，需要人工确认"
+	}
+	return out
 }
 
 func judgeActionLabel(action string) string {
@@ -553,8 +567,13 @@ func (i *Interceptor) MatchWithError(toolName string, input []byte) (Decision, b
 	if err != nil {
 		return Decision{}, false, err
 	}
+	// Decode once per call: JSON escapes newlines, tabs and quotes (Go's encoder
+	// also escapes & < >), so matching only the raw bytes misses rules like
+	// `\brm\b` in "cd /tmp\nrm -rf /var/www".
+	// Ported from RuoJi6/ARTEX@c556195 intercept/intercept.go
+	values := inputStrings(input)
 	for _, r := range rules {
-		if ruleMatches(r, toolName, input) {
+		if ruleMatches(r, toolName, input, values) {
 			msg := r.Message
 			if msg == "" {
 				msg = defaultMessage(r.Action, r.Name)
@@ -574,20 +593,62 @@ func (i *Interceptor) MatchWithError(toolName string, input []byte) (Decision, b
 	return Decision{}, false, nil
 }
 
-func ruleMatches(r compiledRule, toolName string, input []byte) bool {
-	var subject string
+// Ported from RuoJi6/ARTEX@c556195 intercept/intercept.go
+// ruleMatches reports whether r applies to the call. tool_input rules are tried
+// against the raw JSON first, then against each decoded string value in values.
+// The raw form alone is not enough: JSON escapes newlines, tabs and quotes, and
+// Go's encoder also escapes & < >, so a rule like `\brm\b` never fires on
+// "cd /tmp\nrm -rf /var/www" (the raw bytes read `\nrm`, with no word boundary).
+func ruleMatches(r compiledRule, toolName string, input []byte, values []string) bool {
 	switch r.MatchTarget {
 	case "tool_name":
-		subject = toolName
+		return r.matchString(toolName)
 	case "tool_input":
-		subject = string(input)
-	default:
-		return false
+		if r.matchString(string(input)) {
+			return true
+		}
+		for _, v := range values {
+			if r.matchString(v) {
+				return true
+			}
+		}
 	}
+	return false
+}
+
+func (r compiledRule) matchString(s string) bool {
 	if r.MatchType == "regex" {
-		return r.re != nil && r.re.MatchString(subject)
+		return r.re != nil && r.re.MatchString(s)
 	}
-	return strings.Contains(subject, r.Pattern)
+	return strings.Contains(s, r.Pattern)
+}
+
+// inputStrings returns every string value in a JSON tool input, at any depth.
+// Object keys are skipped. It returns nil if the input is not valid JSON.
+// Ported from RuoJi6/ARTEX@c556195 intercept/intercept.go
+func inputStrings(input []byte) []string {
+	var doc any
+	if json.Unmarshal(input, &doc) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			out = append(out, v)
+		case []any:
+			for _, e := range v {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range v {
+				walk(e)
+			}
+		}
+	}
+	walk(doc)
+	return out
 }
 
 func defaultMessage(action, name string) string {

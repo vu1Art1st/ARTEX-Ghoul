@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TablePagination } from "@/components/table-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +26,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useSideQuestions } from "@/hooks/use-side-questions";
 import { api } from "@/lib/api";
 import type {
   InterceptApprovalFilter,
@@ -301,6 +303,8 @@ export function ApprovalDetail({
   const [error, setError] = React.useState("");
   const [retry, setRetry] = React.useState(0);
   const [more, setMore] = React.useState(defaultExpanded);
+  // 审批记录页的旁路问答（P17 扩展）：上下文按审批行为父，只读、不执行任何工具。
+  const side = useSideQuestions(`/api/intercept/history/${row.id}`);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Status, refresh and retry invalidate details without closing the panel.
   React.useEffect(() => {
@@ -337,9 +341,30 @@ export function ApprovalDetail({
   if (audit?.model_fallback) initialLabel = "模型异常回退";
 
   return (
+    <SideQuestionWorkspace
+      side={side}
+      label={`审批 #${row.id} · ${row.tool_name}`}
+      composerLayout="stacked"
+      placeholder="就这条审批的脚本、命令或判定理由提问（模型只读材料，不会执行任何操作）"
+      noSnapshotHint="该审批记录暂无可用的审查材料"
+      emptyDescription="还没有提问记录。可以问脚本作用、会改动什么、为什么被放行或拦截。"
+      disclaimer="模型只读这次的审批材料，解释仅供参考；放行/拦截仍由你判定，问答不会执行任何操作。历史按审批终结后 30 天自动清理（GHOUL_SIDE_APPROVAL_RETENTION_DAYS 可调）。"
+      suggestions={[
+        { label: "脚本作用", question: "此脚本的作用是什么？" },
+        { label: "影响范围", question: "脚本会修改哪些文件或数据？" },
+        { label: "判定理由", question: "为什么这次被放行或拦截？" },
+        { label: "不确定行为", question: "脚本中有哪些未确定行为？" },
+      ]}
+      className={cn(side.open ? "min-h-[460px]" : "min-h-0")}
+      mainClassName="overflow-visible"
+    >
     <div className="flex min-w-0 flex-col gap-4 p-3 sm:p-5">
       <div className="grid min-w-0 gap-5 rounded-xl border bg-muted/20 p-4 lg:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-medium">工具请求</span>
+            <SideQuestionButton side={side} />
+          </div>
           <CodeBlock
             label={`${current.agent_name || current.conv_agent_key || "Agent"} · 工具请求`}
             text={JSON.stringify(row.tool_input ?? {}, null, 2)}
@@ -512,6 +537,7 @@ export function ApprovalDetail({
         </Collapsible>
       ) : null}
     </div>
+    </SideQuestionWorkspace>
   );
 }
 

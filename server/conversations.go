@@ -56,18 +56,45 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	cs, err := pg.ListConversations()
+	q := r.URL.Query()
+	if !listPageRequested(q) {
+		// 不传分页参数 = 保持既有全量行为（本仓库前端没有会话分页 UI）。
+		cs, err := pg.ListConversations()
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		s.fillConversationSandboxes(cs)
+		items := make([]conversationListItem, 0, len(cs))
+		s.chatMu.Lock()
+		for _, c := range cs {
+			items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
+		}
+		s.chatMu.Unlock()
+		writeJSON(w, 200, map[string]any{"conversations": items})
+		return
+	}
+	// Ported from RuoJi6/ARTEX@c556195 server/conversations.go：服务端分页。
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	cs, total, err := pg.ListConversationsPage(q.Get("q"), q.Get("agent_key"), limit, offset)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.fillConversationSandboxes(cs)
 	items := make([]conversationListItem, 0, len(cs))
 	s.chatMu.Lock()
 	for _, c := range cs {
 		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
 	}
 	s.chatMu.Unlock()
-	writeJSON(w, 200, map[string]any{"conversations": items})
+	writeJSON(w, 200, map[string]any{
+		"conversations": items,
+		"total":         total,
+		"page":          page,
+		"page_size":     limit,
+		"has_more":      offset+len(items) < total,
+	})
 }
 
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
@@ -469,6 +496,9 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 	if len(userMessage) == 1 {
 		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: userMessage[0]})
 	}
+	// P26（RuoJi6/ARTEX@c556195 server/conversations.go）：把本轮绑定到会话自己的
+	// 沙箱容器；local 模式下该函数原样返回 ctx，不改变现有行为。
+	ctx = s.ensureConversationSandbox(ctx, c)
 	go s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 

@@ -60,16 +60,28 @@ type Task struct {
 	CompanyIDs         []int64 `json:"company_ids,omitempty"`
 	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout 为终态；空/其它则由运行态推导)
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。DeadlineAt/FirstRunAt 为 unix 秒,0=未设/未运行。
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
-	llmMu                sync.RWMutex
+	TimeoutSeconds       int  `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int  `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
+	CoverageEnabled      bool `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
+	// WorkerCount 任务级 worker 并发覆盖：0=跟随全局，1..50=固定槽位（P8 并发热更新）。
+	// Ported from RuoJi6/ARTEX@c556195 server/manager.go
+	WorkerCount int `json:"worker_count"`
+	// P10（RuoJi6/ARTEX@c556195 server/manager.go）：累计实际运行秒数 + 无成果止损检查点。
+	ActiveRunSeconds    int64                  `json:"active_run_seconds"`
+	RunSegmentStartedAt int64                  `json:"run_segment_started_at,omitempty"`
+	NoResultSeconds     int                    `json:"no_result_seconds"`
+	NoResultMinFindings int                    `json:"no_result_min_findings"`
+	NoResultMinSeverity string                 `json:"no_result_min_severity"`
+	NoResultBaseSeconds int64                  `json:"no_result_base_seconds"`
+	NoResultCheckedAt   int64                  `json:"no_result_checked_at,omitempty"`
+	StopReason          string                 `json:"stop_reason,omitempty"`
+	FirstRunAt          int64                  `json:"first_run_at,omitempty"`
+	DeadlineAt          int64                  `json:"deadline_at,omitempty"`
+	Store               *pgdb.ExplorationStore `json:"-"`
+	Guard               *guard.Guard           `json:"-"`
+	notify              chan struct{}
+	lifecycleMu         sync.RWMutex
+	llmMu               sync.RWMutex
 
 	// pendingTriggers accumulates the concrete changes (worker done / finding) that
 	// fired planning rounds since the last one consumed them. The debounce coalesces
@@ -97,6 +109,18 @@ type taskLifecycleState struct {
 	CompanyIDs    []int64
 	CategoryID    *int64
 	CategoryName  string
+	WorkerCount   int
+	// P10 运行时钟与无成果止损检查点（与 db.Task 同步）。
+	ActiveRunSeconds    int64
+	RunSegmentStartedAt int64
+	NoResultSeconds     int
+	NoResultMinFindings int
+	NoResultMinSeverity string
+	NoResultBaseSeconds int64
+	NoResultCheckedAt   int64
+	StopReason          string
+	// PauseReason 是暂停原因的人话说明（MCP get_task 展示用）；空=未记录。
+	PauseReason string
 }
 
 // setContract 在 Engagement 原子更新提交后同步内存中的任务契约。
@@ -388,6 +412,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	pg, err := pgdb.Open(dsn)
 	if err != nil {
 		return nil, err
+	}
+	// P10：进程重启后无法得知旧运行段的真实结束时间，先丢弃，等引擎真正恢复执行
+	// 时再开新段，避免把停机时间算进累计实际运行。
+	if _, err := pg.ClearOpenTaskRunSegments(); err != nil {
+		_ = pg.Close()
+		return nil, fmt.Errorf("clear stale task run segments: %w", err)
 	}
 	if err := pg.RecoverFindingRetests(); err != nil {
 		pg.Close()
@@ -994,8 +1024,12 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
-		CoverageEnabled: pt.CoverageEnabled,
-		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		CoverageEnabled:  pt.CoverageEnabled,
+		WorkerCount:      pt.WorkerCount,
+		ActiveRunSeconds: pt.ActiveRunSeconds, RunSegmentStartedAt: unixOrZero(pt.RunSegmentStartedAt),
+		NoResultSeconds: pt.NoResultSeconds, NoResultMinFindings: pt.NoResultMinFindings, NoResultMinSeverity: pt.NoResultMinSeverity,
+		NoResultBaseSeconds: pt.NoResultBaseSeconds, NoResultCheckedAt: unixOrZero(pt.NoResultCheckedAt), StopReason: pt.StopReason,
+		FirstRunAt: unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: taskGuard(ic, pg), notify: make(chan struct{}, 1),
 	}
 }
@@ -1022,6 +1056,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	task.updateLifecycle(func(state *taskLifecycleState) {
 		state.Name = updated.Name
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
+		state.WorkerCount = updated.WorkerCount
 	})
 	return task, nil
 }
@@ -1311,8 +1346,10 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		mode = ""
 	}
 
-	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
+	var queuedAt, completedAt, firstRunAt, deadlineAt, admNoResultChecked, admSegmentStarted sql.NullTime
 	var committedMode string
+	var admActive, admNoResultBase int64
+	var admStopReason string
 	err = m.pg.QueryRow(`UPDATE tasks
 	SET status=$2,
 	    -- Ported from sharenjun/ARTEX-main@cf084b8 server/manager.go（B5）：状态/准入
@@ -1341,10 +1378,22 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	    deadline_at=CASE
 	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE deadline_at
-	    END
+	    END,
+	    -- P10：从「无成果止损」复活的任务重置检查点与基准，止损计时从头开始。
+	    no_result_base_seconds=CASE
+	        WHEN $6='timeout' AND stop_reason='no_result' AND $2 NOT IN ('done','failed','timeout') THEN active_run_seconds
+	        ELSE no_result_base_seconds
+	    END,
+	    no_result_checked_at=CASE
+	        WHEN $6='timeout' AND stop_reason='no_result' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+	        ELSE no_result_checked_at
+	    END,
+	    stop_reason=CASE WHEN $6 IN ('done','failed','timeout') AND $2 NOT IN ('done','failed','timeout') THEN '' ELSE stop_reason END,
+	    active_run_seconds=active_run_seconds + CASE WHEN ($3 OR $2 IN ('done','failed','timeout')) AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+	    run_segment_started_at=CASE WHEN $3 OR $2 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at, active_run_seconds, run_segment_started_at, no_result_base_seconds, no_result_checked_at, stop_reason`, n, status, queued, mode, preservePosition, expectedStatus).
+		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt, &admActive, &admSegmentStarted, &admNoResultBase, &admNoResultChecked, &admStopReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
@@ -1375,6 +1424,17 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 			if deadlineAt.Valid {
 				state.DeadlineAt = deadlineAt.Time.Unix()
 			}
+			state.ActiveRunSeconds = admActive
+			state.NoResultBaseSeconds = admNoResultBase
+			state.StopReason = admStopReason
+			state.RunSegmentStartedAt = 0
+			if admSegmentStarted.Valid {
+				state.RunSegmentStartedAt = admSegmentStarted.Time.Unix()
+			}
+			state.NoResultCheckedAt = 0
+			if admNoResultChecked.Valid {
+				state.NoResultCheckedAt = admNoResultChecked.Time.Unix()
+			}
 		})
 	}
 	m.mu.Unlock()
@@ -1393,11 +1453,15 @@ func (m *Manager) ApplyTaskPause(id string) error {
 		return err
 	}
 	var mode string
+	var pausedActive int64
+	var pausedStarted sql.NullTime
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, planner_handoff_epoch=planner_handoff_epoch+1
+		SET paused=true, queued=false, queued_at=NULL, planner_handoff_epoch=planner_handoff_epoch+1,
+		    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+		    run_segment_started_at=NULL
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
+		RETURNING COALESCE(queue_mode,''), active_run_seconds, run_segment_started_at`, n).Scan(&mode, &pausedActive, &pausedStarted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for pause", id)
 	}
@@ -1411,6 +1475,12 @@ func (m *Manager) ApplyTaskPause(id string) error {
 			state.Queued = false
 			state.QueuedAt = 0
 			state.QueueMode = mode
+			state.ActiveRunSeconds = pausedActive
+			if pausedStarted.Valid {
+				state.RunSegmentStartedAt = pausedStarted.Time.Unix()
+			} else {
+				state.RunSegmentStartedAt = 0
+			}
 		})
 	}
 	m.mu.Unlock()
@@ -1430,16 +1500,20 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 	}
 	var queuedAt time.Time
 	var committedMode string
+	var enqActive int64
+	var enqStarted sql.NullTime
 	err = m.pg.QueryRow(`UPDATE tasks
 		SET queued=true,
 		    planner_handoff_epoch=planner_handoff_epoch+1,
 		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
+		    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+		    run_segment_started_at=NULL,
 		    queue_mode=CASE
 		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
 		        ELSE 'resume'
 		    END
 		WHERE id=$1 AND deleted_at IS NULL
-		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
+		RETURNING queued_at, queue_mode, active_run_seconds, run_segment_started_at`, n, mode).Scan(&queuedAt, &committedMode, &enqActive, &enqStarted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for enqueue", id)
 	}
@@ -1452,6 +1526,12 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 			state.QueuedAt = queuedAt.UnixNano()
 			state.Queued = true
 			state.QueueMode = committedMode
+			state.ActiveRunSeconds = enqActive
+			if enqStarted.Valid {
+				state.RunSegmentStartedAt = enqStarted.Time.Unix()
+			} else {
+				state.RunSegmentStartedAt = 0
+			}
 		})
 	}
 	m.mu.Unlock()
@@ -1559,6 +1639,82 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
+// StartTaskRunSegment begins a run segment once actual execution starts (P10).
+// Idempotent; refuses to start while paused or queued.
+func (m *Manager) StartTaskRunSegment(id string) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	active, started, err := m.pg.StartTaskRunSegment(n)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.ActiveRunSeconds = active
+			state.RunSegmentStartedAt = unixOrZero(started)
+		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// FinalizeTaskRunSegment folds the open segment into accumulated runtime (P10).
+func (m *Manager) FinalizeTaskRunSegment(id string) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	active, _, err := m.pg.FinalizeTaskRunSegment(n)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.ActiveRunSeconds = active
+			state.RunSegmentStartedAt = 0
+		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// SetTaskStatusGuardedReason commits the terminal status together with its cause
+// (only timeout carries a reason, e.g. db.StopReasonNoResult).
+func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won bool, err error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	active, started, won, err := m.pg.SetTerminalStatusGuardedReasonRuntime(n, status, reason)
+	if err != nil || !won {
+		return won, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = status
+			state.StopReason = reason
+			state.ActiveRunSeconds = active
+			state.RunSegmentStartedAt = unixOrZero(started)
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	return won, nil
+}
+
 func (m *Manager) SetTaskStatus(id, status string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()

@@ -257,8 +257,12 @@ const UNCATEGORIZED_VALUE = "uncategorized";
 const PAUSABLE_STATUSES = new Set<TaskStatus>(["created", "queued", "running"]);
 const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "done", "failed", "timeout"]);
 
+// 终态任务也给"继续"按钮（P9 原地重开）：后端只会在仍有未完成目标/待执行意图时
+// 放行，否则返回 409 并把原因显示出来，不会凭空新建任务。
+const REOPENABLE_STATUSES = new Set<TaskStatus>(["done", "failed", "timeout"]);
+
 function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
-  if (status === "paused") return "resume";
+  if (status === "paused" || REOPENABLE_STATUSES.has(status)) return "resume";
   if (PAUSABLE_STATUSES.has(status)) return "pause";
   return null;
 }
@@ -558,7 +562,8 @@ export default function TasksPage() {
   const controlTask = React.useCallback(
     async (id: string, action: "pause" | "resume") => {
       try {
-        const result = await api.controlTask(id, action);
+        const result =
+          action === "resume" ? await api.resumeTask(id) : await api.controlTask(id, action);
         toast.success(
           action === "pause" ? `任务 #${id} 已暂停` : `任务 #${id} 已继续${result.queued ? "，已进入队列" : ""}`,
         );
@@ -1218,7 +1223,7 @@ const TaskRow = React.memo(function TaskRow({
         {task.goal}
       </TableCell>
       <TableCell>
-        <StatusBadge domain="task" value={task.status} dot />
+        <StatusBadge domain="task" value={task.status} stopReason={task.stop_reason} dot />
       </TableCell>
       <TableCell className="text-muted-foreground text-center text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (
@@ -1450,7 +1455,7 @@ function TaskControlButton({
 }) {
   const [pending, setPending] = React.useState(false);
   const action = taskControlAction(task.status);
-  const label = action === "resume" ? "继续任务" : "暂停任务";
+  const label = action === "resume" ? (REOPENABLE_STATUSES.has(task.status) ? "重新打开任务" : "继续任务") : "暂停任务";
   return (
     <Button
       size="icon"
@@ -2431,7 +2436,7 @@ function SourceTaskPicker({
                     </p>
                     {task?.goal && <p className="text-muted-foreground truncate text-xs">{task.goal}</p>}
                   </div>
-                  {task && <StatusBadge domain="task" value={task.status} />}
+                  {task && <StatusBadge domain="task" value={task.status} stopReason={task.stop_reason} />}
                 </div>
               </ComboboxItem>
             );
@@ -3095,6 +3100,10 @@ function CreateTaskSheet({
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
   const [creating, setCreating] = React.useState(false);
   const [timeoutMin, setTimeoutMin] = React.useState(""); // 任务级超时(分钟);空/0 = 不限时
+  // P10（RuoJi6/ARTEX@c556195）：无成果止损。空/0 = 关闭；累计实际运行达标后仅检查一次。
+  const [noResultMin, setNoResultMin] = React.useState("");
+  const [noResultCount, setNoResultCount] = React.useState("1");
+  const [noResultSeverity, setNoResultSeverity] = React.useState("");
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 创建时下发种子意图,worker 免等首轮 planner 直接开跑;默认关闭,走标准先规划再执行
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 资产覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
@@ -3198,6 +3207,9 @@ function CreateTaskSheet({
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
+        noResultSeconds: Math.max(0, Math.floor(Number(noResultMin) || 0)) * 60,
+        noResultMinFindings: Math.max(1, Math.floor(Number(noResultCount) || 1)),
+        noResultMinSeverity: noResultSeverity,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
@@ -3443,6 +3455,50 @@ function CreateTaskSheet({
                   />
                   <p className="text-muted-foreground text-xs">
                     到点后触发优雅收尾（各 agent 写回 + planner 终局判定），任务进入 timeout 终态。
+                  </p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="no-result-min">无成果止损（累计运行分钟，可选）</Label>
+                  <Input
+                    id="no-result-min"
+                    type="number"
+                    min={0}
+                    className="w-40"
+                    placeholder="留空 = 关闭"
+                    value={noResultMin}
+                    onChange={(e) => setNoResultMin(e.target.value)}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Label htmlFor="no-result-count" className="text-xs">
+                      最少达标漏洞
+                    </Label>
+                    <Input
+                      id="no-result-count"
+                      type="number"
+                      min={1}
+                      className="w-20"
+                      value={noResultCount}
+                      onChange={(e) => setNoResultCount(e.target.value)}
+                    />
+                    <Label htmlFor="no-result-severity" className="text-xs">
+                      最低等级
+                    </Label>
+                    <select
+                      id="no-result-severity"
+                      className="border-input bg-background h-8 rounded-md border px-2 text-xs"
+                      value={noResultSeverity}
+                      onChange={(e) => setNoResultSeverity(e.target.value)}
+                    >
+                      <option value="">不限</option>
+                      <option value="low">低危及以上</option>
+                      <option value="medium">中危及以上</option>
+                      <option value="high">高危及以上</option>
+                      <option value="critical">仅严重</option>
+                    </select>
+                  </div>
+                  <p className="text-muted-foreground text-xs">
+                    累计实际运行达到该时长后只检查一次：达标漏洞数不足则自动停止任务（暂停、排队不计时；误报不计）。
+                    留空或 0 = 关闭。
                   </p>
                 </div>
                 <div className="grid gap-2">

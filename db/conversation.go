@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -56,8 +58,12 @@ type Conversation struct {
 	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
 	Pinned       bool       `json:"pinned"`
 	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	// P26（RuoJi6/ARTEX@c556195 db/conversation.go）：这条会话里的命令实际跑在哪个
+	// 沙箱容器里（scope=task/session + owner id），空表示还没绑定。
+	SandboxScope   string    `json:"sandbox_scope,omitempty"`
+	SandboxOwnerID string    `json:"sandbox_owner_id,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -66,12 +72,12 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, COALESCE(sandbox_scope,''), COALESCE(sandbox_owner_id,'')`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.SandboxScope, &c.SandboxOwnerID)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -195,6 +201,23 @@ RETURNING `+convCols, id, patch.Title != nil, patch.Title, patch.Pinned))
 func (d *DB) RenameConversation(id int64, title string) error {
 	_, err := d.UpdateConversation(id, ConversationPatch{Title: &title})
 	return err
+}
+
+// SetConversationSandbox records which sandbox container this conversation's
+// commands actually run in. scope is "task" or "session".
+func (d *DB) SetConversationSandbox(id int64, scope, ownerID string) error {
+	_, err := d.Exec(`UPDATE conversations SET sandbox_scope=$2, sandbox_owner_id=$3 WHERE id=$1`, id, scope, ownerID)
+	return err
+}
+
+// ReportTaskSandboxFallbacks maps a conversation to the single task that owns
+// every finding whose report was written in that conversation. Conversations
+// with no such finding, a null task, or more than one task are omitted.
+//
+// 本仓库的 findings 没有 report_conversation_id 列（该能力不在本次移植范围），
+// 所以这里始终返回空映射：调用方会退回到 "session 容器 + conv-<id>" 的默认绑定。
+func (d *DB) ReportTaskSandboxFallbacks(convIDs []int64) (map[int64]int64, error) {
+	return map[int64]int64{}, nil
 }
 
 // TouchConversation bumps updated_at so the thread floats to the top of the list.
@@ -324,4 +347,63 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 		return "", nil
 	}
 	return s.String, err
+}
+
+// ListConversationsPage returns a filtered/paginated conversation page plus the
+// total matching rows. Ported from RuoJi6/ARTEX@c556195 db/conversation.go.
+func (d *DB) ListConversationsPage(query, agentKey string, limit, offset int) ([]*Conversation, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	q := strings.TrimSpace(query)
+	agent := strings.TrimSpace(agentKey)
+	var conds []string
+	var args []any
+	if agent != "" {
+		args = append(args, agent)
+		conds = append(conds, "agent_key = $"+strconv.Itoa(len(args)))
+	}
+	if q != "" {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		args = append(args, pat, q)
+		pIdx := strconv.Itoa(len(args) - 1)
+		qIdx := strconv.Itoa(len(args))
+		conds = append(conds, "(title ILIKE $"+pIdx+` ESCAPE '\' OR agent_key ILIKE $`+pIdx+` ESCAPE '\' OR id::text = $`+qIdx+")")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM conversations`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	out := []*Conversation{}
+	if offset >= total {
+		return out, total, nil
+	}
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	limitIdx := strconv.Itoa(len(args) + 1)
+	offsetIdx := strconv.Itoa(len(args) + 2)
+	rows, err := d.Query(`SELECT `+convCols+` FROM conversations`+where+`
+ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC
+LIMIT $`+limitIdx+` OFFSET $`+offsetIdx, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := scanConv(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, &c)
+	}
+	return out, total, rows.Err()
 }

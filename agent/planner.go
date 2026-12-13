@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/Autumn-27/artex/agent/chainskel"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
@@ -428,11 +430,36 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), actool.DefaultTools()...)
+	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), guardedDefaultTools()...)
 	if handoff != nil && handoff.canSave() {
 		base = append(base, handoff.contextTool())
 	}
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
+	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
+	// P13：任务私有 .tmp + 文件工具限定在任务根。
+	// Ported from RuoJi6/ARTEX@c556195 agent/planner.go
+	taskDir := ensureRunDir(p.workDir, taskID, 0)
+	// P26：沙箱开启时 planner 也跑在任务容器里；local 模式维持 P13 的任务私有 .tmp。
+	// Ported from RuoJi6/ARTEX@c556195 agent/planner.go
+	displayWorkDir := taskDir
+	displayDataDir := p.workDir
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: strconv.FormatInt(taskID, 10)}
+	if preset, ok := sandbox.TargetFrom(ctx); ok && preset.Valid() {
+		sbTarget = preset
+	}
+	sbCtx, sbHostRoot, sbEnv, sbRelease, sandboxActive := beginSandboxRun(ctx, sbTarget, "", p.proxyAddr, p.proxyCACert)
+	var tmpDir string
+	var bashEnv []string
+	if sandboxActive {
+		defer sbRelease()
+		ctx = sbCtx
+		base = wrapSandboxFileTools(base, sbHostRoot, "")
+		bashEnv = sbEnv
+		displayWorkDir = sandbox.ContainerWorkDir
+		displayDataDir = sandbox.ContainerWorkDir
+	} else {
+		base, tmpDir, bashEnv = isolateRunTools(base, taskDir, "", RuntimeEnv(p.workDir, p.proxyAddr, p.proxyCACert))
+	}
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: taskDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()
 	if handoff != nil {
@@ -453,10 +480,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if tc.Final {
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + resolveTaskTimeoutWrapup("planner")
 	}
-	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
-	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir)
+	sysBody := plannerSystem(goal, displayDataDir, displayWorkDir)
 	sysBody += executionModeBlock(detectExecutionMode(goal))
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
@@ -490,8 +515,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
 		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               RuntimeEnv(p.workDir, p.proxyAddr, p.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:            taskDir,                                           // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:               bashEnv, // Bash 子命令默认走代理+信任 CA，并带任务私有 TMPDIR
+		WorkingDir:            taskDir, // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:         cmdOutDir(taskDir),
 		MaxTurns:              p.maxTurns, // 0 = unlimited (configurable in agent management)
 		MaxDuration:           maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余

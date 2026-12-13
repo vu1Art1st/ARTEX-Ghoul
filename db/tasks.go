@@ -41,7 +41,20 @@ type Task struct {
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。
 	TimeoutSeconds int        `json:"timeout_seconds"`        // 0=不限时
 	FirstRunAt     *time.Time `json:"first_run_at,omitempty"` // 首次真正开始运行的时刻(非 created_at);nil=尚未运行
-	DeadlineAt     *time.Time `json:"deadline_at,omitempty"`  // = first_run_at + timeout_seconds;nil=不限或未运行
+	// WorkerCount 是任务级 worker 并发覆盖：0=跟随全局 workers 设置，1..50=该任务固定槽位数。
+	// Ported from RuoJi6/ARTEX@c556195 db/tasks.go
+	WorkerCount int `json:"worker_count"`
+	// P10（RuoJi6/ARTEX@c556195 db/tasks.go）：累计实际运行秒数按运行段累加（暂停/排队/终态
+	// 会收段）；无成果止损用一次性检查点，stop_reason 持久化已提交的停止原因。
+	ActiveRunSeconds    int64      `json:"active_run_seconds"`
+	RunSegmentStartedAt *time.Time `json:"run_segment_started_at,omitempty"`
+	NoResultSeconds     int        `json:"no_result_seconds"`
+	NoResultMinFindings int        `json:"no_result_min_findings"`
+	NoResultMinSeverity string     `json:"no_result_min_severity"`
+	NoResultBaseSeconds int64      `json:"no_result_base_seconds"`
+	NoResultCheckedAt   *time.Time `json:"no_result_checked_at,omitempty"`
+	StopReason          string     `json:"stop_reason"`
+	DeadlineAt          *time.Time `json:"deadline_at,omitempty"` // = first_run_at + timeout_seconds;nil=不限或未运行
 	// planner 心跳触发间隔(秒)：距上轮 plan 结束/任务开始满该值且期间无触发 → 触发一轮。
 	// 下限=默认=300(5min)，低于一律抬到 300(在 CreateTask 归一)。见 docs/planner-trigger-impl-plan.md
 	PlanHeartbeatSeconds int `json:"plan_heartbeat_seconds"`
@@ -156,6 +169,11 @@ type TaskCreateOptions struct {
 	CoverageEnabled *bool
 	// InterceptRules 是任务级资产拦截规则,创建时随任务在同一事务内写入 task_intercept_rules。
 	InterceptRules []TaskInterceptRuleInput
+	// P10（RuoJi6/ARTEX@c556195 db/task_no_result.go）：无成果止损。NoResultSeconds=0 关闭，
+	// 正数最低 60 秒；累计实际运行达到该值后仅检查一次，达标漏洞数不足则停止任务。
+	NoResultSeconds     int
+	NoResultMinFindings int
+	NoResultMinSeverity string
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -197,6 +215,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		opts.TimeoutSeconds = 0
 	}
 	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
+	if err := NormalizeNoResultOptions(&opts); err != nil {
+		return nil, err
+	}
 	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
 	var categoryName string
 	if opts.CategoryID != nil {
@@ -224,11 +245,12 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
 		CoverageEnabled: coverageEnabled,
+		NoResultSeconds: opts.NoResultSeconds, NoResultMinFindings: opts.NoResultMinFindings, NoResultMinSeverity: opts.NoResultMinSeverity,
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, no_result_seconds, no_result_min_findings, no_result_min_severity)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.NoResultSeconds, opts.NoResultMinFindings, opts.NoResultMinSeverity).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
@@ -344,11 +366,11 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(worker_count,0), COALESCE(active_run_seconds,0), run_segment_started_at, COALESCE(no_result_seconds,0), COALESCE(no_result_min_findings,1), COALESCE(no_result_min_severity,''), COALESCE(no_result_base_seconds,0), no_result_checked_at, COALESCE(stop_reason,'')`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.WorkerCount, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.NoResultSeconds, &t.NoResultMinFindings, &t.NoResultMinSeverity, &t.NoResultBaseSeconds, &t.NoResultCheckedAt, &t.StopReason); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -390,8 +412,9 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, id DESC`)
 
 // TaskPatch updates task list metadata without changing execution state.
 type TaskPatch struct {
-	Name   *string
-	Pinned *bool
+	Name        *string
+	Pinned      *bool
+	WorkerCount *int // nil = 不变；0 = 跟随全局；1..MaxTaskWorkerCount = 任务级覆盖
 }
 
 // UpdateTask applies a partial task name/pin mutation and returns the updated row.
@@ -403,9 +426,10 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 		WHEN $4::boolean IS NULL THEN pinned_at
 		WHEN $4::boolean THEN COALESCE(pinned_at, now())
 		ELSE NULL
-	END
+	END,
+	worker_count = CASE WHEN $5::boolean THEN $6 ELSE worker_count END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.WorkerCount != nil, workerCountOrZero(patch.WorkerCount)))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -413,6 +437,16 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned))
 		return nil, err
 	}
 	return task, nil
+}
+
+// MaxTaskWorkerCount bounds the per-task worker override.
+const MaxTaskWorkerCount = 50
+
+func workerCountOrZero(v *int) int {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 // GetTask returns one alive task (nil if not found/deleted).
@@ -432,17 +466,67 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 
 // SetPaused persists a task's paused flag.
 func (d *DB) SetPaused(id int64, paused bool) error {
+	_, _, err := d.SetPausedRuntime(id, paused)
+	return err
+}
+
+// SetPausedRuntime persists a task's paused flag and, when pausing, folds the open
+// execution segment into active_run_seconds (P10 run accounting).
+// Ported from RuoJi6/ARTEX@c556195 db/tasks.go
+func (d *DB) SetPausedRuntime(id int64, paused bool) (int64, *time.Time, error) {
 	// Ported from sharenjun/ARTEX-main@cf084b8 db/tasks.go（B5）：暂停/恢复递增交接
 	// 代际 → 暂停前发出的发布资格在恢复后失效，不能续用旧契约提交。
-	tx, err := d.Begin()
-	if err != nil {
-		return err
+	var active int64
+	var started *time.Time
+	err := d.QueryRow(`UPDATE tasks
+SET paused=$1,
+    planner_handoff_epoch=planner_handoff_epoch+1,
+    active_run_seconds=active_run_seconds + CASE WHEN $1 AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+    run_segment_started_at=CASE WHEN $1 THEN NULL ELSE run_segment_started_at END
+WHERE id=$2
+RETURNING active_run_seconds, run_segment_started_at`, paused, id).Scan(&active, &started)
+	if err == sql.ErrNoRows {
+		return 0, nil, nil
 	}
-	defer tx.Rollback()
-	if _, err = tx.Exec(`UPDATE tasks SET paused=$1,planner_handoff_epoch=planner_handoff_epoch+1 WHERE id=$2`, paused, id); err != nil {
-		return err
+	return active, started, err
+}
+
+// StartTaskRunSegment begins the currently active execution segment. It is
+// idempotent and refuses to start while a task is paused or waiting in the
+// concurrency queue.
+func (d *DB) StartTaskRunSegment(id int64) (int64, *time.Time, error) {
+	var active int64
+	var started *time.Time
+	err := d.QueryRow(`UPDATE tasks
+SET run_segment_started_at=COALESCE(run_segment_started_at, now())
+WHERE id=$1 AND deleted_at IS NULL AND status IN ('created','running') AND NOT paused AND NOT queued
+RETURNING active_run_seconds, run_segment_started_at`, id).Scan(&active, &started)
+	if err == sql.ErrNoRows {
+		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
+		if err == sql.ErrNoRows {
+			return 0, nil, nil
+		}
 	}
-	return tx.Commit()
+	return active, started, err
+}
+
+// FinalizeTaskRunSegment folds the current segment into active_run_seconds.
+// A NULL segment makes this a safe no-op for repeated pause/terminal calls.
+func (d *DB) FinalizeTaskRunSegment(id int64) (int64, *time.Time, error) {
+	var active int64
+	var started *time.Time
+	err := d.QueryRow(`UPDATE tasks
+SET active_run_seconds=active_run_seconds + GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint),
+    run_segment_started_at=NULL
+WHERE id=$1 AND run_segment_started_at IS NOT NULL
+RETURNING active_run_seconds, run_segment_started_at`, id).Scan(&active, &started)
+	if err == sql.ErrNoRows {
+		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
+		if err == sql.ErrNoRows {
+			return 0, nil, nil
+		}
+	}
+	return active, started, err
 }
 
 // Enqueue places a task at the tail of the persistent admission queue. Repeating
@@ -454,6 +538,8 @@ func (d *DB) Enqueue(id int64, mode string) error {
 	_, err := d.Exec(`UPDATE tasks
 SET queued=true,
     queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
+    active_run_seconds=active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+    run_segment_started_at=NULL,
     queue_mode=CASE
         WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
         ELSE 'resume'
@@ -490,7 +576,10 @@ func (d *DB) SetStatus(id int64, status string) error {
 	_, err := d.Exec(`
 UPDATE tasks
    SET status = $1,
-       completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END
+       stop_reason = CASE WHEN $1 IN ('done','failed') OR ($1 NOT IN ('done','failed','timeout') AND status IN ('done','failed','timeout')) THEN '' ELSE stop_reason END,
+       completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
+       active_run_seconds = active_run_seconds + CASE WHEN $1 IN ('done','failed','timeout') AND run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+       run_segment_started_at = CASE WHEN $1 IN ('done','failed','timeout') THEN NULL ELSE run_segment_started_at END
  WHERE id = $2`, status, id)
 	return err
 }
@@ -500,16 +589,50 @@ UPDATE tasks
 // Returns won=false (no error) when another terminal status already stuck — the
 // caller then leaves it alone. Non-terminal transitions / re-run still use SetStatus.
 func (d *DB) SetTerminalStatusGuarded(id int64, status string) (won bool, err error) {
-	res, err := d.Exec(`
+	_, _, won, err = d.SetTerminalStatusGuardedReasonRuntime(id, status, "")
+	return won, err
+}
+
+// SetTerminalStatusGuardedReason commits the terminal status and its cause
+// together, folding the open run segment. Only a timeout carries a reason.
+// Ported from RuoJi6/ARTEX@c556195 db/tasks.go
+func (d *DB) SetTerminalStatusGuardedReason(id int64, status, reason string) (won bool, err error) {
+	_, _, won, err = d.SetTerminalStatusGuardedReasonRuntime(id, status, reason)
+	return won, err
+}
+
+func (d *DB) SetTerminalStatusGuardedReasonRuntime(id int64, status, reason string) (active int64, started *time.Time, won bool, err error) {
+	if status != "timeout" {
+		reason = ""
+	}
+	err = d.QueryRow(`
 UPDATE tasks
    SET status = $1,
-       completed_at = COALESCE(completed_at, now())
- WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id)
-	if err != nil {
-		return false, err
+       stop_reason = $3,
+       completed_at = COALESCE(completed_at, now()),
+       active_run_seconds = active_run_seconds + CASE WHEN run_segment_started_at IS NOT NULL THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - run_segment_started_at)))::bigint) ELSE 0 END,
+       run_segment_started_at = NULL
+ WHERE id = $2 AND status NOT IN ('done','failed','timeout')
+ RETURNING active_run_seconds, run_segment_started_at`, status, id, reason).Scan(&active, &started)
+	if err == sql.ErrNoRows {
+		err = d.QueryRow(`SELECT active_run_seconds, run_segment_started_at FROM tasks WHERE id=$1`, id).Scan(&active, &started)
+		if err == sql.ErrNoRows {
+			return 0, nil, false, nil
+		}
+		return active, started, false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	return active, started, err == nil, err
+}
+
+// ClearOpenTaskRunSegments drops execution segments that were live when the
+// process stopped: their wall time is unknowable after a crash, so startup begins
+// with no live segment and the engine starts a fresh one when work resumes.
+func (d *DB) ClearOpenTaskRunSegments() (int64, error) {
+	res, err := d.Exec(`UPDATE tasks SET run_segment_started_at=NULL WHERE run_segment_started_at IS NOT NULL`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // StampFirstRun records a task's first-real-run moment and computes its absolute

@@ -59,7 +59,13 @@ func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) 
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {
 			dir := t.TempDir()
-			file := filepath.Join(dir, "asset.txt")
+			// P13/P26：chat 的文件工具被收敛到会话工作目录 <dir>/sessions/<sessionID>，
+			// 夹具必须放在其中，否则 Read 会按设计拒绝越界绝对路径。
+			sessDir := filepath.Join(dir, "sessions", "conv-987654")
+			if err := os.MkdirAll(sessDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(sessDir, "asset.txt")
 			if err := os.WriteFile(file, []byte("controlled-homepage-result"), 0600); err != nil {
 				t.Fatal(err)
 			}

@@ -660,3 +660,31 @@ func (s *Server) guardAutoAllowSet(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, s.m.interceptor.AutoAllowStatus())
 }
+
+// interceptPendingSummary 返回待审批数量（无 task_id）或单任务的待审汇总。
+// Ported from RuoJi6/ARTEX@c556195 server/intercept.go（P18）。
+func (s *Server) interceptPendingSummary(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskID == "" {
+		count, err := pg.CountPendingIntercepts()
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"count": count})
+		return
+	}
+	summary, err := pg.TaskPendingInterceptSummary(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if summary.AgentNames == nil {
+		summary.AgentNames = []string{}
+	}
+	writeJSON(w, 200, summary)
+}

@@ -445,3 +445,65 @@ func TestSideTaskArchiveVersions(t *testing.T) {
 		})
 	}
 }
+
+// 本仓为 P17 补充的用例：审批旁路历史的保留策略只清「已终结 + 超期」的会话。
+func TestPurgeApprovalSideSessionsKeepsPendingAndFresh(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := t.Context()
+
+	mkApproval := func(status string, decidedAt time.Time) int64 {
+		t.Helper()
+		var id int64
+		if err := d.QueryRowContext(ctx, `INSERT INTO intercept_pending
+(tool_name, tool_input, status, reason, decided_at) VALUES ('Bash','{}',$1,'fixture',$2) RETURNING id`,
+			status, decidedAt).Scan(&id); err != nil {
+			t.Fatalf("insert approval (%s): %v", status, err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+	save := func(id int64) string {
+		t.Helper()
+		parent := sidequestion.Parent{ApprovalID: id}
+		snap := sidequestion.Snapshot{Parent: parent, RunID: 1, Version: 1, CapturedAt: time.Now().UTC(),
+			Model: sidequestion.Model{Model: "fixture"}, Request: llm.CompletionRequest{Messages: []llm.Message{llm.UserText("approval material")}}}
+		if err := d.SaveSideSnapshot(ctx, snap); err != nil {
+			t.Fatalf("save snapshot for %d: %v", id, err)
+		}
+		return parent.Key()
+	}
+
+	oldResolved := mkApproval("allowed", time.Now().UTC().Add(-40*24*time.Hour))
+	freshResolved := mkApproval("denied", time.Now().UTC().Add(-2*24*time.Hour))
+	oldPending := mkApproval("pending", time.Now().UTC().Add(-40*24*time.Hour))
+	keys := []string{save(oldResolved), save(freshResolved), save(oldPending)}
+
+	// 保留期 0 天 = 关闭清理。
+	if n, err := d.PurgeApprovalSideSessions(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("disabled purge = %d, %v", n, err)
+	}
+	n, err := d.PurgeApprovalSideSessions(ctx, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("purged %d sessions, want 1 (old resolved only)", n)
+	}
+	for i, key := range keys {
+		got, err := d.SideSnapshot(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantGone := i == 0
+		if wantGone && got != nil {
+			t.Fatalf("old resolved session %s should be purged", key)
+		}
+		if !wantGone && got == nil {
+			t.Fatalf("session %s should be kept", key)
+		}
+	}
+}

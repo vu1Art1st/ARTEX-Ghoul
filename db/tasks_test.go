@@ -706,3 +706,54 @@ func TestListTasksOrderByIDDesc(t *testing.T) {
 		t.Fatalf("order=%v, want descending %v", seen, []int64{ids[2], ids[1], ids[0]})
 	}
 }
+
+// Ported from RuoJi6/ARTEX@c556195 db/tasks.go：任务级 worker 并发覆盖的持久化。
+func TestUpdateTaskWorkerCount(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	tk, err := d.CreateTask("并发覆盖测试", "目标Y", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(tk.ID) })
+
+	got, err := d.GetTask(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WorkerCount != 0 {
+		t.Fatalf("new task worker_count = %d, want 0 (follow global)", got.WorkerCount)
+	}
+
+	count := 7
+	got, err = d.UpdateTask(tk.ID, TaskPatch{WorkerCount: &count})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WorkerCount != 7 {
+		t.Fatalf("worker_count = %d, want 7", got.WorkerCount)
+	}
+
+	// 改名不得清掉并发覆盖。
+	name := "改名后的任务"
+	got, err = d.UpdateTask(tk.ID, TaskPatch{Name: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != name || got.WorkerCount != 7 {
+		t.Fatalf("after rename name=%q worker_count=%d, want %q/7", got.Name, got.WorkerCount, name)
+	}
+
+	zero := 0
+	got, err = d.UpdateTask(tk.ID, TaskPatch{WorkerCount: &zero})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WorkerCount != 0 {
+		t.Fatalf("worker_count = %d, want 0 (back to follow global)", got.WorkerCount)
+	}
+}

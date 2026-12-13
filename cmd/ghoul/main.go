@@ -18,6 +18,8 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/internal/dockerproxy"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 )
@@ -51,6 +53,17 @@ func main() {
 }
 
 func run() int {
+	// Ported from RuoJi6/ARTEX@c556195 cmd/artex/main.go: the guarded Bash tool
+	// re-execs this binary in a lightweight helper mode for background commands.
+	// Handle it before any flag parsing or subsystem startup.
+	if code, handled := toolguard.BackgroundHelper(os.Args[1:]); handled {
+		return code
+	}
+	// `ghoul docker-proxy`：独立的 Docker API 只读子集代理（P26 容器沙箱用），
+	// 作为容器入口运行，先把 flag 解析绕开。
+	if code, handled := dockerproxy.HandleCLI(os.Args[1:]); handled {
+		return code
+	}
 	// `ghoul doctor` 部署预检:只读检查,在解析服务 flag / 起任何子系统之前分流。
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
 		return runDoctor(os.Args[2:])
@@ -100,6 +113,19 @@ func run() int {
 	ctx, shutdown := shutdownContext(sigCtx)
 	defer shutdown(agent.AbortShutdown)
 
+	// P21（RuoJi6/ARTEX@c556195）：若上一次运行上传了备份并请求重启，就在任何
+	// 组件打开数据目录/数据库之前完成替换；失败则本次启动直接退出等待重试。
+	skillDir := config.SkillDir()
+	if abs, err := filepath.Abs(skillDir); err == nil {
+		skillDir = abs
+	}
+	restoreResult, restoreErr := server.ApplyPendingRestore(*dataDir, skillDir)
+	if restoreErr != nil {
+		log.Printf("[backup] 恢复文件替换未完成，终止本次启动等待重试：%v", restoreErr)
+		return 1
+	}
+	server.SetBootRestoreResult(restoreResult)
+
 	mgr, err := server.NewManager(*dataDir, *proxy)
 	if err != nil {
 		log.Fatalf("open stores: %v", err)
@@ -112,11 +138,10 @@ func run() int {
 	settle := time.AfterFunc(selfupdate.SettleDelay, selfupdate.Settle)
 	defer settle.Stop()
 
-	skillDir := config.SkillDir()
-	if abs, err := filepath.Abs(skillDir); err == nil {
-		skillDir = abs
-	}
 	log.Printf("[config] skill 目录: %s", skillDir)
+	// Ported from RuoJi6/ARTEX@c556195 cmd/artex/main.go: surface the active
+	// per-command resource limits at startup so operators can confirm the guard.
+	log.Printf("[config] 工具资源限制: %s", toolguard.FromEnv().Summary())
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
 	srv.SetStageBaseURL(*addr)
 	// 伪装门控：最外层，先于 basic auth / JWT；未开启时是 nil 直通。

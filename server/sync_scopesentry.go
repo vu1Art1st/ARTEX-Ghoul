@@ -1,7 +1,8 @@
 // Ported from sharenjun/ARTEX-main@cf084b8 server/sync_scopesentry.go
 // 函数级替换：本文件原为旧版单次同步；此处替换为源 v0.3.16 后台同步版本
 // （保留 status/datasource/projects/tasks 四个处理函数与 queryInt/ssProjectMeta，
-//   旧的 syncSSRun/ssPageAll/ssIngest 已分别由 _run.go/_pages.go/_ingest.go 的新版接管）。
+//
+//	旧的 syncSSRun/ssPageAll/ssIngest 已分别由 _run.go/_pages.go/_ingest.go 的新版接管）。
 package server
 
 import (

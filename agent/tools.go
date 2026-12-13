@@ -226,6 +226,11 @@ func (t *ToolSet) SearchWorkerTracesTool() actool.CoreTool { return t.searchAllW
 func (t *ToolSet) NodeDetailTool() actool.CoreTool         { return t.nodeDetail() }
 func (t *ToolSet) AddHintTool() actool.CoreTool            { return t.addHint() }
 
+// SetGoalsTool/AddIntentTool 导出给跨任务编排工具（set_task_goals / add_task_intent）
+// 在目标任务上下文里执行同一套写入逻辑（P9，RuoJi6/ARTEX@c556195）。
+func (t *ToolSet) SetGoalsTool() actool.CoreTool  { return t.setGoals() }
+func (t *ToolSet) AddIntentTool() actool.CoreTool { return t.addIntent() }
+
 // SetEnrich wires the async enrichment engine (DNS/HTTP auto-completion).
 func (t *ToolSet) SetEnrich(e EnrichTrigger) { t.enrich = e }
 

@@ -25,8 +25,9 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskMetadataRequestSize)
 	var request struct {
-		Name   *string `json:"name"`
-		Pinned *bool   `json:"pinned"`
+		Name        *string `json:"name"`
+		Pinned      *bool   `json:"pinned"`
+		WorkerCount *int    `json:"worker_count"` // P8：0=跟随全局，1..50=任务级并发
 	}
 	if err := decode(r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -37,8 +38,12 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil {
-		writeErr(w, http.StatusBadRequest, "至少需要提供 name 或 pinned")
+	if request.Name == nil && request.Pinned == nil && request.WorkerCount == nil {
+		writeErr(w, http.StatusBadRequest, "至少需要提供 name、pinned 或 worker_count")
+		return
+	}
+	if request.WorkerCount != nil && (*request.WorkerCount < 0 || *request.WorkerCount > db.MaxTaskWorkerCount) {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("worker_count 必须在 0 到 %d 之间", db.MaxTaskWorkerCount))
 		return
 	}
 	if request.Name != nil {
@@ -53,7 +58,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned})
+	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, WorkerCount: request.WorkerCount})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -62,5 +67,11 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, taskDTO(task, s.resolvedTaskStatus(task)))
+	dto := taskDTO(task, s.resolvedTaskStatus(task))
+	if request.WorkerCount != nil {
+		// 立即生效：增容补槽位、缩容等当前意图跑完。
+		s.engine.ReconcileWorkers(task)
+	}
+	dto.WorkerActualCount, dto.WorkerTargetCount = s.engine.WorkerCounts(task)
+	writeJSON(w, http.StatusOK, dto)
 }
