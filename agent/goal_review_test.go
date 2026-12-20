@@ -128,10 +128,69 @@ func TestGoalReviewConfirmationSharesDeadline(t *testing.T) {
 			yield(llm.StreamEvent{}, ctx.Err())
 		}}
 		verdict, err := NewGoalProofReviewer(provider)(context.Background(), db.GoalProofSnapshot{}, "claim")
-		if !errors.Is(err, context.DeadlineExceeded) || calls != 2 || time.Since(started) != 60*time.Second || verdict.Supported != nil {
+		if !errors.Is(err, context.DeadlineExceeded) || calls != 2 || time.Since(started) != goalProofReviewTimeout || verdict.Supported != nil {
 			t.Fatalf("late confirmation accepted: %+v err=%v calls=%d elapsed=%v", verdict, err, calls, time.Since(started))
 		}
 	})
+}
+
+func TestGoalReviewRetriesTruncatedVerdictWithLargerBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+	}{
+		{"empty", ""},
+		{"truncated", `{"supported":true,"goal_type":"outcome"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			provider := goalReviewProvider{stream: func(_ context.Context, req llm.CompletionRequest, yield func(llm.StreamEvent, error) bool) {
+				calls++
+				switch calls {
+				case 1:
+					if req.MaxTokens != goalProofReviewMaxTokens {
+						t.Fatalf("first review MaxTokens=%d, want %d", req.MaxTokens, goalProofReviewMaxTokens)
+					}
+					goalReviewEvents(yield, llm.StreamEvent{Type: llm.SETextDelta, Text: tc.first})
+				case 2:
+					if req.MaxTokens != goalProofReviewRetryMaxTokens {
+						t.Fatalf("retry review MaxTokens=%d, want %d", req.MaxTokens, goalProofReviewRetryMaxTokens)
+					}
+					goalReviewEvents(yield, llm.StreamEvent{Type: llm.SETextDelta, Text: `{"supported":true,"goal_type":"outcome","reason":"saved result"}`})
+				default:
+					t.Fatalf("unexpected extra review call %d", calls)
+				}
+				goalReviewEvents(yield, llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "max_tokens"})
+			}}
+			var verdict GoalProofVerdict
+			err := reviewGoalProof(context.Background(), provider, []byte(`{"snapshot":{},"claim":"done"}`), "review", &verdict)
+			if err != nil {
+				t.Fatalf("review did not recover after truncated reply: %v", err)
+			}
+			if calls != 2 || verdict.Supported == nil || !*verdict.Supported {
+				t.Fatalf("calls=%d verdict=%+v", calls, verdict)
+			}
+		})
+	}
+}
+
+func TestGoalReviewRetryClearsPartiallyDecodedVerdict(t *testing.T) {
+	calls := 0
+	provider := goalReviewProvider{stream: func(_ context.Context, _ llm.CompletionRequest, yield func(llm.StreamEvent, error) bool) {
+		calls++
+		text := `{"supported":true,"goal_type":"outcome"`
+		if calls == 2 {
+			text = `{"supported":true,"reason":"saved result"}`
+		}
+		goalReviewEvents(yield, llm.StreamEvent{Type: llm.SETextDelta, Text: text})
+	}}
+	var verdict GoalProofVerdict
+	if err := reviewGoalProof(context.Background(), provider, []byte(`{"snapshot":{}}`), "review", &verdict); err != nil {
+		t.Fatalf("review did not recover after truncated reply: %v", err)
+	}
+	if calls != 2 || verdict.GoalType != "" {
+		t.Fatalf("partial verdict leaked into retry: calls=%d verdict=%+v", calls, verdict)
+	}
 }
 
 func TestGoalReviewToolDoesNotTrustClaimOrStaleEvidence(t *testing.T) {
