@@ -21,6 +21,17 @@ func TestValidateGoalEvidence(t *testing.T) {
 		wantErr  bool
 	}{
 		{"observed evidence", goal, auditNode(db.KindFact, map[string]any{"confidence": "observed", "evidence": "whoami returned SYSTEM"}), false},
+		{
+			"structured finding evidence",
+			goal,
+			auditNode(db.KindFinding, map[string]any{
+				"confidence": "observed",
+				"evidence":   map[string]any{"by": "work#2", "poc": "POST /upload?name=../upload-proof.txt -> 200"},
+			}),
+			false,
+		},
+		{"empty structured evidence", goal, auditNode(db.KindFinding, map[string]any{"confidence": "observed", "evidence": map[string]any{"by": "work#2", "poc": " "}}), true},
+		{"empty object evidence", goal, auditNode(db.KindFinding, map[string]any{"confidence": "observed", "evidence": map[string]any{}}), true},
 		{"inferred evidence", goal, auditNode(db.KindFact, map[string]any{"confidence": "inferred", "summary": "version looks vulnerable"}), true},
 		{"empty evidence", goal, auditNode(db.KindFact, map[string]any{"confidence": "observed"}), true},
 		{"partial checkpoint", goal, auditNode(db.KindFact, map[string]any{"summary": "partial", "checkpoint": map[string]any{"result": "partial"}}), true},

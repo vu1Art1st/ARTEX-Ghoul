@@ -224,8 +224,49 @@ func completionInput(ctx context.Context, tx *sql.Tx, taskID int64, dispositions
 		input.Work = append(input.Work, CompletionWork{IntentID: n.ID, State: n.State, Summary: summary, CompletionDisposition: decision})
 	}
 	input.Eligible = input.Eligible && input.GoalsMet
-	sum := sha256.Sum256([]byte(raw))
+	digestRaw, err := completionDataDigestRaw(raw)
+	if err != nil {
+		return input, "", err
+	}
+	sum := sha256.Sum256(digestRaw)
 	return input, hex.EncodeToString(sum[:]), nil
+}
+
+// completionDataDigestRaw keeps the completion snapshot stable while a
+// finding's triage status is upgraded from pending/in_progress to confirmed by
+// the asynchronous verifier. The raw data still carries the real status for
+// the reviewer; only the fingerprint used by the completion barrier treats
+// these equivalent states the same.
+func completionDataDigestRaw(raw string) ([]byte, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return nil, err
+	}
+	if findingsRaw, ok := root["findings"]; ok {
+		var findings []map[string]json.RawMessage
+		if err := json.Unmarshal(findingsRaw, &findings); err == nil {
+			for _, finding := range findings {
+				statusRaw, ok := finding["status"]
+				if !ok {
+					continue
+				}
+				var status string
+				if json.Unmarshal(statusRaw, &status) != nil {
+					continue
+				}
+				switch status {
+				case FindingPending, FindingInProgress:
+					finding["status"] = json.RawMessage(`"confirmed"`)
+				}
+			}
+			normalized, err := json.Marshal(findings)
+			if err != nil {
+				return nil, err
+			}
+			root["findings"] = normalized
+		}
+	}
+	return json.Marshal(root)
 }
 
 func completionDispositions(input CompletionInput) []CompletionDisposition {

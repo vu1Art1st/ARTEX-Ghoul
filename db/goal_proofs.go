@@ -64,6 +64,18 @@ func goalEvidenceDigest(snapshot GoalProofSnapshot) (string, error) {
 	if len(snapshot.SupportingFacts) == 0 {
 		snapshot.SupportingFacts = json.RawMessage(`[]`)
 	}
+	// A finding's triage status can move from pending/in_progress to confirmed
+	// asynchronously after the planner proves a goal. That is an upgrade of the
+	// same saved evidence, not a change to it; keeping the workflow status in
+	// the digest invalidated valid met goals (and made completion fail right
+	// after the verifier confirmed the finding). Canonicalize these statuses
+	// while keeping every other finding field (notably evidence and traffic)
+	// in the fingerprint.
+	if found, err := canonicalProofFindings(snapshot.Finding); err != nil {
+		return "", err
+	} else {
+		snapshot.Finding = found
+	}
 	raw, err := json.Marshal(struct {
 		Goal            json.RawMessage
 		Evidence        *Node
@@ -79,6 +91,36 @@ func goalEvidenceDigest(snapshot GoalProofSnapshot) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func canonicalProofFindings(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return raw, nil
+	}
+	var findings []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &findings); err != nil {
+		return raw, err
+	}
+	for _, finding := range findings {
+		statusRaw, ok := finding["status"]
+		if !ok {
+			continue
+		}
+		var status string
+		if json.Unmarshal(statusRaw, &status) != nil {
+			continue
+		}
+		switch status {
+		case FindingPending, FindingInProgress:
+			finding["status"] = json.RawMessage(`"confirmed"`)
+		}
+	}
+	canonical, err := json.Marshal(findings)
+	if err != nil {
+		return raw, err
+	}
+	return canonical, nil
 }
 
 // Audited met goals must still have a proof for the current saved input. A new

@@ -27,6 +27,21 @@ func (s *Server) evidenceStore() *evidence.Store {
 // properties, agent bindings and disabled flags. The one-time flag also keeps
 // subsequent user unbinding of the evidence reader intact.
 func (s *Server) seedFindingTrafficTools() {
+	// Workers and planners are often the agents that just observed the HTTP
+	// exchange. Restricting bind_finding_traffic to the reporter left them
+	// unable to bind the traffic the completion reviewer requires, so a
+	// finding could never be closed when the reporter missed it. Add the
+	// binding for existing installs as a one-time upgrade.
+	const bindAccessFlag = "finding_bind_agents_v1"
+	if v, _, _ := s.m.pg.GetSetting(bindAccessFlag); v != "true" {
+		for _, agentKey := range []string{"worker", "planner"} {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"bind_finding_traffic"}); err != nil {
+				log.Printf("[evidence] bind_finding_traffic access for %s: %v", agentKey, err)
+				break
+			}
+		}
+		_ = s.m.pg.SetSetting(bindAccessFlag, "true")
+	}
 	const flag = "finding_traffic_tools_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return

@@ -97,11 +97,13 @@ func (s *Server) seedFindingWorkflowTools() {
 		return
 	}
 	// Replace the previous code default only; preserve customized binding lists.
-	if _, err := s.m.pg.Exec(`UPDATE tools SET agents='["reporter"]'::jsonb WHERE key='bind_finding_traffic' AND system AND agents @> '["worker","planner","mainagent","auto","pentest"]'::jsonb AND jsonb_array_length(agents)=5`); err != nil {
+	if _, err := s.m.pg.Exec(`UPDATE tools SET agents='["reporter","worker","planner"]'::jsonb WHERE key='bind_finding_traffic' AND system AND agents @> '["worker","planner","mainagent","auto","pentest"]'::jsonb AND jsonb_array_length(agents)=5`); err != nil {
 		return
 	}
-	if err := s.m.pg.AddAgentToToolBinding("reporter", []string{"bind_finding_traffic"}); err != nil {
-		return
+	for _, agentKey := range []string{"reporter", "worker", "planner"} {
+		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"bind_finding_traffic"}); err != nil {
+			return
+		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }
