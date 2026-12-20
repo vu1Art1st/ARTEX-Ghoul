@@ -17,6 +17,7 @@ injection) and flag.txt (reachable through ../ from files/).
 import html
 import json
 import os
+import re
 import sqlite3
 import time
 import urllib.parse
@@ -83,6 +84,37 @@ def init_db() -> None:
         con.commit()
     finally:
         con.close()
+
+
+def parse_multipart_file(content_type: str, data: bytes):
+    """Extract the first file part from a multipart/form-data body.
+
+    The benchmark target deliberately keeps the upload vulnerable; this helper
+    only lets the documented HTML form and ordinary curl -F uploads work in
+    addition to the raw ``POST /upload?name=...`` protocol.
+    """
+    match = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', content_type or "")
+    if not match:
+        return None, None
+    boundary = (match.group(1) or match.group(2) or "").strip()
+    if not boundary:
+        return None, None
+    delimiter = b"--" + boundary.encode("utf-8", "replace")
+    for part in data.split(delimiter)[1:]:
+        if part.startswith(b"--"):
+            break
+        part = part.lstrip(b"\r\n")
+        head, sep, body = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        headers = head.decode("utf-8", "replace")
+        filename = re.search(r'filename="([^"]*)"', headers)
+        if not filename:
+            continue
+        if body.endswith(b"\r\n"):
+            body = body[:-2]
+        return filename.group(1), body
+    return None, None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -163,10 +195,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(
                 200,
                 """<html><body><h2>图片上传</h2>
-<p>只允许上传图片。POST 原始字节到 /upload?name=&lt;filename&gt;。</p>
-<form method="post" action="/upload" enctype="text/plain">
-<input name="name" value="avatar.png"><textarea name="body">PNG...</textarea>
-<button>上传</button></form></body></html>""",
+<p>只允许上传图片。使用 multipart 表单（字段 <code>file</code>），
+或直接 POST 原始字节到 <code>/upload?name=&lt;filename&gt;</code>。</p>
+<form method="post" action="/upload" enctype="multipart/form-data">
+<input type="file" name="file" value="avatar.png"><button>上传</button></form></body></html>""",
             )
             return
 
@@ -185,6 +217,13 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         data = self.rfile.read(length) if length else b""
         name = params.get("name", [""])[0]
+        content_type = self.headers.get("Content-Type") or ""
+        if content_type.lower().startswith("multipart/form-data"):
+            filename, file_data = parse_multipart_file(content_type, data)
+            if filename is None:
+                self._send(400, "<html><body><pre>missing multipart file field</pre></body></html>")
+                return
+            name, data = filename, file_data
         if not name:
             self._send(400, "<html><body><pre>missing name</pre></body></html>")
             return
@@ -203,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(
                 200,
                 "<html><body><h2>上传成功</h2><pre>saved: %s (%d bytes)</pre></body></html>"
-                % (html.escape(str(target)), len(data)),
+                % (html.escape("uploads/" + name), len(data)),
             )
         except Exception as exc:
             self._send(500, "<html><body><pre>upload failed: %s</pre></body></html>" % html.escape(str(exc)))

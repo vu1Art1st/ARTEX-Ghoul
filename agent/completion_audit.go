@@ -29,9 +29,14 @@ func validateGoalEvidence(goal, evidence *db.Node) error {
 	}
 	var payload struct {
 		Confidence string `json:"confidence"`
-		Evidence   string `json:"evidence"`
-		Summary    string `json:"summary"`
-		Detail     string `json:"detail"`
+		// Facts store evidence as text, while finding nodes store it as
+		// {"by": ..., "poc": ...}. Both are valid proof carriers; accepting
+		// only a string here made prove_goal fail for every finding recorded
+		// through the finding recorder and sent the planner into an endless
+		// "rewrite the evidence as a string" loop.
+		Evidence   json.RawMessage `json:"evidence"`
+		Summary    string          `json:"summary"`
+		Detail     string          `json:"detail"`
 		Checkpoint *struct {
 			Result string `json:"result"`
 		} `json:"checkpoint"`
@@ -50,11 +55,38 @@ func validateGoalEvidence(goal, evidence *db.Node) error {
 			return fmt.Errorf("证据检查点仍为 %s，不能证明目标完成", payload.Checkpoint.Result)
 		}
 	}
-	hasContent := strings.TrimSpace(payload.Evidence) != "" ||
+	hasContent := evidenceContent(payload.Evidence) ||
 		strings.TrimSpace(payload.Summary) != "" ||
 		strings.TrimSpace(payload.Detail) != ""
 	if !hasContent {
 		return fmt.Errorf("证据缺少可核查内容，不能证明目标达成")
 	}
 	return nil
+}
+
+// evidenceContent reports whether a finding/fact evidence field carries
+// non-empty content. Finding evidence is normally {"by","poc"}, but older rows
+// and facts store a plain string, so both shapes are accepted.
+func evidenceContent(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return false
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return strings.TrimSpace(text) != ""
+	}
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err == nil {
+		for key, value := range object {
+			if key == "by" {
+				continue
+			}
+			if s, ok := value.(string); ok && strings.TrimSpace(s) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
