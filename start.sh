@@ -20,6 +20,18 @@ set -u
 
 cd "$(dirname "$0")" || exit 1
 
+# Ported from IcebergN2026/artex-ld@f89a374 start.sh（B9 配置迁移子命令）：
+# export-config / import-config / upgrade-prompts，实现在 scripts/ghoul-config.sh。
+. ./scripts/ghoul-config.sh
+case "${1:-}" in
+	export-config)
+		shift; cmd_export_config "$@"; exit 0 ;;
+	import-config)
+		shift; cmd_import_config "$@"; exit 0 ;;
+	upgrade-prompts)
+		shift; cmd_upgrade_prompts "$@"; exit 0 ;;
+esac
+
 BIN=./ghoul
 [ -x "$BIN" ] || { echo "[ghoul] 找不到可执行文件 $BIN" >&2; exit 1; }
 

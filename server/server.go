@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/Autumn-27/artex/xlog"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,9 @@ type Server struct {
 	m      *Manager
 	engine *Engine
 	ctx    context.Context
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B1 审核闸门）
+	// reviewRunner 是审核预审/自动处置轮句柄；送审/重送后经 wakeReviewRunner 即时唤醒。
+	reviewRunner *ReviewRunner
 
 	skillDir string // root directory for skill subdirectories
 	dataDir  string // runtime data directory (sandbox/P26 needs it)
@@ -171,6 +175,13 @@ type provEntry struct {
 // triggeredRun is one queued P3 trigger fire awaiting its turn for an agent.
 // taskID + mergeable let the drainer coalesce several event triggers (finding/goal)
 // from the SAME task into one conversation before it starts (interval fires don't merge).
+// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B4）：显式派发调用引用，
+// 会话创建后回填 finding_agent_invocations.conversation_id。
+type findingInvocationRef struct {
+	agentKey  string
+	findingID int64
+}
+
 type triggeredRun struct {
 	agentKey  string
 	title     string
@@ -179,6 +190,8 @@ type triggeredRun struct {
 	taskDesc  string // 任务描述(任务级,同任务相同);合并时只渲染一次
 	taskGoal  string // 任务目标(任务级,同任务相同);合并时只渲染一次
 	mergeable bool   // true for finding/goal event triggers (merge by taskID)
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B4）
+	invocations []findingInvocationRef
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string) *Server {
@@ -192,7 +205,20 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B3）：执行器 agent 的 LLM 装配回调。
+	s.engine.providerFn = s.providerForProfile
 	s.initSideQuestions()
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B1 审核闸门）：
+	// 幂等补齐审核写工具的 ask 拦截规则，并启动审核轮（周期扫描待审意图）。
+	if m != nil && m.pg != nil {
+		s.seedReviewIntercept()
+		// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B6）：planner 拦截规则库播种 + 旧名迁移。
+		s.seedPlannerInterceptRules()
+		// B11（0.1.8）：worker 反蜜罐规则（禁用态播种，幂等）。
+		s.seedWorkerInterceptRules()
+		s.reviewRunner = newReviewRunner(s)
+		go s.reviewRunner.Run(ctx)
+	}
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go —— 启动时把上次中断的同步标记为
 	// interrupted 并允许在历史页恢复，避免运行记录永远停在 running。
 	if err := s.recoverSSSyncRuns(); err != nil {
@@ -231,6 +257,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if c2 := newC2Service(m.pg, key); c2 != nil {
 			s.c2 = c2
 			c2.start(ctx)
+		}
+	}
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：启动时应用已存日志级别。
+	if m.pg != nil {
+		if v, ok, err := m.pg.GetSetting("log_level"); err == nil && ok {
+			xlog.SetLevel(v)
 		}
 	}
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
@@ -319,6 +351,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			s.seedCompletionTools()
 		}
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
+		// Ported from IcebergN2026/artex-ld@f89a374 server/assembly.go（B2）：
+		// 内置模板库（planner/worker 默认+五领域）与六场景分类预设的幂等播种。
+		seedPromptTemplateLibrary(m.pg)
+		// Ported from IcebergN2026/artex-ld@f89a374 server/credential_migration.go（B7）：
+		// 存量 assets.auth 一次性回填为 asset_credentials 的 discovered 关系。
+		s.migrateLegacyAssetAuth()
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		s.initStage(dataDir)       // F13 受管文件投递暂存;失败降级为关闭
 		s.initSessions()           // 期 1a 立足点会话:Registry + 启动恢复
@@ -374,6 +412,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
+	// C1（B12）：内建 worker 反蜜罐规则 deny → 资产排除 + 系统事实 + 停止 work。
+	s.wireInterceptHoneypot()
 	return s
 }
 
@@ -815,8 +855,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/task-categories", s.pgListTaskCategories)
 	mux.HandleFunc("POST /api/task-categories", s.pgCreateTaskCategory)
 	mux.HandleFunc("PATCH /api/task-categories/{id}", s.pgRenameTaskCategory)
+	// B13（0.1.8 场景独立组件）：目录与类别组件编辑。
+	mux.HandleFunc("GET /api/scenario-components", s.scenarioComponentCatalog)
+	mux.HandleFunc("PUT /api/task-categories/{id}/scenario-components", s.updateTaskCategoryScenarioComponents)
 	mux.HandleFunc("DELETE /api/task-categories/{id}", s.pgDeleteTaskCategory)
 	mux.HandleFunc("POST /api/tasks/category/batch", s.updateTasksCategoryBatch)
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B2 模板库端点）
+	mux.HandleFunc("GET /api/planner-templates", s.pgListPlannerTemplates)
+	mux.HandleFunc("POST /api/planner-templates", s.pgCreatePlannerTemplate)
+	mux.HandleFunc("PATCH /api/planner-templates/{id}", s.pgUpdatePlannerTemplate)
+	mux.HandleFunc("DELETE /api/planner-templates/{id}", s.pgDeletePlannerTemplate)
+	mux.HandleFunc("POST /api/planner-templates/{id}/default", s.pgSetDefaultPlannerTemplate)
+	mux.HandleFunc("POST /api/planner-templates/validate", s.pgValidatePlannerTemplate)
+	mux.HandleFunc("GET /api/worker-templates", s.pgListWorkerTemplates)
+	mux.HandleFunc("POST /api/worker-templates", s.pgCreateWorkerTemplate)
+	mux.HandleFunc("PATCH /api/worker-templates/{id}", s.pgUpdateWorkerTemplate)
+	mux.HandleFunc("DELETE /api/worker-templates/{id}", s.pgDeleteWorkerTemplate)
+	mux.HandleFunc("POST /api/worker-templates/{id}/default", s.pgSetDefaultWorkerTemplate)
+	mux.HandleFunc("POST /api/worker-templates/validate", s.pgValidateWorkerTemplate)
 	mux.HandleFunc("GET /api/task-templates", s.pgListTaskTemplates)
 	mux.HandleFunc("POST /api/task-templates", s.pgCreateTaskTemplate)
 	mux.HandleFunc("PATCH /api/task-templates/{id}", s.pgUpdateTaskTemplate)
@@ -833,6 +889,25 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/files/archive", s.taskFilesArchive)
 	mux.HandleFunc("PATCH /api/tasks/{id}/category", s.updateTaskCategory)
 	// 任务级资产拦截/允许规则
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B5 内网拓扑）
+	mux.HandleFunc("GET /api/tasks/{id}/topology", s.topologyEditorGet)
+	mux.HandleFunc("POST /api/tasks/{id}/topology/nodes", s.addTopologyEditorNode)
+	mux.HandleFunc("PATCH /api/tasks/{id}/topology/nodes/{ip}", s.patchTopologyEditorNode)
+	mux.HandleFunc("DELETE /api/tasks/{id}/topology/nodes/{ip}", s.deleteTopologyEditorNode)
+	mux.HandleFunc("POST /api/tasks/{id}/topology/edges", s.addTopologyEditorEdge)
+	mux.HandleFunc("PATCH /api/tasks/{id}/topology/edges/{eid}", s.patchTopologyEditorEdge)
+	mux.HandleFunc("DELETE /api/tasks/{id}/topology/edges/{eid}", s.deleteTopologyEditorEdge)
+	mux.HandleFunc("POST /api/tasks/{id}/topology/groups", s.upsertTopologyEditorGroup)
+	mux.HandleFunc("PATCH /api/tasks/{id}/topology/groups/{gid}", s.upsertTopologyEditorGroup)
+	mux.HandleFunc("DELETE /api/tasks/{id}/topology/groups/{gid}", s.deleteTopologyEditorGroup)
+	mux.HandleFunc("POST /api/tasks/{id}/topology/notes", s.addTopologyEditorNote)
+	mux.HandleFunc("POST /api/tasks/{id}/topology/seed", s.seedTopologyEditor)
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B1 审核闸门）
+	mux.HandleFunc("GET /api/tasks/{id}/review/proposed", s.reviewListProposed)
+	mux.HandleFunc("POST /api/tasks/{id}/review/{intentID}/approve", s.reviewApprove)
+	mux.HandleFunc("POST /api/tasks/{id}/review/{intentID}/reject", s.reviewReject)
+	mux.HandleFunc("POST /api/tasks/{id}/review/chat", s.reviewChat)
+	mux.HandleFunc("GET /api/tasks/{id}/review/messages", s.reviewMessages)
 	mux.HandleFunc("GET /api/tasks/{id}/intercept-rules", s.taskInterceptListRules)
 	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules", s.taskInterceptCreateRule)
 	mux.HandleFunc("PUT /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptUpdateRule)
@@ -927,6 +1002,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/llm/test", s.testLLM)
 
 	// asset system
+	// Ported from IcebergN2026/artex-ld@f89a374 server/assets.go（B7 内网资产端点）
+	mux.HandleFunc("GET /api/credentials/intranet/assets", s.getIntranetTaskAssets)
 	mux.HandleFunc("GET /api/assets", s.listAssets)
 	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
 	mux.HandleFunc("POST /api/assets", s.insertAssets)
@@ -1174,6 +1251,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
 
 	// 拦截规则管理
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B6 标签管理端点）
+	mux.HandleFunc("GET /api/intercept/tags", s.interceptListTags)
+	mux.HandleFunc("PUT /api/intercept/tags", s.interceptSaveTags)
+	mux.HandleFunc("POST /api/intercept/tags/{name}/rename", s.interceptRenameTag)
+	mux.HandleFunc("POST /api/intercept/tags/{name}/apply-agents", s.interceptApplyAgentsForTag)
+	mux.HandleFunc("POST /api/intercept/tags/{name}/tag-untagged", s.interceptTagUntagged)
+	mux.HandleFunc("DELETE /api/intercept/tags/{name}", s.interceptDeleteTag)
+	mux.HandleFunc("POST /api/intercept/rules/tags", s.interceptBatchSetTags)
 	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)
 	mux.HandleFunc("POST /api/intercept/rules", s.interceptCreateRule)
 	mux.HandleFunc("PUT /api/intercept/rules/{id}", s.interceptUpdateRule)
@@ -1246,7 +1331,8 @@ func (s *Server) Handler() http.Handler {
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：HTTP 访问日志（4xx/5xx/慢请求）。
+	api := cors(accessLog(s.requireAuth(mux)))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	// 受管暂存下载面(F13):目标机 curl/wget 直取,无 JWT,靠随机 token + 一致性 404。
@@ -1977,12 +2063,26 @@ type createTaskReq struct {
 	NoResultSeconds     int    `json:"no_result_seconds"`
 	NoResultMinFindings int    `json:"no_result_min_findings"`
 	NoResultMinSeverity string `json:"no_result_min_severity"`
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B1 审核闸门）：
+	// 任务级意图审核总开关；nil=未传→按分类预设兜底→默认关。
+	ReviewEnabled *bool `json:"review_enabled,omitempty"`
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B2 模板与提示词快照）：
+	// 建任务时渲染并固化提示词；手填 prompt 优先于 template_id。
+	PlannerPrompt     string `json:"planner_prompt,omitempty"`
+	PlannerTemplateID int64  `json:"planner_template_id,omitempty"`
+	WorkerPrompt      string `json:"worker_prompt,omitempty"`
+	WorkerTemplateID  int64  `json:"worker_template_id,omitempty"`
+	WorkerCount       int    `json:"worker_count,omitempty"`
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B3）：
+	// 种子意图预选执行器 executor_key（仅 seed_first_intent=true 时有意义）。
+	PreAgent string `json:"pre_agent,omitempty"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
+	// Ported from IcebergN2026/artex-ld@f89a374 server/jsonbody.go（B2）：建任务请求体 1MiB 上限，
+	// 空 body 400 / 超限 413，避免无界读取。
+	if !decodeJSON(w, r, &req, maxCreateTaskBodyBytes) {
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
@@ -2034,6 +2134,113 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "任务级拦截规则无效："+err.Error())
 		return
 	}
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B2 场景预设 + 提示词快照）：
+	// 分类预设只给默认值（模板 id/审核开关/默认描述），落任务后互不影响。
+	var scenario *db.ScenarioDefaults
+	if s.m != nil && s.m.pg != nil {
+		if defs, defErr := s.m.pg.GetScenarioDefaults(req.CategoryID); defErr == nil && defs != nil {
+			scenario = defs
+		}
+	}
+	reviewEnabled := false
+	if req.ReviewEnabled != nil {
+		reviewEnabled = *req.ReviewEnabled
+	} else if scenario != nil {
+		reviewEnabled = scenario.ReviewEnabled
+	}
+	if scenario != nil {
+		if req.PlannerTemplateID == 0 && scenario.PlannerTemplateID > 0 {
+			req.PlannerTemplateID = scenario.PlannerTemplateID
+		}
+		if req.WorkerTemplateID == 0 && scenario.WorkerTemplateID > 0 {
+			req.WorkerTemplateID = scenario.WorkerTemplateID
+		}
+		if req.Description == "未命名任务" && strings.TrimSpace(scenario.DefaultDescription) != "" {
+			req.Description = scenario.DefaultDescription
+		}
+		// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B3 场景预设）：
+		// 种子意图与预选执行器按分类默认带出（人显式传了则以人为准）。
+		if req.SeedFirstIntent == nil && scenario.SeedFirstIntent {
+			seed := true
+			req.SeedFirstIntent = &seed
+		}
+		if strings.TrimSpace(req.PreAgent) == "" && scenario.SeedExecutor != "" {
+			req.PreAgent = strings.TrimSpace(scenario.SeedExecutor)
+		}
+	}
+	if strings.TrimSpace(req.PreAgent) != "" {
+		if err := validatePreAgent(s.m.pg, strings.TrimSpace(req.PreAgent)); err != nil {
+			writeErr(w, 400, fmt.Sprintf("前置执行器 %q 不可用（须为已启用自定义 agent 的 executor_key）", strings.TrimSpace(req.PreAgent)))
+			return
+		}
+		req.PreAgent = strings.TrimSpace(req.PreAgent)
+	}
+	pg := s.m.pg
+	if pg == nil {
+		writeErr(w, 500, "database unavailable")
+		return
+	}
+	// planner 提示词三级快照链（手改 prompt > template_id 模板 > 默认模板）：
+	// 解析结果快照进 tasks.planner_prompt_override，此后模板改/删/换默认不影响本任务。
+	plannerPrompt := strings.TrimSpace(req.PlannerPrompt)
+	if plannerPrompt != "" {
+		if err := validatePlannerTemplateBody(plannerPrompt); err != nil {
+			writeErr(w, 400, "规划提示词覆盖无效："+err.Error())
+			return
+		}
+	} else if req.PlannerTemplateID > 0 {
+		tpl, terr := pg.GetPlannerTemplate(req.PlannerTemplateID)
+		if terr != nil {
+			writeErr(w, 500, terr.Error())
+			return
+		}
+		if tpl == nil {
+			tpls, _ := pg.ListPlannerTemplates()
+			names := make([]string, 0, len(tpls))
+			for _, it := range tpls {
+				names = append(names, fmt.Sprintf("#%d %s", it.ID, it.Name))
+			}
+			writeErr(w, 400, fmt.Sprintf("规划模板 #%d 不存在；可用模板：%s", req.PlannerTemplateID, strings.Join(names, "、")))
+			return
+		}
+		plannerPrompt = tpl.Body
+	} else {
+		body, berr := defaultPlannerPrompt(pg)
+		if berr != nil {
+			writeErr(w, 500, berr.Error())
+			return
+		}
+		plannerPrompt = body
+	}
+	workerPrompt := strings.TrimSpace(req.WorkerPrompt)
+	if workerPrompt != "" {
+		if err := validateWorkerTemplateBody(workerPrompt); err != nil {
+			writeErr(w, 400, "Worker 提示词覆盖无效："+err.Error())
+			return
+		}
+	} else if req.WorkerTemplateID > 0 {
+		tpl, terr := pg.GetWorkerTemplate(req.WorkerTemplateID)
+		if terr != nil {
+			writeErr(w, 500, terr.Error())
+			return
+		}
+		if tpl == nil {
+			writeErr(w, 400, fmt.Sprintf("Worker 模板 #%d 不存在", req.WorkerTemplateID))
+			return
+		}
+		workerPrompt = tpl.Body
+	} else {
+		body, berr := defaultWorkerPrompt(pg)
+		if berr != nil {
+			writeErr(w, 500, berr.Error())
+			return
+		}
+		workerPrompt = body
+	}
+	if req.WorkerCount < 0 || req.WorkerCount > 16 {
+		writeErr(w, 400, "worker_count 取值 0~16（0=跟随全局）")
+		return
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -2041,6 +2248,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
 		NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity,
+		ReviewEnabled:   reviewEnabled,
+		PlannerPrompt:   plannerPrompt,
+		WorkerPrompt:    workerPrompt,
+		WorkerCount:     req.WorkerCount,
+		PreAgent:        req.PreAgent,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2253,15 +2465,33 @@ func (s *Server) seed(t *Task, text string) {
 // a failure just falls back to the normal planner-driven flow.
 func (s *Server) seedFirstIntent(t *Task) {
 	summary := fmt.Sprintf("完成任务目标：%s（任务：%s）", t.Goal, t.Description)
-	id, err := t.Store.AddIntent(map[string]any{"summary": summary}, 8, nil, "seed")
-	if err != nil {
-		log.Printf("[seed] task %s: 下发种子意图失败: %v", t.ID, err)
-		return
+	payload := map[string]any{"summary": summary}
+	var id int64
+	var err error
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B3）：
+	// pre_agent 种子保持 custom proposed，由 exec:<executor_key> 原子领取；
+	// 未指定 pre_agent 时继续创建 open（默认 worker 领取）。
+	if t.PreAgent != "" {
+		payload["executor"] = t.PreAgent
+		id, err = t.Store.AddNode(db.KindIntent, payload, 8, "proposed", "seed", nil)
+		if err != nil {
+			log.Printf("[seed] task %s: 下发种子意图失败: %v", t.ID, err)
+			return
+		}
+		log.Printf("[seed] task %s: 已下发 custom proposed 种子意图（预选执行器 %q，等待执行器领取）", t.ID, t.PreAgent)
+	} else {
+		id, err = t.Store.AddIntent(payload, 8, nil, "seed")
+		if err != nil {
+			log.Printf("[seed] task %s: 下发种子意图失败: %v", t.ID, err)
+			return
+		}
 	}
 	if origin, _ := t.Store.OriginFactID(); origin > 0 {
 		_ = t.Store.Link(origin, db.RelDerivedFrom, id)
 	}
-	log.Printf("[seed] task %s: 已下发种子意图 #%d", t.ID, id)
+	if t.PreAgent == "" {
+		log.Printf("[seed] task %s: 已下发种子意图 #%d", t.ID, id)
+	}
 }
 
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
@@ -3411,6 +3641,9 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 			return db.ActivitySessionFilter{}, false
 		}
 		return db.ActivitySessionFilter{Main: true, MainSeg: &seg}, true
+	case sess == "all":
+		// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：整个任务全部 lane 不过滤。
+		return db.ActivitySessionFilter{}, true
 	case sess == "plan":
 		return db.ActivitySessionFilter{Worker: "planner"}, true
 	case strings.HasPrefix(sess, "intent:"):
@@ -4052,6 +4285,8 @@ func (s *Server) settingsPayload() map[string]any {
 		// 运行期行为开关（默认开）：出站 HTTP 身份、命令资源限制。改完即时生效。
 		"http_identity_enabled":      s.m.pg.GetBool(settingRuntimeHTTPIdentity, true),
 		"tool_guard_enabled":         s.m.pg.GetBool(settingRuntimeToolGuard, true),
+		"log_level":                  xlog.LevelString(),
+		"llm_judge_pre_ask_enabled":  s.m.pg.GetBool("llm_judge_pre_ask_enabled", false),
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
@@ -4137,6 +4372,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 运行期行为开关（默认开），即时生效，无需重建 agent。
 		HTTPIdentity     *bool   `json:"http_identity_enabled"`
 		ToolGuard        *bool   `json:"tool_guard_enabled"`
+		// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：日志级别热切换。
+		LogLevel         *string `json:"log_level"`
+		// B10：ask 规则模型预审总开关（0.1.8 新特性，默认关闭）。
+		JudgePreAskEnabled *bool `json:"llm_judge_pre_ask_enabled"`
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
@@ -4144,6 +4383,25 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：log_level 即时生效并落 settings。
+	if req.JudgePreAskEnabled != nil {
+		if err := s.m.pg.SetBool("llm_judge_pre_ask_enabled", *req.JudgePreAskEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.LogLevel != nil {
+		lv := strings.ToLower(strings.TrimSpace(*req.LogLevel))
+		if _, ok := xlog.ParseLevel(lv); !ok {
+			writeErr(w, 400, "log_level 必须是 debug/info/warn/error")
+			return
+		}
+		if err := s.m.pg.SetSetting("log_level", lv); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		xlog.SetLevel(lv)
 	}
 	if req.HTTPIdentity != nil {
 		if err := s.m.pg.SetBool(settingRuntimeHTTPIdentity, *req.HTTPIdentity); err != nil {
@@ -4482,6 +4740,11 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"seq": m.Seq, "created_at": rfc3339(m.CreatedAt), "current": m.Seq})
 }
 
+// mainChatTurnTimeout 是主 Agent 单轮会话的最终兜底：LLM 网关僵死时到点强制结束。
+const mainChatTurnTimeout = 10 * time.Minute
+
+var errMainChatTimeout = errors.New("主 Agent 会话超时(10 分钟兜底)")
+
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -4521,7 +4784,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "主 Agent 正在处理上一条消息，请稍候")
 		return
 	}
-	ctx, cancel := context.WithCancelCause(s.ctx)
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B9）：主 Agent 单轮兜底超时
+	// （LLM 网关僵死时强制结束，避免 goroutine 悬挂 + chatBusy 永远占槽）。
+	deadlineCtx, stop := context.WithTimeoutCause(s.ctx, mainChatTurnTimeout, errMainChatTimeout)
+	ctx, cancelCause := context.WithCancelCause(deadlineCtx)
+	cancel := context.CancelCauseFunc(func(cause error) {
+		cancelCause(cause)
+		stop()
+	})
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: req.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel

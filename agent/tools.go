@@ -116,6 +116,19 @@ type ToolSet struct {
 	// the planner having to spot it folded into the graph overview. Wired for the main
 	// agent + cross-task orchestration; nil elsewhere → falls back to the bare notify.
 	notifyHint func(texts []string)
+
+	// ═══ Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B1 审核闸门）═══
+	// notifyReview 是 ReviewRunner 的专用唤醒通道：add_review_intent / 驳回稿重送后
+	// 立即唤醒审核轮（ticker 仍兜底）。nil = 不唤醒（预审仍按周期扫描）。
+	notifyReview func(taskID int64)
+	// notifyRevision 是 revision_requested 触发器通道：驳回（人工/自动）后把
+	// (intentID, 理由) 送达 planner，驱动其 update_intent 修订重送。
+	notifyRevision func(intentID int64, reason string)
+	// reviewEnabledFn 现读任务级审核总开关（review_enabled），供 add_review_intent
+	// 落库前校验与 planner 提示词判定；nil = 视为未开启。
+	reviewEnabledFn func() bool
+	// checkExecutor 校验建议执行器 executor_key（已注册/启用/自定义）；B3 装配，本批可为 nil。
+	checkExecutor func(key string) error
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -126,6 +139,27 @@ func (t *ToolSet) SetNotifyGoal(fn func([]string)) { t.notifyGoal = fn }
 // the main-agent chat and cross-task orchestration, so a runtime-added hint fires a
 // planner round announced by name instead of a bare wake.
 func (t *ToolSet) SetNotifyHint(fn func([]string)) { t.notifyHint = fn }
+
+// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B1 审核闸门）
+// SetNotifyReview wires the review wake callback (see ToolSet.notifyReview).
+func (t *ToolSet) SetNotifyReview(fn func(taskID int64)) { t.notifyReview = fn }
+
+// SetNotifyRevision wires the revision_requested trigger callback.
+func (t *ToolSet) SetNotifyRevision(fn func(intentID int64, reason string)) { t.notifyRevision = fn }
+
+// SetReviewEnabled wires the task review gate resolver (see ToolSet.reviewEnabledFn).
+func (t *ToolSet) SetReviewEnabled(fn func() bool) { t.reviewEnabledFn = fn }
+
+// SetExecutorChecker wires the target_executor validator (used by update_intent /
+// add_review_intent). nil = no validation (B3 wires the real checker).
+func (t *ToolSet) SetExecutorChecker(fn func(key string) error) { t.checkExecutor = fn }
+
+// wakeReview 送审/重送后立即唤醒审核轮；未装配时安全空转。
+func (t *ToolSet) wakeReview() {
+	if t.notifyReview != nil {
+		t.notifyReview(t.taskID)
+	}
+}
 
 // SetResumeTask wires the task-revive callback (see ToolSet.resumeTask). Set only by
 // the main-agent chat, so runtime-added goals can pull a finished task back to running.
@@ -551,6 +585,38 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	if t.as != nil && t.ts != nil && t.taskID > 0 {
 		{
 			m := map[string]any{}
+			// 任务范围（含企业 scope 展开）：测试 TestGraphOverviewExpandsAssociatedCompanyScope
+			// 约定的 coverage.scope 结构（回归修复）。每行 = task_scope 规则；kind=company 时
+			// 附 company_scope（规则 kind/value）与 company_keywords（keyword 列表）。
+			if scopeRows, err := t.as.ListTaskScope(t.taskID); err == nil && len(scopeRows) > 0 {
+				rows := make([]map[string]any, 0, len(scopeRows))
+				for _, sc := range scopeRows {
+					row := map[string]any{
+						"id": sc.ID, "kind": sc.Kind, "source": sc.Source, "reason": sc.Reason,
+						"value": graphScopeValue(sc),
+					}
+					if sc.CompanyID != nil {
+						row["company_id"] = *sc.CompanyID
+						row["company_name"] = sc.CompanyName
+						if t.as.Companies() != nil {
+							if rules, err := t.as.Companies().GetScope(*sc.CompanyID); err == nil {
+								cs := make([]map[string]any, 0, len(rules))
+								keywords := []string{}
+								for _, rule := range rules {
+									cs = append(cs, map[string]any{"kind": rule.Kind, "value": graphCompanyScopeValue(rule)})
+									if rule.Kind == "keyword" {
+										keywords = append(keywords, graphCompanyScopeValue(rule))
+									}
+								}
+								row["company_scope"] = cs
+								row["company_keywords"] = keywords
+							}
+						}
+					}
+					rows = append(rows, row)
+				}
+				m["scope"] = rows
+			}
 			if !t.coverageDisabled {
 				if cov, err := t.as.TaskCoverageWithSources(t.taskID); err == nil {
 					m["denominator"] = cov.Denominator
@@ -1051,12 +1117,36 @@ type intentItem struct {
 	ParentIDs []json.RawMessage `json:"parent_ids"`
 	Priority  int               `json:"priority"`
 	ChainTags []string          `json:"chain_tags"`
+	// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B1 审核闸门）：
+	// 送审时的建议执行器（写 payload.pending_executor，批准转正）。直投 add_intent 不使用。
+	TargetExecutor string `json:"target_executor,omitempty"`
 }
 
 // addOneIntent 创建一条意图节点并连上游血缘，返回 id。
 // 约束：意图只能锚在已确认知识上——每个 parent_id 必须是已存在的 fact/finding
 // 节点（不能挂在别的意图/目标/提示上）。顶层全新方向留空 parent_ids，兜底连 origin fact。
 // 这样"每个意图都连到 fact 节点、且是发现驱动而非凭空规划"从创建路径上被强制。
+// B12（0.1.8）：资产排除硬约束——意图绑定的资产若被标记为疑似蜜罐并排除，拒绝新派发。
+func (t *ToolSet) checkExcludedAnchors(anchors []int64) error {
+	if t.ts == nil || t.taskID <= 0 || len(anchors) == 0 {
+		return nil
+	}
+	ex, err := t.ts.ExcludedAssetIDs()
+	if err != nil || len(ex) == 0 {
+		return nil
+	}
+	var bad []int64
+	for _, a := range anchors {
+		if ex[a] {
+			bad = append(bad, a)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("意图绑定的资产 %v 已被排除或暂停自动执行（疑似蜜罐/资源预算阈值）；请改走人工复核或等待重置", bad)
+	}
+	return nil
+}
+
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
@@ -1096,6 +1186,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			}
 			return 0, fmt.Errorf("%s", b.String())
 		}
+	}
+	if err := t.checkExcludedAnchors(anchors); err != nil {
+		return 0, err
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if len(tags) > 0 {
@@ -1401,6 +1494,17 @@ type factItem struct {
 	Confidence string            `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
 	IntentID   json.RawMessage   `json:"intent_id"`
 	AssetIDs   []json.RawMessage `json:"asset_ids"`
+	// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）：内网拓扑关系；nil=纯事实不建边。
+	Topology *factTopology `json:"topology"`
+}
+
+// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）
+// factTopology 描述一批内网资产的拓扑关系（同发现方式、同父节点、同 kind 合一条 fact）。
+type factTopology struct {
+	Discovery string   `json:"discovery"`
+	SrcIP     string   `json:"src_ip"`
+	DstIPs    []string `json:"dst_ips"`
+	Kind      string   `json:"kind"`
 }
 
 // recordOneFact 写一条 fact 节点并连到意图（intent→yields→fact）。defaultIntent 为
@@ -1419,6 +1523,9 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if c := strings.TrimSpace(it.Confidence); c != "" {
 		payload["confidence"] = c
 	}
+	if it.Topology != nil {
+		payload["topology"] = it.Topology
+	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
 		intent = defaultIntent
@@ -1436,6 +1543,11 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
+	}
+	// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）：
+	// fact 落库即 confirmed：拓扑边在此由 fact 派生（db 层跳过非内网/自环/成环并记日志）。
+	if it.Topology != nil && t.taskID > 0 {
+		t.ts.BuildEdgesFromFact(t.taskID, id, payload, t.worker)
 	}
 	t.writes.Facts++
 	return id, nil
@@ -1457,6 +1569,8 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
 			"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+			// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）：内网拓扑关系
+			"topology": map[string]any{"type": "object", "description": "【可选，仅记录内网拓扑关系时给】{discovery, src_ip, dst_ips, kind}：discovery=如何发现的（≤20字写手段不写结论）、src_ip=父节点/立足点内网 IP、dst_ips=目标内网 IP 数组（同方式同父同 kind 的一批）、kind=solid（已突破）| reachable（仅可达，缺省）。给了此字段则拓扑边自动生成。"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -2136,6 +2250,9 @@ func (t *ToolSet) plannerTools() []actool.CoreTool {
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(), t.proveGoal(), t.reopenGoal(), t.goalMet(),
+		// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B1 审核闸门）：
+		// 意图查询/送审/修订/取消（审核开启时 planner 用 add_review_intent 送审）。
+		t.listIntents(), t.addReviewIntent(), t.updateIntent(), t.cancelIntent(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding：规划态势研判时若自身已确证漏洞，可直接登记（与 worker 同工具）。
 		t.addFinding(),
@@ -2152,5 +2269,37 @@ func (t *ToolSet) plannerTools() []actool.CoreTool {
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
+	}
+}
+
+// graphScopeValue / graphCompanyScopeValue 提取 scope 规则的展示值（回归修复：graph_overview
+// coverage.scope 展开；企业规则按 value/domain/net/raw 顺序取首个非空）。
+func graphScopeValue(ts db.TaskScope) string {
+	switch {
+	case ts.Kind == "company":
+		return ts.CompanyName
+	case ts.Domain != "":
+		return ts.Domain
+	case ts.Net != "":
+		return ts.Net
+	default:
+		return ts.Value
+	}
+}
+
+func graphCompanyScopeValue(r db.ScopeRule) string {
+	// 优先原始输入（raw），保留大小写/空白/原始 IP 写法（测试与人工输入一致）。
+	if r.Raw != "" {
+		return r.Raw
+	}
+	switch {
+	case r.Value != "":
+		return r.Value
+	case r.Domain != "":
+		return r.Domain
+	case r.Net != "":
+		return r.Net
+	default:
+		return ""
 	}
 }

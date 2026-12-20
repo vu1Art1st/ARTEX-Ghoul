@@ -211,6 +211,17 @@ func parseLog(line string) LogLine {
 }
 
 func levelOf(msg string) string {
+	// Ported from IcebergN2026/artex-ld@f89a374 server/logsink.go（B8）：xlog 级别前缀优先。
+	switch {
+	case strings.HasPrefix(msg, "[DEBUG]"):
+		return "debug"
+	case strings.HasPrefix(msg, "[INFO]"):
+		return "info"
+	case strings.HasPrefix(msg, "[WARN]"):
+		return "warn"
+	case strings.HasPrefix(msg, "[ERROR]"):
+		return "error"
+	}
 	low := strings.ToLower(msg)
 	for _, k := range []string{"fatal", "panic", "error", "err:", "失败", "丢弃", "拒绝", "✕", "不可达"} {
 		if strings.Contains(low, k) {

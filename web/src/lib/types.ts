@@ -33,6 +33,9 @@ export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export interface Task {
   // Ported from sharenjun/ARTEX-main@cf084b8 web/src/lib/types.ts（B3）
   completion?: TaskCompletion;
+  // Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/api/tasks.ts（B1 审核闸门）
+  review_enabled?: boolean;
+  review_auto?: boolean;
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述
   category_id?: number;
@@ -83,8 +86,21 @@ export interface TaskCategory {
   id: number;
   name: string;
   task_count: number;
+  // B13（0.1.8 场景独立组件）：类别启用的组件 key 列表（空 = 未配置）。
+  scenario_components?: string[];
   created_at: string;
   updated_at: string;
+}
+
+// B13（0.1.8 场景独立组件）：组件声明。
+export interface ScenarioComponent {
+  key: string;
+  title: string;
+  group: string;
+  order: number;
+  roles: string[];
+  body: string;
+  exclusive_tools?: string[];
 }
 
 export interface TaskTemplate {
@@ -965,6 +981,8 @@ export interface FindingQuery {
   sort?: "severity" | "time";
   // 资产树节点 key;选中一个节点 = 选中它的整棵子树。空 = 不按资产筛选。
   assetScope?: string;
+  // Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/types.ts（B7）：精确资产 id 集合筛选。
+  assetIDs?: number[];
 }
 
 // ---- Findings by asset (资产视图) ----
@@ -1140,7 +1158,8 @@ export interface LogLine {
   seq: number;
   db_id?: number; // server_logs.id; present for DB-persisted lines
   ts: string;
-  level: "info" | "warn" | "error";
+  // Ported from IcebergN2026/artex-ld@f89a374（B8）：xlog 四级日志
+  level: "debug" | "info" | "warn" | "error";
   tag: string;
   text: string;
 }
@@ -1652,9 +1671,10 @@ export interface Stats {
 }
 
 // ---- Intercept Rules ----
-export type InterceptAction = "allow" | "deny" | "ask";
+// B10（0.1.8）：规则级 judge 动作与 signal 匹配类型。
+export type InterceptAction = "allow" | "deny" | "ask" | "judge";
 export type InterceptMatchTarget = "tool_name" | "tool_input";
-export type InterceptMatchType = "string" | "regex";
+export type InterceptMatchType = "string" | "regex" | "signal";
 
 export interface InterceptRule {
   id: number;
@@ -1669,6 +1689,12 @@ export interface InterceptRule {
   timeout_enabled: boolean;
   timeout_seconds: number;
   timeout_action: "deny" | "allow";
+  // B10/B11：judge 降级动作、内置身份、工具范围、标签与适用 agent。
+  fallback_action?: "allow" | "ask" | "deny";
+  seed_key?: string;
+  tool_names?: string[];
+  tags?: string[];
+  agents?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -2654,4 +2680,175 @@ export interface SandboxGlobalStatus {
   auto_stop_on_complete: boolean;
   session_idle_minutes: number;
   containers: SandboxContainerInfo[];
+}
+
+// ═══ Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/api/tasks.ts（B1 审核闸门）═══
+// 待审意图（GET /api/tasks/{id}/review/proposed）
+export interface ReviewIntent {
+  id: number;
+  summary?: string;
+  priority: number;
+  origin?: string;
+  pending_executor?: string;
+  review_note?: string;
+  replaces?: unknown;
+  created_at?: number;
+  content_version: number;
+}
+
+// 审核会话消息（GET /api/tasks/{id}/review/messages）
+export interface ReviewMessage {
+  id: number;
+  worker: string;
+  kind: string;
+  summary?: string;
+  detail?: string;
+  is_error?: boolean;
+  created_at?: number;
+}
+
+// ═══ Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/types.ts（B5 内网拓扑）═══
+export type TopologyEdgeKind = "solid" | "reachable";
+export type TopologyEntryStatus = "" | "suspected" | "confirmed";
+
+// 节点坐标是相对坐标：group_id 非空时相对于分组框左上角，为空时是画布绝对坐标。
+export interface TopologyGraphNode {
+  ip: string;
+  hostname: string;
+  display_label: string;
+  group_id: number | null;
+  x: number;
+  y: number;
+  entry_status: TopologyEntryStatus;
+  color: string;
+  description: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+export interface TopologyGraphEdge {
+  id: number;
+  src_ip: string;
+  dst_ip: string;
+  label: string;
+  kind: TopologyEdgeKind;
+  evidence_ref: string;
+  color: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+export interface TopologyGraphGroup {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+export interface TopologyNote {
+  id: number;
+  body: string;
+  created_by: string;
+  created_at: string;
+}
+export interface TopologyGraph {
+  nodes: TopologyGraphNode[];
+  edges: TopologyGraphEdge[];
+  groups: TopologyGraphGroup[];
+  notes: Record<string, TopologyNote[]>;
+}
+// 新增节点的首个联系：dst_ip 留空由后端改成新节点，src_ip 留空由后端自动连入口。
+export interface TopologyEdgeInput {
+  src_ip?: string;
+  dst_ip?: string;
+  label?: string;
+  kind?: TopologyEdgeKind;
+  evidence_ref?: string;
+  color?: string;
+}
+export interface TopologyNodeInput {
+  ip: string;
+  hostname?: string;
+  display_label?: string;
+  group_id?: number | null;
+  x?: number;
+  y?: number;
+  entry_status?: TopologyEntryStatus;
+}
+export interface TopologyNodePatch {
+  hostname?: string;
+  display_label?: string;
+  x?: number;
+  y?: number;
+  group_id?: number | null;
+  entry_status?: TopologyEntryStatus;
+  color?: string;
+  description?: string;
+}
+export interface TopologyEdgePatch {
+  src_ip?: string;
+  dst_ip?: string;
+  label?: string;
+  kind?: TopologyEdgeKind;
+  color?: string;
+}
+export interface TopologyGroupInput {
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: string;
+}
+
+// ═══ Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/types.ts（B7 资产与凭据）═══
+export interface AssetHostService {
+  asset_id: number;
+  type: "app" | "service" | "endpoint";
+  label: string;
+  url?: string;
+  method?: string;
+  // 指纹展示(资产页「服务明细」表):端口归并与技术/标题/状态码。
+  port?: number;
+  technologies?: string[];
+  page_title?: string;
+  status_code?: number;
+}
+
+export interface AssetHostRow {
+  key: string;
+  company_id?: number;
+  company_name?: string;
+  root_domain?: string;
+  subdomains: string[];
+  ip: string;
+  services: AssetHostService[];
+  asset_ids: number[];
+  finding_count: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  // intranet：IP 落在 RFC1918 私网段（后端拓扑同一口径）。
+  intranet?: boolean;
+  // ports：宿主 IP 资产 open_ports 的去重合并;product/version 为服务指纹(可选)。
+  ports?: { port: number; service?: string; product?: string; version?: string }[];
+  // 凭据关系计数：credential_count = discovered + verified，verified_count 为其子集。
+  credential_count?: number;
+  verified_count?: number;
+}
+
+export interface AssetAuthItem {
+  id?: number;
+  type?: string;
+  username?: string;
+  domain?: string;
+  relation?: "discovered" | "verified" | string;
+  target?: string;
+  description?: string;
+  secret?: string;
+  created_at?: string;
+  last_seen?: string;
 }

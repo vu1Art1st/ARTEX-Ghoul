@@ -195,6 +195,9 @@ type FindingFilter struct {
 	// AssetScope 是资产树的节点 key(a:<id> / c:<id> / r:<domain> / __none__),
 	// 选中一个节点等于选中它的整棵子树。空 = 不按资产筛选。
 	AssetScope string
+	// Ported from IcebergN2026/artex-ld@f89a374 db/findings.go（B7 资产页）：
+	// AssetIDs 精确按资产 id 集合筛选（主机行展开取该主机发现）。
+	AssetIDs []int64
 
 	// 下面三个由 applyAssetScope 从 AssetScope 解析而来,调用方不用设置。
 	assetIDs  []int64 // 子树里所有资产 id
@@ -270,6 +273,9 @@ func (f FindingFilter) where() (string, []any) {
 				JOIN assets a ON a.id = e.v::bigint
 			)
 		)`)
+	case len(f.AssetIDs) > 0:
+		args = append(args, assetIDContainments(f.AssetIDs))
+		conds = append(conds, fmt.Sprintf("f.asset_ids @> ANY($%d::jsonb[])", len(args)))
 	case len(f.assetIDs) > 0:
 		args = append(args, assetIDContainments(f.assetIDs))
 		conds = append(conds, fmt.Sprintf("f.asset_ids @> ANY($%d::jsonb[])", len(args)))
@@ -1051,4 +1057,25 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		out[nid] = m
 	}
 	return out, rows.Err()
+}
+
+// SetFindingEvidenceGrade 由平台可信链路设置证据等级（模型不得自填 remote_target_observed）。
+// 兼容平台既有分级（unverified/version_only/behavior/replay）与 0.1.8 词表
+// （untrusted_source_assertion/remote_target_observed）。
+func (d *DB) SetFindingEvidenceGrade(findingID int64, grade string) error {
+	grade = strings.TrimSpace(grade)
+	switch grade {
+	case "unverified", "version_only", "behavior", "replay",
+		"untrusted_source_assertion", "remote_target_observed":
+	default:
+		return fmt.Errorf("不支持的证据等级：%q", grade)
+	}
+	res, err := d.Exec(`UPDATE findings SET evidence_grade=$2 WHERE id=$1`, findingID, grade)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("finding %d not found", findingID)
+	}
+	return nil
 }

@@ -19,11 +19,14 @@ const MOCK_LOGS: LogLine[] = [
 ];
 
 const levelTone: Record<LogLine["level"], string> = {
+  // Ported from IcebergN2026/artex-ld@f89a374（B8）：xlog debug 级别
+  debug: "text-muted-foreground",
   info: "text-foreground/80",
   warn: "text-amber-600 dark:text-amber-400",
   error: "text-red-600 dark:text-red-400",
 };
 const levelDot: Record<LogLine["level"], string> = {
+  debug: "bg-muted-foreground/20",
   info: "bg-muted-foreground/40",
   warn: "bg-amber-500",
   error: "bg-red-500",
@@ -154,7 +157,7 @@ export default function LogsPage() {
             className="h-8 max-w-xs"
           />
           <div className="flex gap-1">
-            {(["all", "info", "warn", "error"] as const).map((lv) => (
+            {(["all", "debug", "info", "warn", "error"] as const).map((lv) => (
               <Button
                 key={lv}
                 size="sm"

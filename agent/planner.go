@@ -48,6 +48,15 @@ type Planner struct {
 	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
 	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
 
+	// ═══ Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B1 审核闸门）═══
+	// notifyReview 送审/重送后立即唤醒审核轮；reviewEnabledFn 现读任务级审核开关；
+	// checkExecutor 校验建议执行器（B3 装配，本批可为 nil）。
+	notifyReview    func(taskID int64)
+	reviewEnabledFn func(taskID int64) bool
+	checkExecutor   func(key string) error
+	// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B2）：任务级提示词快照读取器。
+	taskPromptFn func() string
+
 	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B5）：交接 v2 的发布者
 	// 身份/撤销/每任务状态；legacy 回退路径的 store 与版本另存（见 planner_handoff_legacy.go）。
 	handoffStore     plannerHandoffStore
@@ -143,6 +152,28 @@ func (p *Planner) todoFor(expID int64) *actool.TodoStore {
 // SetKillWork wires the engine's per-work terminate callback so the planner's
 // kill_work tool can stop a single running worker.
 func (p *Planner) SetKillWork(fn func(intentID int64) error) { p.killWork = fn }
+
+// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B1 审核闸门）
+// SetNotifyReview wires the review wake callback (see Planner.notifyReview).
+func (p *Planner) SetNotifyReview(fn func(taskID int64)) { p.notifyReview = fn }
+
+// SetReviewEnabled wires the per-task review gate resolver
+// (tasks.review_enabled，落库前即时现读).
+func (p *Planner) SetReviewEnabled(fn func(taskID int64) bool) { p.reviewEnabledFn = fn }
+
+// SetExecutorChecker wires the target_executor validator.
+func (p *Planner) SetExecutorChecker(fn func(key string) error) { p.checkExecutor = fn }
+
+// SetTaskPromptOverride 接线任务级提示词快照读取器（四级链第①级来源）。
+func (p *Planner) SetTaskPromptOverride(fn func() string) { p.taskPromptFn = fn }
+
+// taskPromptOverride 每轮现读任务级快照（空串=未设置）。
+func (p *Planner) taskPromptOverride() string {
+	if p.taskPromptFn != nil {
+		return p.taskPromptFn()
+	}
+	return ""
+}
 
 // SetSteerWork wires the engine's per-work steering callback so the planner's
 // steer_work tool can inject a mid-run course-correction into a running worker.
@@ -387,6 +418,21 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	return body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules
 }
 
+// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B2 任务级提示词快照）：
+// ①任务级快照优先；渲染失败回退既有 renderSystem 链（全局 DB 覆盖 > 内置默认）。
+// 代码占有的尾部规约（artifactSpec/PlannerMetaRules/plannerHoneypotRules/收官指引）照常追加。
+func plannerSystemWithTaskPrompt(goal, dataDir, workDir, taskOverride string) string {
+	if strings.TrimSpace(taskOverride) != "" {
+		if out, err := renderTmpl(taskOverride, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}); err == nil {
+			if CompletionReviewEnabled() {
+				return out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance
+			}
+			return out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules
+		}
+	}
+	return plannerSystem(goal, dataDir, workDir)
+}
+
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
 // steps (so users can see how it reads the situation and judges goals — the
 // planner is the intent generator and was previously a black box). Returns whether
@@ -425,6 +471,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
+	// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B1 审核闸门）：
+	// 审核流回调注入 planner ToolSet（每轮现接，跟随任务实时配置）。
+	tsx.SetNotifyReview(p.notifyReview)
+	if p.reviewEnabledFn != nil {
+		tsx.SetReviewEnabled(func() bool { return p.reviewEnabledFn(taskID) })
+	}
+	tsx.SetExecutorChecker(p.checkExecutor)
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
@@ -481,7 +534,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + resolveTaskTimeoutWrapup("planner")
 	}
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, displayDataDir, displayWorkDir)
+	sysBody := plannerSystemWithTaskPrompt(goal, displayDataDir, displayWorkDir, p.taskPromptOverride())
+	// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B1 审核闸门）：
+	// 开审核的任务必须显式送审：该指令在四级模板之后追加，保证 add_intent 直投
+	// 不会在审核任务里绕过待审队列。
+	if p.reviewEnabledFn != nil && p.reviewEnabledFn(taskID) {
+		sysBody += "\n\n【意图审核已开启（最高优先级约束）】：本任务开启了人工审核流——创建新意图必须改用 add_review_intent 送审（参数同 add_intent，另可带 target_executor 预选执行器、replaces 标注替代的旧意图）；不要用 add_intent 直投 open。被驳回的意图（用 list_intents(states=[\"proposed\"]) 查看 review_status=rejected，附 review_note 驳回理由）用 update_intent 修订原稿后自动重送审；确认无价值的用 cancel_intent 取消（reason 必填）。"
+	}
 	sysBody += executionModeBlock(detectExecutionMode(goal))
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界

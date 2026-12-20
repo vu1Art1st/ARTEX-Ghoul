@@ -313,6 +313,9 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, fi.ModTime(), file)
 }
 
+// B14（0.1.8 安全加固）：单文件上限（与请求总量上限构成双上限）；变量便于测试覆盖。
+var maxWorkspaceFileSize int64 = 64 << 20 // 64 MiB per file
+
 // POST /api/workspace/upload?path=<dir> — multipart form field "file" (one or more).
 func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 	dirPath, ok := s.wsResolve(r.URL.Query().Get("path"))
@@ -342,6 +345,11 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	saved := 0
 	for _, hdr := range files {
+		// B14：单文件上限（请求总量由 MaxBytesReader 限制）。
+		if hdr.Size > maxWorkspaceFileSize {
+			writeErr(w, http.StatusRequestEntityTooLarge, "单个文件超过 64 MiB 上限")
+			return
+		}
 		name := filepath.Base(hdr.Filename) // strip any path component
 		if name == "" || name == "." || name == ".." {
 			continue

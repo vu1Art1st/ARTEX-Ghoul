@@ -73,12 +73,22 @@ func TestNormalizeDeadlineClassification(t *testing.T) {
 		}
 	})
 
+	waitExpired := func(c context.Context) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for c.Err() == nil && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if c.Err() == nil {
+			t.Fatal("context did not expire in time")
+		}
+	}
 	t.Run("上层任务级截止→透传", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 		defer cancel()
 		callCtx, callCancel := context.WithTimeout(ctx, constTO)
 		defer callCancel()
-		time.Sleep(5 * time.Millisecond) // 让父 ctx 到期
+		waitExpired(ctx) // 等父 ctx 真正到期（重负载下定时器调度可能延迟）
 		err := normalizeDeadline(ctx, callCtx, context.DeadlineExceeded, "anthropic", "m", constTO, start)
 		var cto *CallTimeoutError
 		if errors.As(err, &cto) {
@@ -93,7 +103,7 @@ func TestNormalizeDeadlineClassification(t *testing.T) {
 		ctx := context.Background() // 调用方存活
 		callCtx, callCancel := context.WithTimeout(ctx, time.Millisecond)
 		defer callCancel()
-		time.Sleep(5 * time.Millisecond) // 只有派生计时器能取消 callCtx
+		waitExpired(callCtx) // 只有派生计时器能取消 callCtx
 		err := normalizeDeadline(ctx, callCtx, context.DeadlineExceeded, "openai", "gpt-x", constTO, start)
 		var cto *CallTimeoutError
 		if !errors.As(err, &cto) {

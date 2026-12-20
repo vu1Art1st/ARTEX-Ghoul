@@ -22,7 +22,15 @@ type InterceptRule struct {
 	TimeoutEnabled bool      `json:"timeout_enabled"`
 	TimeoutSeconds int       `json:"timeout_seconds"`
 	TimeoutAction  string    `json:"timeout_action"`
-	CreatedAt      time.Time `json:"created_at"`
+	// Ported from IcebergN2026/artex-ld@f89a374 db/intercept.go（B6）：
+	// Tags 规则标签（分组筛选）；Agents 适用 agent（含 all=全部；空等价 all）。
+	Tags      []string  `json:"tags"`
+	Agents    []string  `json:"agents"`
+	// B10（0.1.8 规则级 judge 新特性）：judge 未启用/未接线时的降级动作；内置规则稳定身份；单规则工具范围。
+	FallbackAction string   `json:"fallback_action"`
+	SeedKey        string   `json:"seed_key,omitempty"`
+	ToolNames      []string `json:"tool_names"`
+	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
@@ -42,15 +50,35 @@ type InterceptPending struct {
 	CreatedAt      time.Time       `json:"created_at"`
 }
 
-const interceptRuleCols = `id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, created_at, updated_at`
+const interceptRuleCols = `id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, tags, agents, fallback_action, COALESCE(seed_key,''), tool_names, created_at, updated_at`
 
 func scanInterceptRule(row interface{ Scan(...any) error }) (InterceptRule, error) {
 	var r InterceptRule
+	var tags, agents, toolNames []byte
 	err := row.Scan(&r.ID, &r.Name, &r.Enabled, &r.Priority,
 		&r.MatchTarget, &r.MatchType, &r.Pattern, &r.Action, &r.Message,
 		&r.TimeoutEnabled, &r.TimeoutSeconds, &r.TimeoutAction,
-		&r.CreatedAt, &r.UpdatedAt)
-	return r, err
+		&tags, &agents, &r.FallbackAction, &r.SeedKey, &toolNames, &r.CreatedAt, &r.UpdatedAt)
+	if err != nil {
+		return r, err
+	}
+	// 列是 NOT NULL DEFAULT，容错：JSON 异常按空数组处理。
+	_ = json.Unmarshal(tags, &r.Tags)
+	if r.Tags == nil {
+		r.Tags = []string{}
+	}
+	_ = json.Unmarshal(agents, &r.Agents)
+	if len(r.Agents) == 0 {
+		r.Agents = []string{"all"}
+	}
+	_ = json.Unmarshal(toolNames, &r.ToolNames)
+	if r.ToolNames == nil {
+		r.ToolNames = []string{}
+	}
+	if r.FallbackAction == "" {
+		r.FallbackAction = "ask"
+	}
+	return r, nil
 }
 
 // ListInterceptRules returns all rules ordered by priority DESC then id.

@@ -145,39 +145,60 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	if g.interceptor == nil {
 		return hook.Result{}
 	}
-	if !g.interceptor.IsToolEnabled(ev.ToolName) {
+	// Ported from IcebergN2026/artex-ld@f89a374 guard/guard.go（B6）：审核写工具闸门只对 review 会话生效；
+	// planner 等非 review 来源调用同名工具不进入规则匹配/LLM 判官。
+	if intercept.SkipReviewGateFor(ctx, ev.ToolName) {
 		return hook.Result{}
 	}
-	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
-	dec, matched := g.interceptor.Match(ev.ToolName, ev.Input)
+	// 延迟工具调用面归一化：MCP/扩展工具经 ExecuteExtraTool 调用，真实工具名在入参 tool_name 字段。
+	matchName := ev.ToolName
+	if ev.ToolName == "ExecuteExtraTool" {
+		var in struct {
+			ToolName string `json:"tool_name"`
+		}
+		if err := json.Unmarshal(ev.Input, &in); err == nil && in.ToolName != "" {
+			matchName = in.ToolName
+		}
+	}
+	if !g.interceptor.IsToolEnabled(ev.ToolName) && !g.interceptor.IsToolEnabled(matchName) {
+		return hook.Result{}
+	}
+	ctx = intercept.WithCall(ctx, matchName, ev.Input)
+	dec, matched := g.interceptor.MatchCtx(ctx, matchName, ev.Input)
 	if !matched {
 		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
 		// or unwired, keep current behavior and allow.
-		d, judged := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
+		d, judged := g.interceptor.Judge(ctx, matchName, ev.Input)
 		if !judged {
 			return hook.Result{}
 		}
 		dec = d
+	} else if dec.RuleID != 0 {
+		// B10（0.1.8 新特性）：规则级 judge 动作与 ask 模型预审归一化。
+		dec = g.interceptor.ResolveRuleDecision(ctx, dec, matchName, ev.Input)
 	}
 	switch dec.Action {
 	case "deny":
 		// 观测:deny 命中不阻塞审批,直接记一条 denied（历史/任务拦截页可见）。
-		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
-		return g.block(ev.ToolName, systemBlockMessage(dec.Message), "")
+		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchName, ev.Input, "denied")
+		// C1（B12）：内建 worker 反蜜罐规则最终 deny → 通知 Server 自动处置
+		// （资产排除 + 系统安全事实 + 停止当前 work；host 模式无 Sandbox 可冻结）。
+		g.interceptor.NotifyHoneypotDeny(ctx, dec, matchName, ev.Input)
+		return g.block(matchName, systemBlockMessage(dec.Message), "")
 	case "allow":
 		// Record explicit rule and model approvals so review details remain auditable.
-		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "allowed")
+		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchName, ev.Input, "allowed")
 		return hook.Result{}
 	case "ask":
 		// If the worker context is already cancelled (task stopped / killed), block
 		// immediately without creating a pending record — avoids orphaned DB entries
 		// and makes execOne complete fast, reducing the race against drainSynthetic.
 		if ctx.Err() != nil {
-			return g.block(ev.ToolName, systemBlockMessage("工作已取消，平台安全管控阻止执行"), "")
+			return g.block(matchName, systemBlockMessage("工作已取消，平台安全管控阻止执行"), "")
 		}
 		convID := intercept.ConvIDFromContext(ctx)
-		if !g.interceptor.HandleAsk(ctx, convID, dec, ev.ToolName, ev.Input) {
-			return g.block(ev.ToolName, systemBlockMessage("人工审批未通过（用户拒绝或审批超时）"), "")
+		if !g.interceptor.HandleAsk(ctx, convID, dec, matchName, ev.Input) {
+			return g.block(matchName, systemBlockMessage("人工审批未通过（用户拒绝或审批超时）"), "")
 		}
 		return hook.Result{}
 	}

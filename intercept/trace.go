@@ -212,3 +212,14 @@ func bounded(s string, limit int) (string, bool) {
 	}
 	return s[:end], true
 }
+
+// traceEntriesFromCtx 返回当前 Trace 的上下文条目快照（第二参数表示是否发生过截断）。
+func traceEntriesFromCtx(ctx context.Context) ([]db.InterceptContextEntry, bool) {
+	t, _ := ctx.Value(traceKey{}).(*Trace)
+	if t == nil {
+		return nil, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]db.InterceptContextEntry(nil), t.entries...), t.cut
+}

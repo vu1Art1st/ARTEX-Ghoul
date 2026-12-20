@@ -32,12 +32,24 @@ const workerColors = [
   "bg-pink-600",
   "bg-orange-600",
 ];
-function workerColor(name: string): string {
+export function workerColor(name: string): string {
   if (name === "planner") return "bg-amber-600"; // the intent generator, distinct
   if (name === "mainagent") return "bg-primary";
   const m = /#(\d+)/.exec(name);
   const i = m ? (parseInt(m[1], 10) - 1) % workerColors.length : 0;
   return workerColors[Math.max(0, i)];
+}
+
+// Ported from IcebergN2026/artex-ld@f89a374 web/src/components/transcript.tsx（B8）
+export function workerLabel(name: string): string {
+  if (name === "mainagent") return "主 Agent";
+  if (name === "planner") return "规划";
+  if (name === "review") return "审核";
+  if (name === "system") return "系统";
+  if (name === "user") return "用户";
+  const m = /^work#(\d+)$/.exec(name);
+  if (m) return `Worker ${m[1]}`;
+  return name || "未知";
 }
 
 const chip = (worker: string) =>
@@ -86,7 +98,9 @@ type Group =
 
 function groupSteps(steps: Activity[], chat: boolean): Group[] {
   const out: Group[] = [];
-  const byToolId = new Map<string, Extract<Group, { type: "tool" }>>();
+  // Ported from IcebergN2026/artex-ld@f89a374（B8）：tool_use_id 只在同一 worker 会话内唯一，
+  // 合并多 agent 时间线时配对键必须带 worker。
+  const byWorkerToolId = new Map<string, Extract<Group, { type: "tool" }>>();
   for (const s of steps) {
     if (s.kind === "usage") continue; // live token-usage marker — not a rendered step
     if (s.kind === "round") {
@@ -111,13 +125,13 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
     }
     if (s.kind === "tool_use") {
       const g: Extract<Group, { type: "tool" }> = { type: "tool", key: s.seq, worker: s.worker, use: s };
-      if (s.tool_use_id) byToolId.set(s.tool_use_id, g);
+      if (s.tool_use_id) byWorkerToolId.set(s.worker + "\n" + s.tool_use_id, g);
       out.push(g);
       continue;
     }
     if (s.kind === "tool_result") {
       // bind to its tool_use by id (NOT adjacency — tools can run in parallel)
-      const g = s.tool_use_id ? byToolId.get(s.tool_use_id) : undefined;
+      const g = s.tool_use_id ? byWorkerToolId.get(s.worker + "\n" + s.tool_use_id) : undefined;
       if (g && !g.result) g.result = s;
       else out.push({ type: "tool", key: s.seq, worker: s.worker, result: s }); // orphan result
       continue;
@@ -682,14 +696,17 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  showWorkers,
 }: {
   activity: Activity[];
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  // Ported from IcebergN2026/artex-ld@f89a374（B8）：合并轨迹视图强制显示 worker 归属。
+  showWorkers?: boolean;
 }) {
-  const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
+  const showWorker = !!showWorkers || new Set(activity.map((a) => a.worker)).size > 1;
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
   // its own (conversation-scoped) fetcher instead.
   const getDetail = React.useCallback(
@@ -698,31 +715,33 @@ function ExecView({
   );
   return (
     <div className="flex flex-col">
-      {groupSteps(activity, !!chat).map((g) =>
-        g.type === "round" ? (
-          <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            {g.label}
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
-        ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
-        ) : g.type === "tool" ? (
-          <ToolBlock
-            key={"t" + g.key}
-            group={g}
-            getDetail={getDetail}
-            showWorker={showWorker}
-            focused={focusedSeq != null && g.use?.seq === focusedSeq}
-          />
-        ) : g.type === "intercept" ? (
-          <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
-        ) : (
-          <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
-        ),
-      )}
+      {groupSteps(activity, !!chat).map((g) => (
+        // Ported from IcebergN2026/artex-ld@f89a374（B8）：每组包 data-seq 锚点，供轨迹页 minimap 跳转。
+        <div key={g.type + "-" + g.key} data-seq={g.key} className="min-w-0">
+          {g.type === "round" ? (
+            <div className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
+              {g.label}
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          ) : g.type === "user" ? (
+            <UserRow step={g.step} intent={g.intent} getDetail={getDetail} />
+          ) : g.type === "answer" ? (
+            <AnswerBlock step={g.step} getDetail={getDetail} />
+          ) : g.type === "tool" ? (
+            <ToolBlock
+              group={g}
+              getDetail={getDetail}
+              showWorker={showWorker}
+              focused={focusedSeq != null && g.use?.seq === focusedSeq}
+            />
+          ) : g.type === "intercept" ? (
+            <InterceptCard step={g.step} getDetail={getDetail} />
+          ) : (
+            <MessageBlock group={g} getDetail={getDetail} showWorker={showWorker} />
+          )}
+        </div>
+      ))}
     </div>
   );
 }
@@ -737,6 +756,7 @@ export function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  showWorkers,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -744,6 +764,7 @@ export function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  showWorkers?: boolean;
 }) {
   const transcriptRef = React.useRef<HTMLDivElement>(null);
   const [focusPadding, setFocusPadding] = React.useState(0);
@@ -759,7 +780,7 @@ export function Transcript({
   }, [focusedSeq]);
   return (
     <div ref={transcriptRef} className="flex flex-col gap-1" style={focusPadding ? { paddingBlock: focusPadding } : undefined}>
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
+      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} showWorkers={showWorkers} />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">

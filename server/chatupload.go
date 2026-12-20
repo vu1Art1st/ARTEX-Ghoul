@@ -14,6 +14,8 @@ import (
 
 // maxChatUpload caps a single chat-attachment upload request (memory + spill).
 const maxChatUpload = 128 << 20 // 128 MiB
+// B14（0.1.8 安全加固）：单附件上限（与请求总量上限构成双上限）；变量便于测试覆盖。
+var maxChatFileSize int64 = 32 << 20 // 32 MiB per attachment
 
 // safeChatID guards the {id} path segment against traversal — task ids are numeric,
 // session ids are alnum/_/- ; anything with "/" or ".." is rejected.
@@ -91,6 +93,11 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]chatAttachment, 0, len(files))
 	for _, hdr := range files {
+		// B14：单附件上限（请求总量由 MaxBytesReader 限制）。
+		if hdr.Size > maxChatFileSize {
+			writeErr(w, http.StatusRequestEntityTooLarge, "单个附件超过 32 MiB 上限")
+			return
+		}
 		name := filepath.Base(hdr.Filename) // strip any path component
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 			continue

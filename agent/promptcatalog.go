@@ -163,5 +163,7 @@ func BuiltinPromptSeeds() map[string]string {
 		"worker.intranet": workerIntranetDefaultTmpl,
 		"auto":            autoDefaultTmpl,
 		"pentest":         pentestDefaultTmpl,
+		// Ported from IcebergN2026/artex-ld@f89a374 agent/promptcatalog.go（B1 审核闸门）
+		"review": reviewDefaultTmpl,
 	}
 }

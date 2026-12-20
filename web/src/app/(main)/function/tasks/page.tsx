@@ -128,6 +128,7 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   LLMProfile,
+  ScenarioComponent,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -2798,6 +2799,47 @@ function CategoryManagementSheet({
       typeof selectedView === "number" ? (categories.find((category) => category.id === selectedView) ?? null) : null,
     [categories, selectedView],
   );
+  // B13：场景组件编辑（声明式目录 + 已选顺序）。
+  const [scenarioCatalog, setScenarioCatalog] = React.useState<ScenarioComponent[]>([]);
+  const [scenarioKeys, setScenarioKeys] = React.useState<string[]>([]);
+  const [scenarioSaving, setScenarioSaving] = React.useState(false);
+  React.useEffect(() => {
+    if (!open) return;
+    api.scenarioComponents().then(setScenarioCatalog).catch(() => {
+      /* 目录加载失败时保留当前编辑状态 */
+    });
+  }, [open]);
+  React.useEffect(() => {
+    setScenarioKeys(selectedCategory?.scenario_components ?? []);
+  }, [selectedCategory]);
+  const toggleScenario = (key: string, checked: boolean) => {
+    setScenarioKeys((prev) => {
+      if (checked) return prev.includes(key) ? prev : [...prev, key];
+      return prev.filter((k) => k !== key);
+    });
+  };
+  const moveScenario = (index: number, delta: number) => {
+    setScenarioKeys((prev) => {
+      const next = [...prev];
+      const target = index + delta;
+      if (target < 0 || target >= next.length) return prev;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+  async function saveScenarioComponents() {
+    if (!selectedCategory || scenarioSaving) return;
+    setScenarioSaving(true);
+    try {
+      await api.updateTaskCategoryScenarioComponents(selectedCategory.id, scenarioKeys);
+      toast.success("场景组件已保存（对新创建任务生效）");
+      onChanged();
+    } catch (error) {
+      toast.error(`保存场景组件失败：${(error as Error).message}`);
+    } finally {
+      setScenarioSaving(false);
+    }
+  }
 
   const uncategorizedCount = React.useMemo(() => tasks.filter((task) => task.category_id == null).length, [tasks]);
 
@@ -2977,6 +3019,90 @@ function CategoryManagementSheet({
                           ? `当前有 ${selectedCategory.task_count} 个任务使用该分类。重命名后会同步更新任务列表。`
                           : "创建后可在新建任务和任务列表筛选中使用。"}
                       </FieldDescription>
+                    </Field>
+                  )}
+                  {selectedCategory && (
+                    <Field>
+                      <FieldLabel>场景组件</FieldLabel>
+                      <FieldDescription>
+                        空 = 未配置（不追加任何组件，旧提示词不变）。勾选后仅对新创建任务生效；
+                        各角色只渲染自己所属的组件，worker 还会隐藏未启用组件的专属工具。
+                      </FieldDescription>
+                      <div className="mt-2 space-y-3 rounded-md border p-3">
+                        {scenarioCatalog.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">组件目录加载中或暂不可用…</p>
+                        ) : (
+                          Array.from(new Set(scenarioCatalog.map((c) => c.group))).map((group) => (
+                            <div key={group} className="space-y-1">
+                              <div className="text-xs font-medium text-muted-foreground">{group}</div>
+                              {scenarioCatalog
+                                .filter((c) => c.group === group)
+                                .sort((a, b) => a.order - b.order)
+                                .map((component) => (
+                                  <label key={component.key} className="flex items-start gap-2 py-0.5">
+                                    <Checkbox
+                                      className="mt-0.5"
+                                      checked={scenarioKeys.includes(component.key)}
+                                      onCheckedChange={(checked) => toggleScenario(component.key, checked === true)}
+                                    />
+                                    <span className="min-w-0">
+                                      <span className="text-sm font-medium">
+                                        {component.title}
+                                        <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                          （{component.roles.join("/")}）
+                                        </span>
+                                      </span>
+                                      <span className="block text-xs text-muted-foreground">{component.body}</span>
+                                    </span>
+                                  </label>
+                                ))}
+                            </div>
+                          ))
+                        )}
+                        {scenarioKeys.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-xs font-medium text-muted-foreground">已选顺序（提示词按此顺序拼接）</div>
+                            {scenarioKeys.map((key, index) => {
+                              const component = scenarioCatalog.find((c) => c.key === key);
+                              return (
+                                <div key={key} className="flex items-center gap-2 rounded border px-2 py-1 text-xs">
+                                  <span className="flex-1 truncate">{component?.title ?? key}</span>
+                                  <Button
+                                    type="button" size="icon" variant="ghost" className="h-6 w-6"
+                                    disabled={index === 0}
+                                    onClick={() => moveScenario(index, -1)}
+                                  >
+                                    <ArrowUpIcon className="size-3" />
+                                  </Button>
+                                  <Button
+                                    type="button" size="icon" variant="ghost" className="h-6 w-6"
+                                    disabled={index === scenarioKeys.length - 1}
+                                    onClick={() => moveScenario(index, 1)}
+                                  >
+                                    <ArrowDownIcon className="size-3" />
+                                  </Button>
+                                  <Button
+                                    type="button" size="icon" variant="ghost" className="h-6 w-6 text-destructive"
+                                    onClick={() => toggleScenario(key, false)}
+                                  >
+                                    <XIcon className="size-3" />
+                                  </Button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="flex justify-end">
+                          <Button
+                            type="button" size="sm"
+                            disabled={scenarioSaving || scenarioCatalog.length === 0}
+                            onClick={() => void saveScenarioComponents()}
+                          >
+                            <SaveIcon data-icon="inline-start" />
+                            {scenarioSaving ? "保存中" : "保存场景组件"}
+                          </Button>
+                        </div>
+                      </div>
                     </Field>
                   )}
                   {selectedView !== "new" && (

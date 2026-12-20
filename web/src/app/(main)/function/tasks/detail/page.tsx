@@ -52,10 +52,18 @@ import { OverviewTab } from "./_tabs/overview-tab";
 import { FilesTab } from "./_tabs/files-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
+// Ported from IcebergN2026/artex-ld@f89a374 web/src/app/(main)/function/tasks/detail/page.tsx（B1 审核闸门）
+import { ReviewTab } from "./_tabs/review-tab";
+// Ported from IcebergN2026/artex-ld@f89a374 web/src/app/(main)/function/tasks/detail/page.tsx（B5 内网拓扑）
+import { TopologyTab } from "./_tabs/topology-tab";
+// Ported from IcebergN2026/artex-ld@f89a374 web/src/app/(main)/function/tasks/detail/page.tsx（B8 轨迹）
+import { TrajectoryTab } from "./_tabs/trajectory-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
 
 const TABS = [
   { value: "sessions", label: "会话" },
+  // Ported from IcebergN2026/artex-ld@f89a374（B8）：全 Agent 合并轨迹
+  { value: "trajectory", label: "轨迹" },
   { value: "overview", label: "总览" },
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
@@ -64,6 +72,8 @@ const TABS = [
   { value: "assets", label: "测试资产" },
   { value: "coverage", label: "资产覆盖图" },
   { value: "intercept", label: "拦截审批" },
+  // Ported from IcebergN2026/artex-ld@f89a374（B1 审核闸门）：仅审核开启的任务显示。
+  { value: "review", label: "审核" },
   { value: "files", label: "文件" },
   { value: "report", label: "报告" },
 ];
@@ -492,7 +502,7 @@ function TaskDetailInner() {
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
-            {TABS.map((t) => (
+            {TABS.filter((t) => t.value !== "review" || task?.review_enabled).map((t) => (
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
                 {t.value === "intercept" && interceptPendingCount > 0 && (
@@ -510,6 +520,10 @@ function TaskDetailInner() {
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
           <SessionsTab taskId={id} />
+        </TabsContent>
+        {/* Ported from IcebergN2026/artex-ld@f89a374（B8）：轨迹 tab（全 Agent 合并时间线） */}
+        <TabsContent value="trajectory" className="mt-0">
+          <TrajectoryTab taskId={id} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />
@@ -530,10 +544,20 @@ function TaskDetailInner() {
           <AssetsTab taskId={id} />
         </TabsContent>
         <TabsContent value="coverage" className="mt-0">
-          <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
+          {/* Ported from IcebergN2026/artex-ld@f89a374（B5）：内网渗透任务可在资产覆盖/内网拓扑间切换；
+              本仓库 Task DTO 无 category_nkey，用 category_name 近似判定（见台账偏差）。 */}
+          {task?.category_name === "内网渗透" ? (
+            <TopologyTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
+          ) : (
+            <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
+          )}
         </TabsContent>
         <TabsContent value="intercept" className="mt-0">
           <InterceptTab taskId={id} />
+        </TabsContent>
+        {/* Ported from IcebergN2026/artex-ld@f89a374（B1 审核闸门）：审核 tab（任务级开关控制可见性）。 */}
+        <TabsContent value="review" className="mt-0">
+          <ReviewTab taskId={id} reviewEnabled={task?.review_enabled === true} />
         </TabsContent>
         <TabsContent value="files" className="mt-0">
           {task && <FilesTab task={task} active={tab === "files"} />}

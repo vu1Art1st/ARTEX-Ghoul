@@ -46,6 +46,10 @@ type ReviewInput struct {
 	Tool                string            `json:"tool_name"`
 	Arguments           json.RawMessage   `json:"arguments"`
 	EvidenceTruncated   bool              `json:"evidence_truncated,omitempty"`
+	// C1（B12 两轮 Judge）：受控解码的验证结果（仅 verified/unavailable，不伪装验证）与
+	// 上下文历史中同一工具的调用链状态（not_started/succeeded/failed/unknown）。
+	DecodedEvidence []DecodeStatus `json:"decoded_evidence,omitempty"`
+	CallChain       string         `json:"call_chain,omitempty"`
 }
 
 type reviewContextKey struct{}
@@ -88,5 +92,31 @@ func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessag
 		}
 	}
 	in.Scripts, in.ScriptCaptureStatus = captureScripts(in.WorkingDir, tool, arguments)
+	// C1：受控解码上下文（仅当前调用参数，不读取历史；只读副本，不改写原始参数）。
+	if det := Detect(tool, arguments); strings.TrimSpace(det.Raw) != "" {
+		var evidence []DecodeStatus
+		for _, r := range ControlledDecode(det.Raw) {
+			if r.Status == "verified" || r.Status == "unavailable" {
+				evidence = append(evidence, r)
+			}
+		}
+		if len(evidence) > 0 {
+			in.DecodedEvidence = evidence
+		}
+	}
+	return in, nil
+}
+
+// BuildRuleReviewInput 为规则级 judge（0.1.8 两轮 Judge）补充可信调用链状态。
+// 与 BuildReviewInput 的边界：全局兜底 judge 仍用 BuildReviewInput（不带任何历史，防提示注入）；
+// 只有命中规则的规则级 judge 才附带同一工具的调用链状态（not_started/succeeded/failed/unknown）。
+func BuildRuleReviewInput(ctx context.Context, tool string, arguments json.RawMessage) (ReviewInput, error) {
+	in, err := BuildReviewInput(ctx, tool, arguments)
+	if err != nil {
+		return in, err
+	}
+	if entries, _ := traceEntriesFromCtx(ctx); len(entries) > 0 {
+		in.CallChain = PriorToolChainStatus(entries, tool)
+	}
 	return in, nil
 }

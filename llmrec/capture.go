@@ -30,6 +30,21 @@ type Capture struct {
 	mu       sync.Mutex
 	request  string
 	attempts []*attempt
+	// B10（0.1.8 两轮 Judge 脱敏）：noRaw 时只保留元数据，不保存请求/响应正文。
+	noRaw bool
+}
+
+type noRawBodiesKey struct{}
+
+// WithNoRawBodies 标记本上下文不让 llmrec 捕获原始请求/响应正文（Judge 审查记录脱敏）。
+func WithNoRawBodies(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRawBodiesKey{}, true)
+}
+
+// NoRawBodies 报告上下文是否禁止捕获原始正文。
+func NoRawBodies(ctx context.Context) bool {
+	v, _ := ctx.Value(noRawBodiesKey{}).(bool)
+	return v
 }
 
 type attempt struct {
@@ -39,7 +54,7 @@ type attempt struct {
 
 // NewCapture returns a context carrying a fresh Capture, plus the Capture itself.
 func NewCapture(ctx context.Context) (context.Context, *Capture) {
-	c := &Capture{}
+	c := &Capture{noRaw: NoRawBodies(ctx)}
 	return context.WithValue(ctx, captureContextKey{}, c), c
 }
 
@@ -57,7 +72,7 @@ func CaptureFrom(ctx context.Context) *Capture {
 // SetRequest stores the outgoing request body. Retries re-send identical bytes,
 // so only the first attempt's body is kept.
 func (c *Capture) SetRequest(body string) {
-	if c == nil || body == "" {
+	if c == nil || body == "" || c.noRaw {
 		return
 	}
 	c.mu.Lock()
@@ -71,7 +86,7 @@ func (c *Capture) SetRequest(body string) {
 // mirrored into that attempt. It tees rather than reads because a successful
 // response is an SSE stream that must keep streaming to the caller.
 func (c *Capture) TeeResponse(status int, rc io.ReadCloser) io.ReadCloser {
-	if c == nil || rc == nil {
+	if c == nil || rc == nil || c.noRaw {
 		return rc
 	}
 	a := &attempt{status: status}

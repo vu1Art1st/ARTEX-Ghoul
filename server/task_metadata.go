@@ -28,6 +28,9 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		Name        *string `json:"name"`
 		Pinned      *bool   `json:"pinned"`
 		WorkerCount *int    `json:"worker_count"` // P8：0=跟随全局，1..50=任务级并发
+		// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B1 审核闸门）
+		ReviewAuto    *bool `json:"review_auto"`
+		ReviewEnabled *bool `json:"review_enabled"`
 	}
 	if err := decode(r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -38,8 +41,9 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil && request.WorkerCount == nil {
-		writeErr(w, http.StatusBadRequest, "至少需要提供 name、pinned 或 worker_count")
+	if request.Name == nil && request.Pinned == nil && request.WorkerCount == nil &&
+		request.ReviewAuto == nil && request.ReviewEnabled == nil {
+		writeErr(w, http.StatusBadRequest, "至少需要提供 name、pinned、worker_count、review_auto 或 review_enabled")
 		return
 	}
 	if request.WorkerCount != nil && (*request.WorkerCount < 0 || *request.WorkerCount > db.MaxTaskWorkerCount) {
@@ -58,7 +62,8 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, WorkerCount: request.WorkerCount})
+	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, WorkerCount: request.WorkerCount,
+		ReviewAuto: request.ReviewAuto, ReviewEnabled: request.ReviewEnabled})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

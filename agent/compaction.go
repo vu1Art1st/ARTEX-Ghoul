@@ -17,6 +17,7 @@ package agent
 // was being generated so a digest never covers a hot node.
 
 import (
+	"runtime/debug"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,6 +85,12 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 	}
 	go func() {
 		defer c.finish(ts.ID())
+		// Ported from IcebergN2026/artex-ld@f89a374 agent/compaction.go（B9）：后台压缩 panic 恢复。
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[compaction] PANIC exp=%d: %v\n%s", ts.ID(), r, debug.Stack())
+			}
+		}()
 		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.maxDur)
 		defer cancel()
 		// 压缩是裸 provider 调用（compress 里直接 prov.Complete），不经过 agentcore

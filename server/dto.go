@@ -75,6 +75,9 @@ type TaskDTO struct {
 	// P8（RuoJi6/ARTEX@c556195）：worker 目标并发与实际存活循环数，前端据此显示热更新状态。
 	WorkerTargetCount int `json:"worker_target_count"`
 	WorkerActualCount int `json:"worker_actual_count"`
+	// Ported from IcebergN2026/artex-ld@f89a374 server/dto.go（B1 审核闸门）
+	ReviewAuto    bool `json:"review_auto"`
+	ReviewEnabled bool `json:"review_enabled"`
 }
 
 // FindingSeverityDTO 是任务列表里按严重度分档的漏洞计数（严重/高/中/低）。
@@ -155,6 +158,9 @@ func taskDTO(t *Task, status string) TaskDTO {
 		NoResultMinSeverity: lifecycle.NoResultMinSeverity,
 		NoResultCheckedAt:   completedRFC(lifecycle.NoResultCheckedAt),
 		StopReason:          lifecycle.StopReason,
+		// Ported from IcebergN2026/artex-ld@f89a374 server/dto.go（B1 审核闸门）
+		ReviewAuto:    t.ReviewAuto,
+		ReviewEnabled: t.ReviewEnabled,
 	}
 }
 
@@ -354,7 +360,9 @@ type FindingDTO struct {
 	Status    string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
 	Summary   string `json:"summary"`
 	Evidence  string `json:"evidence"`
-	Report    string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
+	// C5：证据等级（平台分级 unverified/version_only/behavior/replay，或自述/远端实证词表）。
+	EvidenceGrade string `json:"evidence_grade,omitempty"`
+	Report        string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
 	Remark    string `json:"remark,omitempty"` // 人工备注(P14);仅详情/编辑接口返回
 
 	IntentID        string            `json:"intent_id,omitempty"`
@@ -504,6 +512,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Status:    status,
 		Summary:   f.Summary,
 		Evidence:  f.Evidence,
+		EvidenceGrade: f.EvidenceGrade,
 		Report:    f.Report,
 		Remark:    f.Remark,
 		TS:        rfc3339(f.CreatedAt),

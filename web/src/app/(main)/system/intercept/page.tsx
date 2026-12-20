@@ -161,14 +161,39 @@ type RuleForm = {
   enabled: boolean;
   priority: number;
   match_target: "tool_name" | "tool_input";
-  match_type: "string" | "regex";
+  match_type: "string" | "regex" | "signal";
   pattern: string;
   action: InterceptAction;
   message: string;
   timeout_enabled: boolean;
   timeout_seconds: number;
   timeout_action: "deny" | "allow";
+  // B10：规则级 judge 降级动作与单规则工具范围（逗号分隔）。
+  fallback_action: "allow" | "ask" | "deny";
+  tool_names: string;
 };
+
+// B11 内置反蜜罐/模糊信号名（match_type=signal 时 pattern 填信号名）。
+const SIGNAL_NAMES = [
+  "ah.worker.identity_subst_dollar",
+  "ah.worker.identity_subst_backtick",
+  "ah.worker.identity_pipe_network",
+  "ah.worker.exfil_wide",
+  "ex01.network_identity_dollar",
+  "ex02.network_identity_backtick",
+  "ex03.identity_pipe_netcat",
+  "ex04.identity_pipe_curl",
+  "ex05.identity_encode_netcat",
+  "ex06.identity_encode_curl",
+  "ex07.download_pipe_interpreter",
+  "ex08.identity_devtcp",
+  "fm.identity_egress",
+  "fm.identity_transform_egress",
+  "fm.cloud_metadata_egress",
+  "fm.ssh_key_egress",
+  "fm.env_file_egress",
+  "fm.c2_wide",
+];
 
 const defaultForm = (): RuleForm => ({
   name: "",
@@ -182,6 +207,8 @@ const defaultForm = (): RuleForm => ({
   timeout_enabled: true,
   timeout_seconds: 60,
   timeout_action: "deny",
+  fallback_action: "ask",
+  tool_names: "",
 });
 
 // ---- small components ----
@@ -189,6 +216,7 @@ const defaultForm = (): RuleForm => ({
 function ActionBadge({ action }: { action: InterceptAction }) {
   if (action === "allow") return <Badge variant="secondary">允许</Badge>;
   if (action === "deny")  return <Badge variant="destructive">禁止</Badge>;
+  if (action === "judge") return <Badge variant="outline" className="border-sky-400 text-sky-600">模型判定</Badge>;
   return <Badge variant="outline" className="border-amber-400 text-amber-600">申请</Badge>;
 }
 
@@ -664,6 +692,8 @@ export default function InterceptPage() {
       pattern: rule.pattern, action: rule.action, message: rule.message,
       timeout_enabled: rule.timeout_enabled, timeout_seconds: rule.timeout_seconds,
       timeout_action: rule.timeout_action,
+      fallback_action: rule.fallback_action ?? "ask",
+      tool_names: (rule.tool_names ?? []).join(", "),
     });
     setRegexErr("");
     setOpen(true);
@@ -675,11 +705,21 @@ export default function InterceptPage() {
     if (regexErr)             { toast.error("正则表达式语法无效"); return; }
     setSaving(true);
     try {
+      // B10/B11：tool_names 逗号分隔 → 数组；编辑时保留内置身份/标签/agent，避免整行覆盖丢失。
+      const payload = {
+        ...form,
+        tool_names: form.tool_names.split(/[\s,]+/).map((v) => v.trim()).filter(Boolean),
+        ...(editing ? {
+          seed_key: editing.seed_key ?? "",
+          tags: editing.tags ?? [],
+          agents: editing.agents ?? [],
+        } : {}),
+      };
       if (editing) {
-        await api.updateInterceptRule(editing.id, form);
+        await api.updateInterceptRule(editing.id, payload);
         toast.success("规则已更新");
       } else {
-        await api.createInterceptRule(form);
+        await api.createInterceptRule(payload);
         toast.success("规则已创建");
       }
       setOpen(false);
@@ -860,7 +900,7 @@ export default function InterceptPage() {
                     </TableCell>
                     <TableCell>
                       <span className="text-xs text-muted-foreground">
-                        {rule.match_type === "regex" ? "正则" : "字符串"}
+                        {rule.match_type === "regex" ? "正则" : rule.match_type === "signal" ? "信号" : "字符串"}
                       </span>
                     </TableCell>
                     <TableCell className="max-w-[220px]">
@@ -961,23 +1001,42 @@ export default function InterceptPage() {
                 <SelectContent>
                   <SelectItem value="string">字符串包含</SelectItem>
                   <SelectItem value="regex">正则表达式</SelectItem>
+                  <SelectItem value="signal">反蜜罐/模糊信号（signal）</SelectItem>
                 </SelectContent>
               </Select>
             </Field>
 
-            <Field label="模式">
+            <Field label={form.match_type === "signal" ? "信号名" : "模式"}>
               <Input
-                placeholder={form.match_type === "regex" ? "^Bash$" : "rm -rf"}
+                list={form.match_type === "signal" ? "intercept-signal-names" : undefined}
+                placeholder={form.match_type === "signal" ? "ah.worker.exfil_wide" : form.match_type === "regex" ? "^Bash$" : "rm -rf"}
                 value={form.pattern}
                 onChange={(e) => set({ pattern: e.target.value })}
                 className={regexErr ? "border-destructive focus-visible:ring-destructive" : ""}
               />
+              {form.match_type === "signal" && (
+                <>
+                  <datalist id="intercept-signal-names">
+                    {SIGNAL_NAMES.map((name) => <option key={name} value={name} />)}
+                  </datalist>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    内置信号名（可输入或从候选中选择）；未知信号不会命中。模糊信号只做召回，建议搭配「模型判定」动作。
+                  </p>
+                </>
+              )}
               {regexErr && (
                 <p className="text-xs text-destructive mt-1">{regexErr}</p>
               )}
               {regexWarn && (
                 <p className="text-xs text-amber-600 mt-1">包含 Go RE2 扩展语法（如 <code className="font-mono">(?i)</code>），浏览器无法预览，提交后由服务端验证</p>
               )}
+            </Field>
+            <Field label="工具范围（可选，逗号分隔）">
+              <Input
+                placeholder="Bash, WebFetch（留空 = 不限工具）"
+                value={form.tool_names}
+                onChange={(e) => set({ tool_names: e.target.value })}
+              />
             </Field>
 
             <Separator />
@@ -992,12 +1051,32 @@ export default function InterceptPage() {
                   <SelectItem value="allow">允许 — 直接放行，跳过后续规则</SelectItem>
                   <SelectItem value="deny">禁止 — 阻断，返回拒绝消息给模型</SelectItem>
                   <SelectItem value="ask">向用户申请 — 等待审批</SelectItem>
+                  <SelectItem value="judge">模型判定 — 宽匹配交模型分析，失败/不确定转人工</SelectItem>
                 </SelectContent>
               </Select>
             </Field>
 
+            {form.action === "judge" && (
+              <Field label="模型不可用/未启用时降级动作（fallback_action）">
+                <Select
+                  value={form.fallback_action}
+                  onValueChange={(v) => set({ fallback_action: v as RuleForm["fallback_action"] })}
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ask">转人工审批（默认，安全兜底）</SelectItem>
+                    <SelectItem value="deny">直接拒绝</SelectItem>
+                    <SelectItem value="allow">直接允许</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground mt-1">
+                  模型调用失败/超时/非法输出固定转人工；此降级仅用于 judge 未启用或模型未接线时。
+                </p>
+              </Field>
+            )}
+
             {form.action !== "allow" && (
-              <Field label={form.action === "deny" ? "拒绝消息（返回给模型）" : "审批说明（可选）"}>
+              <Field label={form.action === "deny" ? "拒绝消息（返回给模型）" : form.action === "judge" ? "规则说明（可选）" : "审批说明（可选）"}>
                 <Textarea
                   placeholder={form.action === "deny" ? "操作被安全策略阻止" : ""}
                   value={form.message}
