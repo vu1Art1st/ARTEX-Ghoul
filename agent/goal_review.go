@@ -4,8 +4,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"time"
 
@@ -31,6 +33,21 @@ HTTP/Web 目标若 snapshot.finding 已保存完整可复核的请求/响应文�
 先分清目标：outcome=取得实际成果（获取 flag、获得权限、确认漏洞）；inspection=完成明确指定的检查。测试过未发现、未获 flag、错误、受阻或预算耗尽不能证明实际成果。检查目标也必须有覆盖指定范围和机理的已完成测试记录，不能把“没有测试”当作阴性结论。证据必须支持目标的具体对象、数量、范围和结果；不得臆造证据之外的成功。finding 状态为误报、撤回或未验证时不能当作已确认成果。
 无法确认时 supported=false。如果理由说明具体目标缺少成果或不被支持，supported 必须为 false。不得把 claim 或目标此前的 met 状态当作证据。`
 
+const (
+	// The review model is a reasoning model: removal of visible content can be
+	// caused by the model spending the whole completion budget on hidden
+	// reasoning. 2048 tokens was frequently exhausted before any JSON arrived
+	// (finish_reason=length, empty content), which surfaced as intermittent
+	// "EOF"/"unexpected EOF" audit failures. Keep enough headroom for reasoning
+	// plus the small JSON verdict, and allow one bounded retry with a larger
+	// budget when the response is empty/truncated.
+	goalProofReviewMaxTokens      = 8192
+	goalProofReviewRetryMaxTokens = 16384
+	goalProofReviewTimeout        = 120 * time.Second
+	goalProofReviewAttempts       = 2
+	goalProofReviewRetryDelay     = 500 * time.Millisecond
+)
+
 // The reviewer receives saved evidence as data in a fresh, tool-free request.
 // It cannot probe targets, alter the graph or reuse the Planner's verdict.
 func NewGoalProofReviewer(prov llm.Provider) GoalProofReviewer {
@@ -50,7 +67,7 @@ func NewGoalProofReviewer(prov llm.Provider) GoalProofReviewer {
 		if prov == nil {
 			return verdict, fmt.Errorf("目标证据审核模型不可用")
 		}
-		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, goalProofReviewTimeout)
 		defer cancel()
 		raw, err := json.Marshal(struct {
 			Snapshot db.GoalProofSnapshot `json:"snapshot"`
@@ -112,31 +129,56 @@ func reviewGoalProof(ctx context.Context, prov llm.Provider, raw []byte, instruc
 	if len(raw) > 64*1024 {
 		return fmt.Errorf("目标证据超过单次审核范围；请保存精确证据后重试，不能截断后盖章")
 	}
-	message, _, _, err := prov.Complete(ctx, llm.CompletionRequest{
-		System: []string{instruction}, Messages: []llm.Message{llm.UserText(string(raw))}, Thinking: "disabled", MaxTokens: 2048,
-	})
-	if err != nil {
-		return err
+	maxTokens := goalProofReviewMaxTokens
+	for attempt := 0; attempt < goalProofReviewAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(goalProofReviewRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		message, _, _, err := prov.Complete(ctx, llm.CompletionRequest{
+			System: []string{instruction}, Messages: []llm.Message{llm.UserText(string(raw))}, Thinking: "disabled", MaxTokens: maxTokens,
+		})
+		if err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if len(message.ToolUses()) > 0 {
+			return fmt.Errorf("目标审核返回了未经允许的工具调用")
+		}
+		text := strings.TrimSpace(message.Text())
+		if strings.HasPrefix(text, "```json\n") && strings.HasSuffix(text, "```") {
+			text = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "```json\n"), "```"))
+		}
+		// A failed decode can leave partially populated fields behind. Clear the
+		// destination before each attempt so a retry cannot inherit a stale
+		// supported/goal_type from the truncated reply.
+		if rv := reflect.ValueOf(verdict); rv.IsValid() && rv.Kind() == reflect.Ptr && !rv.IsNil() {
+			rv.Elem().SetZero()
+		}
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(verdict); err != nil {
+			if attempt+1 < goalProofReviewAttempts && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+				// A reasoning model can spend the entire completion budget before
+				// emitting the JSON verdict. Retry once with a larger budget.
+				maxTokens = goalProofReviewRetryMaxTokens
+				continue
+			}
+			return fmt.Errorf("目标审核没有返回有效结论: %w", err)
+		}
+		if err = decoder.Decode(new(any)); err != io.EOF {
+			return fmt.Errorf("目标审核含多余输出")
+		}
+		return nil
 	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if len(message.ToolUses()) > 0 {
-		return fmt.Errorf("目标审核返回了未经允许的工具调用")
-	}
-	text := strings.TrimSpace(message.Text())
-	if strings.HasPrefix(text, "```json\n") && strings.HasSuffix(text, "```") {
-		text = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "```json\n"), "```"))
-	}
-	decoder := json.NewDecoder(strings.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(verdict); err != nil {
-		return fmt.Errorf("目标审核没有返回有效结论: %w", err)
-	}
-	if err = decoder.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("目标审核含多余输出")
-	}
-	return nil
+	return fmt.Errorf("目标审核没有得到有效结论")
 }
 
 func (t *ToolSet) reopenGoal() actool.CoreTool {
