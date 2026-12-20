@@ -348,6 +348,9 @@ func (s *Server) agentByKey(w http.ResponseWriter, r *http.Request) (*db.DB, *db
 
 // pgSaveAgentConfig updates an agent's runtime config (currently max_turns) and
 // re-applies the live LLM so the change takes effect immediately.
+// reExecKey 与 db/schema.sql agents_executor_key_ck 同口径。
+var reExecKey = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
 func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
@@ -367,6 +370,10 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		TriggerRunMode     *string `json:"trigger_run_mode"`
 		TriggerMergeMode   *string `json:"trigger_merge_mode"`
 		TriggerMaxParallel *int    `json:"trigger_max_parallel"`
+		// Ported from IcebergN2026/artex-ld@f89a374 server/server_mgmt.go（B3）：
+		// executor_key 缺省=不动/""=清除/非空=声明（仅自定义 agent）；planner_controlled 指针 PATCH。
+		ExecutorKey       *string `json:"executor_key"`
+		PlannerControlled *bool   `json:"planner_controlled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -419,6 +426,40 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.InteractiveShell != nil {
 		if err := pg.SetAgentInteractiveShell(a.Key, *req.InteractiveShell); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	// Ported from IcebergN2026/artex-ld@f89a374 server/server_mgmt.go（B3）：
+	// executor_key 持久化（格式与 DB CHECK 同口径；唯一性预检给 409）。
+	if req.ExecutorKey != nil {
+		ek := strings.TrimSpace(*req.ExecutorKey)
+		if ek != "" {
+			if a.Builtin {
+				writeErr(w, 400, "内置 agent 不可声明 executor_key（仅自定义 agent）")
+				return
+			}
+			if len(ek) > 64 || !reExecKey.MatchString(ek) {
+				writeErr(w, 400, "executor_key 格式：小写字母开头，仅小写字母/数字/下划线，≤64 字符")
+				return
+			}
+			if other, oErr := pg.GetAgentByExecutorKey(ek); oErr == nil && other != nil && other.Key != a.Key {
+				writeErr(w, 409, fmt.Sprintf("executor_key %q 已被 agent「%s」占用", ek, other.Key))
+				return
+			}
+		}
+		if err := pg.SetAgentExecutorKey(a.Key, ek); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	// planner_controlled 持久化：缺省=不动；仅自定义 agent（内置 400）。
+	if req.PlannerControlled != nil {
+		if a.Builtin {
+			writeErr(w, 400, "内置 agent 不可修改 planner_controlled（仅自定义 agent）")
+			return
+		}
+		if err := pg.SetAgentPlannerControlled(a.Key, *req.PlannerControlled); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

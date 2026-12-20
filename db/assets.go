@@ -84,6 +84,10 @@ type ParamItem struct {
 type PortService struct {
 	Port    int    `json:"port"`
 	Service string `json:"service,omitempty"`
+	// Ported from IcebergN2026/artex-ld@f89a374 db/assets.go（B7）：
+	// Product/Version：服务指纹识别（如 nmap -sV 输出的 nginx/1.24.0），可选。
+	Product string `json:"product,omitempty"`
+	Version string `json:"version,omitempty"`
 }
 
 // AssetStore operates on the assets table.
@@ -234,7 +238,15 @@ func marshalStringArray(items []string) string {
 func marshalPortServices(ps []PortService) (string, error) {
 	items := make([]map[string]any, len(ps))
 	for i, p := range ps {
-		items[i] = map[string]any{"port": p.Port, "service": p.Service}
+		item := map[string]any{"port": p.Port, "service": p.Service}
+		// Ported from IcebergN2026/artex-ld@f89a374 db/assets.go（B7）：指纹字段透传。
+		if p.Product != "" {
+			item["product"] = p.Product
+		}
+		if p.Version != "" {
+			item["version"] = p.Version
+		}
+		items[i] = item
 	}
 	return marshalJSONBArray(items)
 }
@@ -399,6 +411,7 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
             SELECT DISTINCT ON ((elem->>'port')::int) elem
             FROM unnest(assets.open_ports || EXCLUDED.open_ports) AS elem
             ORDER BY (elem->>'port')::int,
+                     CASE WHEN elem->>'product' IS NOT NULL AND elem->>'product' <> '' THEN 0 ELSE 1 END,
                      CASE WHEN elem->>'service' IS NOT NULL AND elem->>'service' <> '' THEN 0 ELSE 1 END
         )
     ),
@@ -431,6 +444,7 @@ UPDATE assets SET
             SELECT DISTINCT ON ((elem->>'port')::int) elem
             FROM unnest(open_ports || ARRAY[$1::jsonb]) AS elem
             ORDER BY (elem->>'port')::int,
+                     CASE WHEN elem->>'product' IS NOT NULL AND elem->>'product' <> '' THEN 0 ELSE 1 END,
                      CASE WHEN elem->>'service' IS NOT NULL AND elem->>'service' <> '' THEN 0 ELSE 1 END
         )
     ),

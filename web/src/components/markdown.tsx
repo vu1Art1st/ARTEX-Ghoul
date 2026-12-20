@@ -48,12 +48,41 @@ const components: Components = {
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 
+// B14（0.1.8 安全加固）：Markdown 解析/渲染异常降级为纯文本，避免整页崩溃。
+class MarkdownErrorBoundary extends React.Component<
+  { text: string; children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidUpdate(prevProps: { text: string }) {
+    if (prevProps.text !== this.props.text && this.state.failed) {
+      this.setState({ failed: false });
+    }
+  }
+  render() {
+    if (this.state.failed) {
+      return (
+        <pre className="my-1.5 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/70 p-2.5 text-xs leading-relaxed">
+          {this.props.text}
+        </pre>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function Markdown({ text }: { text: string }) {
+  const safeText = typeof text === "string" ? text : String(text ?? "");
   return (
-    <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {text}
-      </ReactMarkdown>
-    </div>
+    <MarkdownErrorBoundary text={safeText}>
+      <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+          {safeText}
+        </ReactMarkdown>
+      </div>
+    </MarkdownErrorBoundary>
   );
 }

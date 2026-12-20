@@ -125,6 +125,17 @@ import type {
   TaskNode,
   TaskRelationSuggestion,
   TaskScopeRow,
+  ReviewIntent,
+  ReviewMessage,
+  AssetAuthItem,
+  AssetHostRow,
+  TopologyEdgeInput,
+  TopologyEdgePatch,
+  TopologyGraph,
+  TopologyGroupInput,
+  TopologyNodeInput,
+  TopologyNodePatch,
+  ScenarioComponent,
   TaskTemplate,
   TokenTotal,
   TokenUsage,
@@ -309,6 +320,8 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.query?.trim()) p.set("q", q.query.trim());
   if (q.sort) p.set("sort", q.sort);
   if (q.assetScope) p.set("asset_scope", q.assetScope);
+  // Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/api/http.ts（B7）
+  if (q.assetIDs?.length) p.set("asset_ids", q.assetIDs.join(","));
   return p;
 }
 
@@ -389,11 +402,67 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
+  // B13（0.1.8 场景独立组件）：组件目录与类别组件编辑。
+  scenarioComponents: () =>
+    get<{ components: ScenarioComponent[] }>("/scenario-components").then((r) => arr(r.components)),
+  updateTaskCategoryScenarioComponents: (id: number, keys: string[]) =>
+    put<{ category_id: number; scenario_components: string[] }>(`/task-categories/${id}/scenario-components`, { keys }),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   // P8（RuoJi6/ARTEX@c556195）：热更新任务级 worker 并发（0=跟随全局）。
   setTaskWorkerCount: (id: string, workerCount: number) => patch<Task>(`/tasks/${id}`, { worker_count: workerCount }),
+  // ═══ Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/api/tasks.ts（B7 主机资产）═══
+  hostAssets: (dsl = "", companyID = "", limit = 50, offset = 0, taskID = "", intranet?: boolean) => {
+    const p = new URLSearchParams({ type: "host", limit: String(limit), offset: String(offset) });
+    if (dsl) p.set("dsl", dsl);
+    if (companyID) p.set("company_id", companyID);
+    if (taskID) p.set("task_id", taskID);
+    if (intranet !== undefined) p.set("intranet", String(intranet));
+    return get<{ count: number; total: number; hosts: AssetHostRow[] }>(`/assets?${p.toString()}`).then((r) => ({
+      hosts: r?.hosts ?? [],
+      total: r?.total ?? r?.count ?? 0,
+    }));
+  },
+  intranetTaskAssets: (taskID: string) =>
+    get<{ count: number; assets: unknown[] }>(`/credentials/intranet/assets?task_id=${encodeURIComponent(taskID)}`),
+  // ═══ Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/api/tasks.ts（B5 内网拓扑）═══
+  taskTopology: (id: string) => get<TopologyGraph>(`/tasks/${id}/topology`),
+  // 新增节点：{node, first_edge}。first_edge 为 null/留空时后端自动连"发现方式待确认"虚线到入口。
+  addTopologyNode: (id: string, node: TopologyNodeInput, firstEdge: TopologyEdgeInput | null) =>
+    post<TopologyGraph>(`/tasks/${id}/topology/nodes`, { node, first_edge: firstEdge }),
+  patchTopologyNode: (id: string, ip: string, body: TopologyNodePatch) =>
+    patch<TopologyGraph>(`/tasks/${id}/topology/nodes/${encodeURIComponent(ip)}`, body),
+  deleteTopologyNode: (id: string, ip: string) =>
+    del<TopologyGraph>(`/tasks/${id}/topology/nodes/${encodeURIComponent(ip)}`),
+  addTopologyEdge: (id: string, edge: TopologyEdgeInput) => post<TopologyGraph>(`/tasks/${id}/topology/edges`, edge),
+  patchTopologyEdge: (id: string, edgeId: number, body: TopologyEdgePatch) =>
+    patch<TopologyGraph>(`/tasks/${id}/topology/edges/${edgeId}`, body),
+  deleteTopologyEdge: (id: string, edgeId: number) => del<TopologyGraph>(`/tasks/${id}/topology/edges/${edgeId}`),
+  addTopologyGroup: (id: string, group: TopologyGroupInput) =>
+    post<TopologyGraph>(`/tasks/${id}/topology/groups`, group),
+  patchTopologyGroup: (id: string, groupId: number, group: TopologyGroupInput) =>
+    patch<TopologyGraph>(`/tasks/${id}/topology/groups/${groupId}`, group),
+  deleteTopologyGroup: (id: string, groupId: number) => del<TopologyGraph>(`/tasks/${id}/topology/groups/${groupId}`),
+  addTopologyNote: (id: string, nodeIP: string, body: string) =>
+    post<TopologyGraph>(`/tasks/${id}/topology/notes`, { node_ip: nodeIP, body }),
+  // 一次性种子：从任务资产（内网 IP）生成初始拓扑图，只补不覆盖。
+  seedTopology: (id: string) => post<TopologyGraph>(`/tasks/${id}/topology/seed`),
+  // ═══ Ported from IcebergN2026/artex-ld@f89a374 web/src/lib/api/tasks.ts（B1 审核闸门）═══
+  reviewProposed: (taskId: string) => get<{ intents: ReviewIntent[] }>(`/tasks/${taskId}/review/proposed`),
+  approveReviewIntent: (taskId: string, intentId: number, expectedVersion?: number) =>
+    post<{ ok: boolean }>(
+      `/tasks/${taskId}/review/${intentId}/approve`,
+      expectedVersion === undefined ? {} : { expected_version: expectedVersion },
+    ),
+  rejectReviewIntent: (taskId: string, intentId: number, reason: string, expectedVersion?: number) =>
+    post<{ ok: boolean }>(`/tasks/${taskId}/review/${intentId}/reject`, {
+      reason,
+      ...(expectedVersion === undefined ? {} : { expected_version: expectedVersion }),
+    }),
+  reviewChat: (taskId: string, message: string) =>
+    post<{ accepted: boolean }>(`/tasks/${taskId}/review/chat`, { message }),
+  reviewMessages: (taskId: string) => get<{ messages: ReviewMessage[] }>(`/tasks/${taskId}/review/messages`),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
   renameTaskCategory: (id: number, name: string) => patch<TaskCategory>(`/task-categories/${id}`, { name }),
   deleteTaskCategory: (id: number) => del<{ deleted: number }>(`/task-categories/${id}`),

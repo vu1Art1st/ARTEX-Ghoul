@@ -44,6 +44,16 @@ type Task struct {
 	// WorkerCount 是任务级 worker 并发覆盖：0=跟随全局 workers 设置，1..50=该任务固定槽位数。
 	// Ported from RuoJi6/ARTEX@c556195 db/tasks.go
 	WorkerCount int `json:"worker_count"`
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B1 审核闸门）
+	ReviewAuto    bool `json:"review_auto"`
+	ReviewEnabled bool `json:"review_enabled"`
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B2 提示词快照）：
+	// 建任务时渲染并固化；此后模板改/删/换默认不影响本任务。空=走全局/默认链。
+	PlannerPromptOverride string `json:"planner_prompt_override,omitempty"`
+	WorkerPromptOverride  string `json:"worker_prompt_override,omitempty"`
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B3）：PreAgent 不落 tasks 表，
+	// 仅经 TaskCreateOptions 建任务时透传给 seedFirstIntent 写意图 payload。
+	PreAgent string `json:"pre_agent,omitempty"`
 	// P10（RuoJi6/ARTEX@c556195 db/tasks.go）：累计实际运行秒数按运行段累加（暂停/排队/终态
 	// 会收段）；无成果止损用一次性检查点，stop_reason 持久化已提交的停止原因。
 	ActiveRunSeconds    int64      `json:"active_run_seconds"`
@@ -174,6 +184,20 @@ type TaskCreateOptions struct {
 	NoResultSeconds     int
 	NoResultMinFindings int
 	NoResultMinSeverity string
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B1 审核闸门）
+	ReviewEnabled bool
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B2 提示词快照 / worker_count）
+	PlannerPrompt string
+	WorkerPrompt  string
+	WorkerCount   int
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B3）：种子意图 executor_key（空=默认 worker）。
+	PreAgent string
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B4 Finding 编排）：
+	// DispatchAssetKeys 是内网子任务实际目标的规范化主机键（不是继承资产）；
+	// DispatchFindingID 是触发的 Finding 全局 id；CopyFindingChain 仅复制该 Finding 的血缘祖先。
+	DispatchAssetKeys []string
+	DispatchFindingID int64
+	CopyFindingChain  bool
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -219,12 +243,12 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		return nil, err
 	}
 	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
-	var categoryName string
+	var categoryName, categoryNKey string
 	if opts.CategoryID != nil {
 		if *opts.CategoryID <= 0 {
 			return nil, fmt.Errorf("%w: category id must be positive", ErrTaskCategoryInvalid)
 		}
-		if err := tx.QueryRow(`SELECT name FROM task_categories WHERE id=$1`, *opts.CategoryID).Scan(&categoryName); err != nil {
+		if err := tx.QueryRow(`SELECT name, nkey FROM task_categories WHERE id=$1`, *opts.CategoryID).Scan(&categoryName, &categoryNKey); err != nil {
 			if err == sql.ErrNoRows {
 				return nil, ErrTaskCategoryNotFound
 			}
@@ -248,10 +272,26 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		NoResultSeconds: opts.NoResultSeconds, NoResultMinFindings: opts.NoResultMinFindings, NoResultMinSeverity: opts.NoResultMinSeverity,
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, no_result_seconds, no_result_min_findings, no_result_min_severity)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.NoResultSeconds, opts.NoResultMinFindings, opts.NoResultMinSeverity).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, no_result_seconds, no_result_min_findings, no_result_min_severity, review_enabled, planner_prompt_override, worker_prompt_override, worker_count)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.NoResultSeconds, opts.NoResultMinFindings, opts.NoResultMinSeverity, opts.ReviewEnabled, opts.PlannerPrompt, opts.WorkerPrompt, opts.WorkerCount).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
+	}
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B4 Finding 编排）：
+	// 派发目标（内网渗透分类才允许）与证据祖先链复制。
+	if len(opts.DispatchAssetKeys) > 0 && categoryNKey != "内网渗透" {
+		return nil, fmt.Errorf("dispatch asset targets require the internal-pentest category")
+	}
+	if err := insertTaskDispatchTargets(tx, t.ID, opts.DispatchFindingID, opts.DispatchAssetKeys); err != nil {
+		return nil, err
+	}
+	if opts.CopyFindingChain {
+		if opts.DispatchFindingID <= 0 {
+			return nil, fmt.Errorf("finding_id is required to copy finding chain")
+		}
+		if err := copyFindingChainTx(tx, expID, opts.DispatchFindingID); err != nil {
+			return nil, err
+		}
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
@@ -366,11 +406,11 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(worker_count,0), COALESCE(active_run_seconds,0), run_segment_started_at, COALESCE(no_result_seconds,0), COALESCE(no_result_min_findings,1), COALESCE(no_result_min_severity,''), COALESCE(no_result_base_seconds,0), no_result_checked_at, COALESCE(stop_reason,'')`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(worker_count,0), COALESCE(active_run_seconds,0), run_segment_started_at, COALESCE(no_result_seconds,0), COALESCE(no_result_min_findings,1), COALESCE(no_result_min_severity,''), COALESCE(no_result_base_seconds,0), no_result_checked_at, COALESCE(stop_reason,''), COALESCE(review_auto,false), COALESCE(review_enabled,false), COALESCE(planner_prompt_override,''), COALESCE(worker_prompt_override,'')`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.WorkerCount, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.NoResultSeconds, &t.NoResultMinFindings, &t.NoResultMinSeverity, &t.NoResultBaseSeconds, &t.NoResultCheckedAt, &t.StopReason); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.WorkerCount, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.NoResultSeconds, &t.NoResultMinFindings, &t.NoResultMinSeverity, &t.NoResultBaseSeconds, &t.NoResultCheckedAt, &t.StopReason, &t.ReviewAuto, &t.ReviewEnabled, &t.PlannerPromptOverride, &t.WorkerPromptOverride); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -415,6 +455,9 @@ type TaskPatch struct {
 	Name        *string
 	Pinned      *bool
 	WorkerCount *int // nil = 不变；0 = 跟随全局；1..MaxTaskWorkerCount = 任务级覆盖
+	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B1 审核闸门）
+	ReviewAuto    *bool
+	ReviewEnabled *bool
 }
 
 // UpdateTask applies a partial task name/pin mutation and returns the updated row.
@@ -427,9 +470,12 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 		WHEN $4::boolean THEN COALESCE(pinned_at, now())
 		ELSE NULL
 	END,
-	worker_count = CASE WHEN $5::boolean THEN $6 ELSE worker_count END
+	worker_count = CASE WHEN $5::boolean THEN $6 ELSE worker_count END,
+	review_auto = CASE WHEN $7::boolean THEN $8 ELSE review_auto END,
+	review_enabled = CASE WHEN $9::boolean THEN $10 ELSE review_enabled END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.WorkerCount != nil, workerCountOrZero(patch.WorkerCount)))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.WorkerCount != nil, workerCountOrZero(patch.WorkerCount),
+		patch.ReviewAuto != nil, patch.ReviewAuto, patch.ReviewEnabled != nil, patch.ReviewEnabled))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

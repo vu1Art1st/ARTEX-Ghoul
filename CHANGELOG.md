@@ -4,7 +4,144 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **C5 证据等级暴露 + 上传上限专项测试 + 既有基线测试修复（2026-12-20）**：
+  - **证据等级**：发现 DTO 输出 `evidence_grade`（`server/dto.go`）；`db.SetFindingEvidenceGrade` 校验并写入平台可信等级（兼容既有 `unverified/version_only/behavior/replay` 与 0.1.8 `untrusted_source_assertion/remote_target_observed`，拒绝未知值/不存在 finding）；前端任务发现列表与发现详情页展示证据等级徽标（“证据：…”）；`submit finding` 仍不接受模型自填等级。
+  - **上传双上限测试**：`maxWorkspaceFileSize`/`maxChatFileSize` 改为包内变量便于测试覆盖；新增 `server/upload_limits_test.go` 断言超限返回 413 且不落盘、限额内成功。
+  - **既有基线测试修复**：`TestGraphOverviewExpandsAssociatedCompanyScope`（graph_overview `coverage.scope` 重建：task_scope 行 + 企业 scope 展开 `company_scope`/`company_keywords`，值优先 raw 原文）、`TestReportFindingAtomicContract`（补证据满足当前证据门槛）、`TestWorkerReviewContextAcrossToolCalls`（版本期望更新为 5）、`TestNormalizeDeadlineClassification`（定时器等待改为确定性轮询消除负载下的偶发失败）。
+  - **最终基线验证（含带 DSN 的 agent 全量）**：`go build`/`go vet` 通过；`go test ./agent -count=1`（DSN=`ghoul_test_ldb29`）`ok 13.462s`；`db` `ok 127.084s`；`server` `ok 173.312s`；`intercept`/`xlog`/`llmrec` 均 ok；`tsc --noEmit` 与 `NEXT_EXPORT=1 next build` 通过；仓库无 `Benchmark*` 函数（`go test -bench=. -run='^$'` 各包 PASS，无基准用例）。
+
+- **A3 消耗型蜜罐阈值接入引擎（2026-12-20，默认关闭）**：
+  - 新增 `task_asset_budget` 表与 `db/asset_budget.go`：`IntentYieldedEvidence`（yields→fact/finding）、`RecordAssetBudgetRound`（无证据→连续/累计轮次+1；有证据→连续清零、累计保留；跨越阈值仅返回一次 `pause`/`stop`）、`ResetAssetBudget`、`RecordBudgetFact`（系统事实 `classification=asset_budget`）。
+  - 调度禁令：`exclusionFilterSQL` 与 `ExcludedAssetIDs` 纳入预算 `paused/stopped` 资产（Frontier/DispatchFrontier/ClaimIntent/ClaimExecutorIntent/add_intent 同时受蜜罐排除与预算暂停/停止约束）。
+  - 引擎接线：新增 `server/honeypot_budget_runtime.go`（`applyHoneypotBudget` + Engine 包装）；`engine.runIntent` 在意图终态落库后、唤醒 planner 前调用（默认关闭；开启后 3/9 轮触发，写系统事实与 `honeypot_budget` Activity）；`add_intent` 拒绝文案改为“排除或暂停自动执行”。
+  - **验证**：新增 `server/honeypot_budget_runtime_test.go`（关闭不生效、3 轮 pause、新证据清零、累计 9 轮 stop、不重复触发、Frontier 过滤与重置）。
+  - **说明**：阈值按资产维度统计（“漏洞方向”以意图绑定资产近似）；pause 与 stop 都体现为自动派发禁令，需 `ResetAssetBudget` 手工解除（未加 API/UI）；stop 不强行终止同资产其他已在跑的 work。
+
+- **C3/C4 场景组件前端编辑 + review 角色组件片段 + 拦截规则表单 judge/fallback/signal（2026-12-20）**：
+  - **C3 前端**：任务分类管理抽屉新增「场景组件」编辑区（目录按分组展示、角色标签、勾选启用、已选顺序上下移动/移除、保存按钮；空 = 未配置提示；保存后对新创建任务生效）；`types.ts` 已有 `ScenarioComponent` 与 `TaskCategory.scenario_components`。
+  - **C3 review 角色**：`agent/tools_review.go` 三个审核入口配置（预审/自动处置/审核对话）新增 `ScenarioPrompt` 并追加到 review 系统提示词；`server/review.go` 三处调用以任务类别名传入 `scenarioPromptSuffix(..., "review")`。
+  - **C4 拦截规则表单**：支持动作 `judge`（界面「模型判定」）、`fallback_action`（仅 judge 显示，模型不可用/未启用时降级）、`tool_names`（逗号分隔工具范围）、匹配类型 `signal`（内置信号名候选 datalist + 未知信号提示）；编辑规则时保留 `seed_key`/`tags`/`agents` 避免整行覆盖丢失；列表展示「信号」类型与「模型判定」徽标。
+  - **验证**：`go build`/`go vet` 通过；`go test ./agent ./intercept -count=1`（无 DSN）均 ok；隔离库 `ghoul_test_ldb27`：`db` `ok 143.340s`、`server` `ok 144.026s`；`tsc --noEmit` 与 `NEXT_EXPORT=1 next build` 通过。
+
+- **C1 反蜜罐处置闭环 + 两轮 Judge 上下文（2026-12-20）**：
+  - **自动处置**：`intercept.HoneypotEvent`/`SetOnHoneypot`/`NotifyHoneypotDeny`（仅 `seed_key` 为 `ah.worker.*` 的内建规则、且 `WithTaskContext` 能解析任务+意图身份时触发）；Guard 在最终 deny 分支调用；新增 `db.IntentAssetIDs`（anchors + payload.asset_ids 双来源）；新增 `server/honeypot_apply.go`：`applyHoneypotExclusion` 把意图绑定资产逐个 `ExcludeTaskAsset`（同事务写系统安全事实，幂等）后 `engine.KillWork` 停止当前 work，并写 `honeypot_excluded` Activity（host 模式无 Sandbox 冻结已在事实与日志中注明）；`wireInterceptHoneypot` 接入 Server 启动链。
+  - **两轮 Judge 上下文**：`ReviewInput` 新增 `decoded_evidence`（`ControlledDecode` 的 verified/unavailable 结果，不伪造验证）与 `call_chain`（基于 Trace 历史同一工具的最近完成状态）；全局兜底 judge 仍用 `BuildReviewInput`（仅当前调用，绝不带历史，保持既有防提示注入不变量）；规则级 judge 用新增 `BuildRuleReviewInput` 附带 `call_chain`；`PriorToolChainStatus` 处理配对/未完成/无记录。
+  - **验证**：`go build`/`go vet` 通过；`go test ./intercept -count=1` `ok 0.194s`；`go test ./agent -count=1`（无 DSN）`ok 1.299s`；隔离库 `ghoul_test_ldb25` 全量 `db` `ok 96.749s`、`ghoul_test_ldb26` 全量 `server` `ok 86.359s`。
+  - **按用户决定明确不做**：旧凭据表合并、部署脚本/selfupdate、组件目录一次性凑齐 24/51/15/19、历史内置提示词自动迁移。
+- **artex-ld 吸收 B1–B14 全批次落地完成（2026-12-20）**：B2 模板/场景/提示词快照、B3 种子意图与自定义执行器、B4 Finding 编排、B5 内网拓扑、B6 拦截增强、B7 资产与凭据、B8 轨迹与可观测、B9 运维与稳定性、B10–B14 为 0.1.8 新特性重写（Guard judge/fallback/预审、反蜜罐检测与处置初版、场景独立组件、Traffic 安全加固）。逐批验证记录与偏差清单见 `docs/plans/artex-ld-absorption.md` §10–§11；`.reference` 归档目录已按清单删除。C16 挂起项（OpenSandbox、YARA-X、出口 canary、归档 v4、Sandbox 通知）保持挂起。
+
 ### 新增
+
+- **artex-ld 能力函数级移植（B13 场景独立组件，0.1.8 新特性重写）**：
+  - **声明式组件注册表**：`task_categories.scenario_components` 列（默认 `[]` = 未配置，旧提示词/工具集不变）；新增 `db/scenario_components.go`：8 个内置组件（分组/排序/角色/正文/专属工具）、`NormalizeScenarioComponentKeys` 校验去重、`ScenarioComponentsPrompt` 按角色（worker/planner/review）渲染、`ScenarioDisabledExclusiveTools`、`ScenarioComponentFingerprint`，类别组件读写（按 id/name）；`TaskCategory` 结构与列表/创建/查询扫描扩展。
+  - **角色过滤与 Worker 动态渲染**：`server/scenario.go`（目录与类别组件 API：`GET /api/scenario-components`、`PUT /api/task-categories/{id}/scenario-components`）；`server/task_llm.go` worker/planner 提示词按任务类别追加组件片段；worker 通过 `SetScenarioComponents` 只渲染未禁用组件的专属工具（`agent/scenario_tools.go`，当前 gating `scan_with_nuclei` 与截图工具）。
+  - **前端 API**：`types.ts` 增 `ScenarioComponent` 与 `TaskCategory.scenario_components`；`api.ts` 增 `scenarioComponents`/`updateTaskCategoryScenarioComponents`。
+  - **验证**：`go build`/`go vet` 通过；`go test ./db -run 'TestScenarioComponents'` `ok`；`go test ./agent -run TestFilterScenarioExclusiveTools`、`TestScenarioPromptSuffixNilDB` 通过；隔离库 `ghoul_test_ldb23` 全量 `db` `ok 116.576s`；`tsc --noEmit` / `NEXT_EXPORT=1 next build` 通过（过程中修复类别三处内联 SELECT 未带 scenario_components 导致的扫描列数错误与前端旧类字段）。
+  - **偏差**：前端场景组件编辑 UI（任务类别对话框分组+排序）未做（仅 API/类型就绪）；worker 工具缓存指纹未接入（每次 run 现算工具集，无缓存键）；`[]` 视为“未配置不渲染”，未把历史内置提示词标记迁移为默认组件列表；review 角色组件片段尚未接入审核提示词构建。
+- **artex-ld 能力函数级移植（B14 Traffic 安全加固，0.1.8 新特性重写）**：
+  - **上传体积双上限**：工作区上传请求总量 512 MiB + 单文件 64 MiB；聊天附件请求总量 128 MiB + 单附件 32 MiB，超出返回 413。
+  - **预览响应头**：任务文件预览（inline）与下载（attachment）已带 `Content-Disposition` + `filename*`（RFC 5987）；工作区下载同样带 filename*——经核对现状已满足，无需改动。
+  - **Markdown 解析降级**：`web/src/components/markdown.tsx` 增加错误边界，解析/渲染异常时降级为纯文本 `<pre>`，并在文本切换后恢复重试。
+  - **验证**：`go build`/`go vet` 通过；`ghoul_test_ldb23` 全量 `db` `ok 116.576s`、`ghoul_test_ldb24` 全量 `server` `ok 107.942s`；`tsc --noEmit`、`NEXT_EXPORT=1 next build` 通过。
+
+- **artex-ld 能力函数级移植（B12 反蜜罐处置与证据，0.1.8 新特性重写）**：
+  - **资产排除 + 系统事实**：新增 `task_asset_exclusions` 表；`ExcludeTaskAsset` 同事务写排除项与系统安全事实（`classification=suspected_honeypot`、`reason=canary_exfiltration`、`asset_excluded=true`、`retryable=false`、host 模式“无 Sandbox 可冻结”说明）；`RevokeTaskAssetExclusion`/`IsTaskAssetExcluded`/`ExcludedAssetIDs`。
+  - **调度硬约束**：`Frontier`/`DispatchFrontier` 过滤绑定排除资产的意图（`exploration_anchors` 关系表 + `payload.asset_ids` 双来源）；`ClaimIntent`/`ClaimExecutorIntent` 领取时原子复核拒绝；`add_intent`/审核建意图工具拒绝新派发排除资产。
+  - **调用链四态**：新增 `intercept/honeypot_trace.go`（`not_started`/`succeeded`/`failed`/`unknown`，按 tool_use/tool_result 与截断状态判定）。
+  - **受控解码**：新增 `intercept/decode.go`（base64/base32/hex/url/gzip/zlib 有界可逆验证；gpg/age 固定 `unavailable`；短串不声称验证），供两轮 Judge 使用（第二轮 Judge 尚未接线）。
+  - **Finding 伪证据分级**：`findings.evidence_grade`（默认 `untrusted_source_assertion`）；`agent.NormalizeEvidenceGrade` 使模型自填 `remote_target_observed` 降级为不可信自述。
+  - **消耗型阈值策略**：`server/honeypot_budget.go`（默认关闭；`honeypot_budget_enabled`/`honeypot_vuln_no_progress_rounds=3`/`honeypot_asset_no_progress_rounds=9`；纯策略判定 pause/stop）。
+  - **验证**：见台账 §10 B12。
+  - **偏差**：C13-8 自动触发（蜜罐判定→排除）与 Sandbox 冻结未接线（host 模式只阻断当前调用）；C13-9 仅列+默认值+校验函数，发现接口未暴露等级；C13-10 未接入引擎自动暂停/停止；两轮 Judge/调用链状态尚未接入 LLM 提示。
+
+- **artex-ld 能力函数级移植（B11 反蜜罐检测，0.1.8 新特性重写）**：按 Q10 默认关闭，无默认启用规则，关闭态与既有行为一致。
+  - **工具解包与有界规范化**：新增 `intercept/detect.go`（ExecuteExtraTool/MCP 解包；raw/canonical/compacted/path_normalized/decoded 五视图；有界 base64/hex/URL/gzip/zlib 解码；超限/解析失败/不完整置 Truncated/ParseFailed/Incomplete）。
+  - **有界 Shell 校验**：新增 `intercept/shellscan.go`（有界词法：引号/转义/子命令替换/反引号上下文、简单命令与管道/重定向；单引号字面值不按执行处理；超限置 Incomplete）。
+  - **信号规则库**：新增 `intercept/signal_rules.go`（EX-01..EX-08 精确规则、6 类模糊召回信号、worker 组合信号；`SignalMatches`/`SignalNames`）；`Match`/`MatchCtx` 对 `match_type='signal'` 的规则按内置信号评估。
+  - **Worker 反蜜罐 4 条规则种子**：新增 `server/intercept_worker_seed.go`（2 条 deny 身份替换、1 条 judge 宽匹配 fallback=ask、1 条 ask 60s 超时拒绝；标签 `worker拦截`、`agents=["worker"]`、priority=900；**禁用态播种**、按 seed_key/name 幂等不覆盖）。
+  - **验证**：见台账 §10 B11。
+  - **偏差**：文章称组件目录 24 敏感源/51 变换出口/15 组合/19 FM 种子与 1256 条语料；首版实现 8 EX + 6 模糊信号 + 4 worker 组合信号与自建小规模语料（测试用例），未逐条复刻；`match_type='signal'` 仅在 Guard 匹配链生效；前端规则页未展示 worker 反蜜罐专区分组（按标签可筛）。
+
+- **artex-ld 能力函数级移植（B10 Guard 判定增强，0.1.8 新特性重写）**：默认关闭/无默认规则，关闭态与既有行为一致。
+  - **规则动作 `judge`**：`intercept_rules.action` CHECK 幂等扩展为 `allow/deny/ask/judge`；`match_type` 扩展 `signal`；新增 `fallback_action`（默认 `ask`）、`seed_key`、`tool_names` 列与结构体/扫描；规则 CRUD 支持并校验 `fallback_action`/`tool_names`/`seed_key`。
+  - **判定链**：新增 `intercept/judge_action.go`——`ResolveRuleDecision`：judge 宽匹配交模型；模型失败/超时/非法输出**固定转人工**（不采用 `fail_action` 自动放行）；judge 未启用/未接线按规则级 `fallback_action` 降级；`tool_names` 限定单规则工具范围；guard 对命中规则调用归一化。ask 规则模型预审由 `llm_judge_pre_ask_enabled`（默认关闭）控制，审批来源通过 `decision_source` 区分 `rule:judge` / `rule+judge-preask` / `rule:judge-fallback`。
+  - **脱敏**：`llmrec.WithNoRawBodies` 抑制原始请求/响应正文捕获，Judge 调用（全局与规则级）已接入。
+  - **验证**：见台账 §10 B10。
+
+- **artex-ld 能力函数级移植（B9 运维与稳定性）**：
+  - **配置导出/导入**：移植 `scripts/artex-config.sh` 为 `scripts/ghoul-config.sh`（19 类业务对象 JSONL + 可选 settings；`GHOUL_DB_URL` 优先、`ARTEX_DB_URL` 回退；MCP 本地程序目录随包迁移；`GHOUL_EXPORT_SETTINGS`/`GHOUL_IMPORT_MCP_BIN` 等同样双前缀）；`start.sh` 接入 `export-config`/`import-config`/`upgrade-prompts` 子命令。实测：隔离库导出 19 类成功、导入连续两次 exit 0（幂等）。
+  - **upgrade-prompts**：实现为显式提示（本仓库提示词/模板迁移在服务启动时自动幂等执行，不执行源仓库特有的审核流 SQL）。
+  - **LLM 熔断持久化**：`server/llmpool.go` 的 `newLLMHealthRegistry` 改为单 writer + 有界队列（2000，满则丢弃并记日志），不再 per-event 起 goroutine；移植 `llmpool_health_writer_test.go`。
+  - **稳定性**：主 Agent 单轮 10 分钟兜底超时（`mainChatTurnTimeout`/`errMainChatTimeout`）；后台压缩 goroutine 增加 panic 恢复（`agent/compaction.go`）。
+  - **已具备项**：内置 agent 保存 `executor_key:""` 的空操作修复随 B3 的 `SetAgentExecutorKey` 已覆盖；部署脚本 `deploy.sh`/`Dockerfile.source` 与 `selfupdate` 更新源按计划 Skip。
+  - **验证**：见台账 §10 B9。
+
+- **artex-ld 能力函数级移植（B8 轨迹与可观测）**：
+  - **全 lane 轨迹**：`GET /api/exploration/activity/history` 的 `session=all` 返回零过滤（整个任务全部 lane，旧会话键行为不变）。
+  - **轨迹前端**：移植 `trajectory-tab.tsx`/`trajectory-minimap.tsx`/`trajectory-drawer.tsx`（单时间线、实时 SSE、历史分页、agent/步骤筛选、minimap 密度导航、步骤详情抽屉、意图归属）；任务详情新增「轨迹」Tab；`transcript.tsx` 增 `showWorkers`、导出 `workerColor`/`workerLabel`、工具配对键改为 worker 作用域、每组加 `data-seq` 锚点。
+  - **xlog**：移植 `xlog` 包（debug/info/warn/error + Oncef 节流）；环境变量 `GHOUL_LOG_LEVEL` 优先、`ARTEX_LOG_LEVEL` 回退（`GHOUL_DEBUG`/`ARTEX_DEBUG` 同理）；`logsink` 优先解析级别前缀（新增 debug）；设置项 `log_level` 支持 `PUT /api/settings` 热切换并在启动时应用；日志页增加 debug 过滤与样式。
+  - **访问日志**：移植 `server/accesslog.go`（只记录 4xx/5xx 与 >2s 慢请求、注入 req id、透传 Flusher），API 链挂载 `cors(accessLog(requireAuth(mux)))`。
+  - **验证**：`go build`/`go vet` 通过；`go test ./xlog` `ok 0.022s`；隔离库 `ghoul_test_ldb17`：`go test ./db -count=1` `ok 132.997s`、`go test ./server -count=1` `ok 142.037s`；`go test ./agent ./intercept`（无 DSN）`ok`；`web: tsc --noEmit` 与 `NEXT_EXPORT=1 next build` 通过。
+  - **偏差**：`sandbox_state_changed` 通知属 0.1.8 挂起项（无源码）；日志级别热切换未加前端设置页控件（后端设置与日志页过滤已支持）。
+
+- **artex-ld 能力函数级移植（B7 资产与凭据，后端初版）**：
+  - **凭据关系**：`asset_credentials` / `asset_credential_links` 两表（`IF NOT EXISTS`）；新增 `db/credential_relations.go`（源 `db/credentials.go`，为避免与本仓库加密凭据库 `CredentialStore` 冲突，更名 `AssetCredentialStore` 及 `AssetCredential*` 类型）：身份唯一键去重、discovered/verified 关系、`AggregateAuth`/`PopulateAuth`、`QueryIntranetAssetsByTask`/`IsVisibleForTask`/`PruneOrphaned`；旧 `assets.auth` 一次性回填迁移 `server/credential_migration.go` 接入启动链。
+  - **主机投影与指纹**：新增 `db/host_assets.go`（`QueryHosts`：按任务/公司/DSL/内外网三态过滤、主机行聚合）；`PortService` 增加 `product`/`version`，`UpsertIP`/`AppendIPPort` 的 open_ports 合并优先保留带指纹条目。
+  - **工具与 API**：新增 `agent/tools_credentials.go`（`record_credential`/`mark_credential_verified`，只回 `credential_id/asset_id/relation`，不回显 secret）并加入 `WorkerTools`；`list_assets` 输出剥离 auth `secret`；`GET /api/assets?type=host`（含 `intranet` 三态）与 `GET /api/credentials/intranet/assets`（task_id 必填）。
+  - **前端（B7 补完）**：移植 `auth-group.tsx`/`host-assets.tsx`/`task-tabs.tsx`/`task-manager.tsx` 到资产页 `_components/`，新增适配面板 `host-assets-panel.tsx`（任务过滤条、内网/外网/全部三态、行内展开服务明细/凭据/发现、勾选批量删除、任务管理抽屉）；资产页新增「主机」Tab；`types.ts`/`api.ts` 增 `AssetHostRow`/`AssetHostService`/`AssetAuthItem`、`hostAssets`/`intranetTaskAssets`；发现筛选新增 `asset_ids` 精确过滤（后端 `FindingFilter.AssetIDs` + 查询串解析 + 前端序列化）；`lib/utils.ts` 补 `fmtTime`。
+  - **验证**：`go build`/`go vet` 通过；隔离库 `ghoul_test_ldb16`：`go test ./db -count=1` `ok 122.114s`、`go test ./server -count=1` `ok 116.854s`；`web: tsc --noEmit` 与 `NEXT_EXPORT=1 next build` 通过。
+  - **偏差**：资产页未按源做整页重构（保留本仓库既有企业/域名/IP/子域名等 Tab，另加「主机」Tab）；`insert_assets` 的 `extra`/指纹合并只移植了 open_ports 偏好；新表与旧 `credentials` 表并存、旧表未改。
+
+- **artex-ld 能力函数级移植（B6 拦截增强）**：
+  - **规则标签与作用域**：`intercept_rules` 追加 `tags`/`agents` 列（`IF NOT EXISTS`，默认 `[]`/`["all"]`）；`InterceptRule` 结构/列/扫描扩展；新增 `db/intercept_tags.go`（`CreateInterceptRuleWithMeta`/`UpdateInterceptRuleWithMeta` 与标签批处理 `BatchUpdateInterceptRuleTags`/`RenameInterceptTagInRules`/`RemoveInterceptTagFromRules`/`SetInterceptAgentsForTag`/`TagUntaggedInterceptRules`）——保留原 `CreateInterceptRule`/`UpdateInterceptRule` 签名供既有调用点使用。
+  - **按 agent 身份匹配**：新增 `intercept/agent_scope.go`（`MatchCtx` 按 `WithTaskContext` 身份过滤，`agentBaseName` 把 `work#N`→`worker`、剥 ` · #N`；`ruleAppliesToAgent`），保留原 `Match` 兼容；`ReviewWriteTools` 的审核写闸门增加来源校验（`SkipReviewGateFor`：非 review 会话绕过，避免 planner 送审弹确认卡）。
+  - **Guard**：`applyIntercept` 支持 `ExecuteExtraTool` 解包真实工具名匹配、启用集按包装器或内部工具任一放行、`MatchCtx`/日志/判官/审批统一用真实工具名。
+  - **标签管理 API**：`GET/PUT /api/intercept/tags`、`POST /api/intercept/tags/{name}/rename|apply-agents|tag-untagged`、`DELETE /api/intercept/tags/{name}`、`POST /api/intercept/rules/tags`；规则 CRUD 接受并校验 `tags`（≤10/≤32 字符）与 `agents`（含 all 收敛）。
+  - **planner 8 条 DB 正则种子**：移植 `server/intercept_planner_seed.go`，启动时清废弃 settings、旧 `[内置] planner …` 行幂等改名补 `planner拦截` 标签、deny 文案幂等升级、按名查重播种 8 条（`agents=["planner"]`、priority=1000、deny），并接入 `server.New`。
+  - **验证**：见台账 §10 B6。
+  - **偏差**：审核确认卡种子仍用原 `CreateInterceptRule`（DB 默认 agents=["all"]，来源校验保证只对 review 生效）；标签管理前端未纳入本批（源前端在 0.1.7 已改普通规则表）。
+
+- **artex-ld 能力函数级移植（B5 内网拓扑）**：
+  - **数据层**：`task_topology_nodes/edges/groups/notes` 四表（`IF NOT EXISTS`）；新增 `db/task_topology.go`（证据支撑关系写入 `RecordTaskTopologyRelation`）、`db/task_topology_editor.go`（编辑器模型：节点/边/分组/备注/播种、防环/无孤儿不变式、C 段归组）、`db/topology_fact_edge.go`（`BuildEdgesFromFact`）、`db/topology_store.go`（store 包装）、`db/migrate_topology.go`（能力保证，未接线启动——见偏差）。
+  - **server**：新增 `server/task_topology_editor.go`（GET 图 + 节点/边/分组/备注/seed 端点，仅内网渗透任务可用）并注册 12 条路由；`record_fact` 的 `facts` 条目新增可选 `topology` 字段（`discovery/src_ip/dst_ips/kind`），fact 落库后自动派生拓扑边。
+  - **前端**：移植 `topology-tab.tsx` 与 `_tabs/topology/*`（画布/工具栏/节点抽屉/边对话框/导入导出/GraphML、draw.io、JSON）；任务详情「资产覆盖图」在内网渗透任务下可在资产覆盖/内网拓扑间切换；类型与 API 方法追加；**把 `@dagrejs/dagre` 自动布局替换为无依赖分层布局**（本仓库未引入该依赖）。
+  - **验证**：`go build`/`go vet` 通过；`web: tsc --noEmit` 与 `NEXT_EXPORT=1 next build` 通过；隔离库专项与全量结果见台账 §10 B5。
+  - **偏差**：`migrateTaskTopologyOverrides` 等存量迁移函数已移植但未接入启动链（新库由 schema `IF NOT EXISTS` 直接建全量结构）；前端按 `category_name == "内网渗透"` 近似判定入口（本仓库 Task DTO 无 `category_nkey`）；`autoLayout` 用无依赖分层布局替代 dagre。
+
+- **artex-ld 能力函数级移植（B4 Finding 编排）**：
+  - **显式派发**：`finding_agent_invocations` 表（幂等登记/待补发查询/会话回填）；新增 `db/finding_invocations.go`、`server/finding_invocations.go`（`dispatch_finding_to_agent` 工具与入队）；触发队列支持携带调用引用并在会话创建后回填 `conversation_id`（`mergeTriggeredRuns`/`mergeAllRuns`/`runTriggeredRun` 的最小 hook）。
+  - **证据与去重**：移植 `server/finding_handoff.go`（`append_finding_to_task`）、`db/finding_chain_copy.go` + `db/finding_lineage_selective.go`（仅沿 yields/derived_from 复制 Finding 祖先链）、`server/dispatch_assets.go`（`check_internal_asset_task`、`findingDispatchAssetKeys`、`resolveSpawnTaskName`、`backfillTaskDispatchTargets`）；`CreateTaskWithOptions` 增加 `DispatchAssetKeys`/`DispatchFindingID`/`CopyFindingChain` 并在同事务写入 `task_dispatch_targets` 与复制证据链。
+  - **spawn_task 扩展**：新增 `finding_id`/`target_asset`/`name`/`pre_agent`/`planner_prompt`/`planner_template_id`/`planner_template_nkey`/`worker_count` 参数，支持场景模板快照、审核开关只继承/加强、Finding 派发目标与证据链复制。
+  - **预置 agent**：新增 `agent/vuln_dispatcher_prompt.go` + `server/finding_dispatch_seed.go`（`seedVulnDispatcherAgent`）、`agent/trace_cleaner.go` + `server/trace_cleaner.go`（`seedTraceCleanerAgent`），在 `seedOrchestrationTools` 处幂等播种；`dispatch_finding_to_agent` 默认绑定 `planner`。
+  - **验证**：`go build`/`go vet` 通过；隔离库 `ghoul_test_ldb6`：`go test ./db -count=1` `ok 95.933s`、`go test ./server -count=1` `ok 119.195s`；专项 `TestFindingInvocationIdempotent` `ok 0.580s`；`go test ./agent` 一次组合跑 FAIL（13.931s，未定位，疑似时序/负载 flaky；单独与组合重跑均 ok）。
+  - **偏差**：源的存量提示词/触发消息一次性升级迁移（`upgradeVulnDispatcherV2`、`finding_orchestration_migration.go`、`finding_prompt_migration.go`、`external_review_migration.go` 等）未移植（新库无旧行）；`on_task_create` 触发器未移植；`planner_controlled=false` 的 Planner 门控抑制点未接；模板/工具 schema 的一键刷新（`refreshBuiltinToolSchemas` 版本 flag）未为本批新增参数加迁移。
+
+- **artex-ld 能力函数级移植（B3 种子意图与自定义执行器）**：
+  - **数据层**：`agents` 追加 `executor_key`（CHECK 小写蛇形 + 非空唯一部分索引）与 `planner_controlled` 列；`task_dispatch_targets` 表；新增 `db/agent_executor.go`（`GetAgentByExecutorKey`/`CheckExecutorKey`/`SetAgentExecutorKey`/`SetAgentPlannerControlled`）、`db/executor_intent.go`（`DispatchFrontier`/`ClaimExecutorIntent`/`AssignedIntents`/`HasExecutorDispatchWork`/`HasPendingUncontrolledCustomIntent`/`HasCustomExecutorIntentActive` 等），并移植 `db/dispatch_targets.go`。
+  - **agent 层**：移植 `agent/customexec.go`（`RunCustomExecutor`）、`agent/intent_exec_base.go`、`agent/tools_executor.go`（`CustomExecutorTools` + `claim_executor_intent` 工具，B1 时按批次拆出，本批恢复）；`target_executor` 校验落地（planner 与审核对话均接 `SetExecutorChecker`）。
+  - **server/engine 层**：`pre_agent` 种子意图：预设执行器时写 `proposed` + `payload.executor`（custom proposed 路由），否则仍为 open；建任务 `pre_agent` 校验（须为启用的非内置自定义 agent）并按分类 `seed_executor` 兜底；engine 增加执行器分派：`resolveExecutor`、`customExecutorLoop`、`nextExecutorCandidate`、`runCustomExecutorSafely`、`CanDispatch`，`Run` 在 `pre_agent` 任务上先跑 custom 阶段再启动默认 worker 池，`runIntent` 对 `payload.executor` 路由到 `RunCustomExecutor`（人工续跑消息仍走默认 worker）；`providerFn` 由 server `providerForProfile` 注入。
+  - **配置入口**：Agent 保存接口接受 `executor_key`（内置 400 / 唯一冲突 409）与 `planner_controlled`。
+  - **验证**：`go build`/`go vet`、隔离库 db/server 全量与专项用例，见台账 §10 B3。
+  - **偏差**：`on_task_create` 触发器（对话型接管）未移植，`hasOnTaskCreateTrigger` 恒 false；`agentcore.Options.Root` 本仓库 norma 无此字段，文件边界沿用本仓库既有工具装配；`planner_controlled=false` 的 Planner 门控（`shouldHoldPlannerForUncontrolledAgent` 等既有引擎抑制点）只落数据与查询，引擎侧完整门控与 B4 的预置 dispatch agent 一并复核。
+
+- **artex-ld 能力函数级移植（B2 模板库、场景预设、提示词快照）**：
+  - **模板库**：新增 `planner_templates` / `worker_templates` 两表（`IF NOT EXISTS` + 默认部分唯一索引 + updated_at 触发器）与数据层 `db/planner_templates.go`（从源 `db/config.go` 抽取）、`db/worker_templates.go`、`db/template_crud.go`；内置默认模板 + 五领域模板（`agent/planner_domain_templates.go`、`agent/worker_domain_templates.go`）由 `server/prompt_template_seed.go` 幂等首插（不覆盖用户改动/改名/换默认）。
+  - **HTTP 端点**：`GET/POST/PATCH/DELETE /api/planner-templates`、`POST /api/planner-templates/{id}/default`、`POST /api/planner-templates/validate`，以及同构的 `/api/worker-templates` 六端点；试渲染 `validate` 走 32KB 正文上限 + 变量白名单校验。
+  - **场景并入分类**：`task_categories` 追加 `default_planner_template_id/default_worker_template_id/asset_mode/default_description/seed_first_intent/seed_executor` 列；新增 `db/scenario_templates.go`（`GetTaskCategoryByNKey`/`SeedTaskCategoryPresetIfEmpty`/`GetScenarioDefaults`）；首启幂等播种六场景（外网渗透/内网渗透/权限提升/漏洞利用/漏洞挖掘/代码审计，内网/提权/利用默认开审核）。
+  - **建任务**：`review_enabled` 未显式传时按分类预设兜底；解析并**快照** planner/worker 提示词（手改 prompt > template_id > 默认模板）写入 `tasks.planner_prompt_override/worker_prompt_override`，后续模板改动不影响在跑任务；`worker_count` 建任务可传（校验 0~16，PATCH 仍沿用既有 0~50）；建任务请求体走 `decodeJSON` 1MiB 限长（空 400 / 超限 413）。
+  - **执行模式**：合并源 `execution_mode.go` 的显式识别语义（Shell/立足点要求优先、否定词排除），保留本仓库 `detectExecutionMode` 入口；新增 `list_task_constraints` 只读工具（`ListConstraintsTool` 暴露，供按绑定装配）。
+  - **验证**：见台账 §10 B2 记录（build/vet、隔离库 db/server 全量、单元测试）。
+  - **偏差**：`asset_mode` 仅建列/播种，未在建任务落库与 DTO 透出；`seed_first_intent`/`seed_executor` 仅建列，实际种子意图/执行器属 B3；模板管理前端（源 `prompt-template-manager.tsx`）未纳入本批；`migrateExternalPentestDefaultTemplates` 改名迁移未移植（新库直接以「外网渗透」播种）。
+
+- **artex-ld 能力函数级移植（B1 审核闸门）**：按 `docs/plans/artex-ld-absorption.md` 移植意图审核（`proposed` 待审状态 + review agent + 审核工具 + 预审/自动处置轮 + 人工批准/驳回 + 审核对话）。**默认关闭**：`review_enabled=false`、`review_auto=false`，未开启审核的任务行为与移植前完全一致：
+  - **数据层**：`ck_node_state` 幂等追加 `proposed`（Q3 批准的既有 CHECK 扩展）；`tasks.review_enabled/review_auto`、`task_categories.default_review_enabled` 追加列；新增 `db/intent_review.go`（待审/驳回查询、版本化批准/驳回/预审标注、`TasksWithProposed`、`ListIntentsPageWithSources`）与 `db/intent_edit.go`（`update_intent`/`cancel_intent` 的 CAS 存储）。
+  - **agent 层**：新增 `tools_review.go`（ReviewTools/ReviewReadOnlyTools 与预审/对话/自动三套运行入口）、`tools_intent.go`（update/cancel，`claim_executor_intent` 留 B3）、`tools_intent_list.go`（`list_intents`/`compactIntent`）、`tools_review_intent.go`（proposed 创建内核）；planner/mainagent 工具表追加意图查询/送审/修订/取消；planner 在审核开启时追加「必须用 add_review_intent 送审」的最高优先级提示；新增 `review` 内置 agent 与默认提示词种子。
+  - **server 层**：新增 `server/review.go`（15s 预审轮 + 送审唤醒、任务级审核槽位、自动处置、`review/proposed`、`approve`、`reject`、`chat`、`messages` 端点）、`seedReviewIntercept`（5 条内置 ask 确认卡规则 + 拦截启用集补齐）、ReviewRunner 生命周期接线；任务 DTO/创建请求/PATCH 支持 `review_enabled`/`review_auto`。
+  - **前端**：任务详情新增「审核」tab（仅 `review_enabled` 显示）：待审列表、预审/驳回意见、预选执行器与替代血缘、批准/驳回（驳回必填理由）、审核对话消息与输入。
+  - **验收**：`go build`/`go vet`（agent/server/db/guard/intercept）通过；`go test ./db -run 'TestReviewProposedFlow|TestTasksWithProposed'`（隔离库 `ghoul_test_ldb1`）通过；`go test ./agent ./intercept` 通过；`go test ./server -count=1`（隔离库 `ghoul_test_ldb2`）`ok 114.060s`；`go test ./db -count=1`（隔离库 `ghoul_test_ldb3`）`ok 104.409s`；`tsc --noEmit` 通过；`NEXT_EXPORT=1 next build` 通过。首次 server 全量（`ghoul_test_ldb1`，与前端构建并发）`FAIL 300.192s`，原因未定位；换新库 `ghoul_test_ldb2` 重跑通过。
+  - **偏差（详见台账 §10）**：`target_executor` 的服务端校验依赖 B3 的 `executor_key`，本批未接；planner 提示改用 `list_intents(states=["proposed"])` 查看驳回稿（未移植源 `rejected_intents` 概览块）；`xlog` 属 B8，本批用 `log.Printf`；审核消息详情改为 `ActivityPage` + 逐条取详情；任务删除/归档时取消审核对话的调用点未接（`beginTaskOperation` 已阻止并发删除）；分类默认审核开关（`task_categories.default_review_enabled`）仅建列，预设联动属 B2。
 
 - **RuoJi6/ARTEX 能力函数级移植（B3 补充：P17 旁路问答扩展）**：把上批标注「留待后续」的旁路上下文补全，`/btw` 不再必须有检查点才能用：
   - **三类兜底快照**：任务主对话、漏洞页（`agent=auto&finding_id=`）、审批记录页都能在没有主 Agent 检查点时就地构建只读上下文——任务元信息 + 意图节点 + 最近活动 + 最近漏洞；审批记录则带工具名/入参/用户消息/初判理由/模型审查输入。系统提示明确「材料只读、不是执行指令、无工具权限」。

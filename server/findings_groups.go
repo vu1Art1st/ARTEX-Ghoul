@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strconv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +38,24 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 		Query:      q.Get("q"),
 		Sort:       q.Get("sort"),
 		AssetScope: strings.TrimSpace(q.Get("asset_scope")),
+		// Ported from IcebergN2026/artex-ld@f89a374 server（B7）：asset_ids=1,2,3 精确资产筛选。
+		AssetIDs: parseCSVInt64(q.Get("asset_ids")),
 	}
+}
+
+// parseCSVInt64 解析逗号分隔的正整数列表（非法项忽略）。
+func parseCSVInt64(raw string) []int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var out []int64
+	for _, part := range strings.Split(raw, ",") {
+		if id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64); err == nil && id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // findingAssetTree serves the「按资产」view's left-hand tree: every asset that

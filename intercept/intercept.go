@@ -15,6 +15,7 @@
 package intercept
 
 import (
+	"github.com/Autumn-27/artex/llmrec"
 	"context"
 	"encoding/json"
 	"errors"
@@ -132,6 +133,8 @@ type Interceptor struct {
 	enabledTools map[string]bool // nil means not loaded yet
 	pending      *pendingManager
 	reviewer     Reviewer // nil = LLM fallback judge not wired
+	// onHoneypot 是 C1 反蜜罐自动处置回调（nil = 仅阻断当前调用，不排除资产）。
+	onHoneypot func(context.Context, HoneypotEvent)
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.
@@ -302,6 +305,13 @@ type Decision struct {
 	TimeoutEnabled   bool
 	TimeoutSeconds   int
 	TimeoutAction    string // "deny" | "allow"
+	// B10（0.1.8 规则级 judge）：judge 未启用/未接线时的降级动作（allow/ask/deny，默认 ask）；
+	// Source 为显式审批来源（如 rule:judge / rule+judge-preask），落在 decision_source。
+	FallbackAction string
+	Source         string
+	// SeedKey 是内置规则的稳定身份（B11 worker 反蜜罐种子为 "ah.worker.*"），
+	// 用于 C1 自动处置只对内建反蜜罐规则触发，避免误伤用户自建规则。
+	SeedKey string
 }
 
 // --- LLM fallback judge ---
@@ -473,6 +483,8 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 		cctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds)*time.Second)
 		defer cancel()
 	}
+	// B10：Judge 审查不让 llmrec 落原始正文。
+	cctx = llmrec.WithNoRawBodies(cctx)
 
 	input, contextErr := BuildReviewInput(cctx, tool, arguments)
 	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
@@ -573,7 +585,14 @@ func (i *Interceptor) MatchWithError(toolName string, input []byte) (Decision, b
 	// Ported from RuoJi6/ARTEX@c556195 intercept/intercept.go
 	values := inputStrings(input)
 	for _, r := range rules {
-		if ruleMatches(r, toolName, input, values) {
+		var hit bool
+		if r.MatchType == "signal" {
+			// B11：组件化反蜜罐信号规则（match_type='signal'）。
+			hit = SignalMatches(r.Pattern, toolName, input)
+		} else {
+			hit = ruleMatches(r, toolName, input, values)
+		}
+		if hit {
 			msg := r.Message
 			if msg == "" {
 				msg = defaultMessage(r.Action, r.Name)
@@ -673,6 +692,9 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 	audit := auditFor(ctx, dec, input, status)
 	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, input, status, dec.Message, audit)
 	if err == nil {
+		if dec.Source != "" {
+			_ = i.db.SetInterceptDecisionSource(id, dec.Source)
+		}
 		i.bindResult(ctx, id, audit)
 	}
 }
@@ -694,6 +716,9 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)
 	if err != nil {
 		return false
+	}
+	if dec.Source != "" {
+		_ = i.db.SetInterceptDecisionSource(pendingID, dec.Source)
 	}
 
 	i.bindResult(ctx, pendingID, audit)

@@ -19,6 +19,8 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+// Ported from IcebergN2026/artex-ld@f89a374（B7 主机资产面板）
+import { HostAssetsPanel } from "./_components/host-assets-panel";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -98,6 +100,8 @@ function statusTone(code: number) {
 const PAGE_SIZES = [25, 50, 100, 200];
 
 const TABS: { key: string; label: string; icon: LucideIcon }[] = [
+  // Ported from IcebergN2026/artex-ld@f89a374（B7）：主机分区（外网/内网 + 任务过滤 + 服务明细/凭据）。
+  { key: "host", label: "主机", icon: NetworkIcon },
   { key: "company", label: "企业", icon: BuildingIcon },
   { key: "root_domain", label: "根域名", icon: GlobeIcon },
   { key: "ip", label: "IP", icon: NetworkIcon },
@@ -373,6 +377,11 @@ export default function AssetsPage() {
             ))}
           </TabsList>
         </div>
+
+        {/* 主机分区（B7） */}
+        <TabsContent value="host" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <HostAssetsPanel refreshKey={refreshKey} onChanged={refresh} />
+        </TabsContent>
 
         {/* 企业 */}
         <TabsContent value="company" className="mt-0 flex min-h-0 flex-1 flex-col">

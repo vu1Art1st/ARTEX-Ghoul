@@ -79,6 +79,19 @@ type Task struct {
 	DeadlineAt          int64                  `json:"deadline_at,omitempty"`
 	Store               *pgdb.ExplorationStore `json:"-"`
 	Guard               *guard.Guard           `json:"-"`
+	// ═══ Ported from IcebergN2026/artex-ld@f89a374 server/manager.go（B1 审核闸门）═══
+	ReviewEnabled bool `json:"review_enabled"` // 任务级意图审核总开关（默认 false）
+	ReviewAuto    bool `json:"review_auto"`    // 自动审核开关（默认 false，仅人工面板处置）
+	// Ported from IcebergN2026/artex-ld@f89a374 server/manager.go（B2 提示词快照）
+	PlannerPromptOverride string `json:"planner_prompt_override,omitempty"`
+	WorkerPromptOverride  string `json:"worker_prompt_override,omitempty"`
+	// Ported from IcebergN2026/artex-ld@f89a374 server/manager.go（B3）：
+	// PreAgent 种子意图预选执行器 executor_key（不落 tasks 表，仅建任务时透传给 seedFirstIntent）。
+	PreAgent string `json:"pre_agent,omitempty"`
+	// reviewBusy：review 会话单飞门（同任务同刻只允许一个 review 对话在跑）。
+	reviewBusy   atomic.Bool
+	reviewMu     sync.Mutex
+	reviewCancel context.CancelFunc
 	notify              chan struct{}
 	lifecycleMu         sync.RWMutex
 	llmMu               sync.RWMutex
@@ -1026,6 +1039,11 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled:  pt.CoverageEnabled,
 		WorkerCount:      pt.WorkerCount,
+		ReviewEnabled:    pt.ReviewEnabled,
+		ReviewAuto:       pt.ReviewAuto,
+		PlannerPromptOverride: pt.PlannerPromptOverride,
+		WorkerPromptOverride:  pt.WorkerPromptOverride,
+		PreAgent:              pt.PreAgent,
 		ActiveRunSeconds: pt.ActiveRunSeconds, RunSegmentStartedAt: unixOrZero(pt.RunSegmentStartedAt),
 		NoResultSeconds: pt.NoResultSeconds, NoResultMinFindings: pt.NoResultMinFindings, NoResultMinSeverity: pt.NoResultMinSeverity,
 		NoResultBaseSeconds: pt.NoResultBaseSeconds, NoResultCheckedAt: unixOrZero(pt.NoResultCheckedAt), StopReason: pt.StopReason,
@@ -1058,6 +1076,9 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
 		state.WorkerCount = updated.WorkerCount
 	})
+	// Ported from IcebergN2026/artex-ld@f89a374 server/manager.go（B1 审核闸门）
+	task.ReviewEnabled = updated.ReviewEnabled
+	task.ReviewAuto = updated.ReviewAuto
 	return task, nil
 }
 
@@ -1083,6 +1104,8 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 		return nil, err
 	}
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor, m.pg, m.egress)
+	// Ported from IcebergN2026/artex-ld@f89a374 server/manager.go（B3）：PreAgent 不落表，从 opts 补镜像。
+	t.PreAgent = opts.PreAgent
 	m.mu.Lock()
 	m.tasks[t.ID] = t
 	m.active = t.ID

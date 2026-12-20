@@ -693,6 +693,15 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	wk := s.newTaskWorker(workerRuntime, tx)
+	// Ported from IcebergN2026/artex-ld@f89a374 server/task_llm.go（B2）：任务级 Worker 提示词快照。
+	// B13（0.1.8 场景组件）：按任务类别启用组件渲染 worker 角色提示词片段。
+	wk.SetTaskPromptOverride(func() string {
+		return t.WorkerPromptOverride + scenarioPromptSuffix(s.m.pg, t.CategoryName, "worker")
+	})
+	// B13：worker 只渲染未禁用组件的提示词/专属工具。
+	if keys, err := s.m.pg.GetTaskCategoryScenarioComponentsByName(t.CategoryName); err == nil {
+		wk.SetScenarioComponents(keys)
+	}
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetHandoffStore(s.m.pg)
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B5）：把本实例登记为该
@@ -717,6 +726,17 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetReviewSignature(plannerRuntime.reviewSignature)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
+	// Ported from IcebergN2026/artex-ld@f89a374 server/task_llm.go（B1 审核闸门）：
+	// 送审即唤醒审核轮；审核开关每轮现读任务字段（跟随 PATCH 实时生效）。
+	pl.SetNotifyReview(func(int64) { s.wakeReviewRunner() })
+	pl.SetReviewEnabled(func(int64) bool { return t.ReviewEnabled })
+	// Ported from IcebergN2026/artex-ld@f89a374 server/task_llm.go（B2）：任务级提示词快照。
+	pl.SetTaskPromptOverride(func() string {
+		// B13（0.1.8 场景组件）：planner 角色提示词片段。
+		return t.PlannerPromptOverride + scenarioPromptSuffix(s.m.pg, t.CategoryName, "planner")
+	})
+	// Ported from IcebergN2026/artex-ld@f89a374 server/task_llm.go（B3）：target_executor 校验。
+	pl.SetExecutorChecker(s.checkExecutorKey)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)

@@ -22,6 +22,17 @@ type FindingSortField = "time";
 const FINDING_SORT_FIELDS: readonly FindingSortField[] = ["time"];
 const FINDING_SORT_PREFERENCE_KEY = "artex_task_findings_sort";
 
+// C5：证据等级展示文案（平台既有分级 + 0.1.8 来源自述/远端实证词表）。
+const EVIDENCE_GRADE_LABELS: Record<string, string> = {
+  unverified: "未验证",
+  version_only: "仅版本线索",
+  behavior: "行为验证",
+  replay: "可复现证据",
+  untrusted_source_assertion: "来源自述（不可信）",
+  remote_target_observed: "独立远端实证",
+};
+const evidenceGradeLabel = (grade?: string) => (grade ? EVIDENCE_GRADE_LABELS[grade] ?? grade : "");
+
 function findingLabel(finding: Finding): string {
   if (finding.name?.trim()) return finding.name;
   if (finding.vulnclass?.trim()) return finding.vulnclass;
@@ -74,6 +85,11 @@ function Row({
             <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
           </div>
         </button>
+        {f.evidence_grade && (
+          <Badge variant="outline" title={`evidence_grade=${f.evidence_grade}`}>
+            证据：{evidenceGradeLabel(f.evidence_grade)}
+          </Badge>
+        )}
         <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
         {f.assets && f.assets.length > 0 && (
           <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">

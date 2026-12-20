@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"runtime/debug"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,6 +99,9 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 type Engine struct {
 	m        *Manager
 	debounce time.Duration
+	// Ported from IcebergN2026/artex-ld@f89a374 server/engine.go（B3）：
+	// providerFn 是执行器 agent 的 LLM 装配回调（server 层 providerForProfile 注入）。
+	providerFn func(profileID int64) (llm.Provider, agent.Config, bool)
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -930,7 +934,32 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	e.touch(t.ID)
 	// P8：worker 数量取任务级 worker_count（0=跟随全局），每个槽位独立循环，
 	// 之后可在不重启任务的情况下增/缩容。
-	e.startWorkers(ctx, t, rt)
+	if t.PreAgent != "" {
+		// Ported from IcebergN2026/artex-ld@f89a374 server/engine.go（B3）：
+		// pre_agent 任务先由指定执行器独立完成 custom 阶段，此期间不启动默认 Worker 池；
+		// custom 阶段结束后才在同一个 taskRuntime 中恢复普通 Worker 池处理后续 intent。
+		rtExec := e.registerTaskRoutines(ctx, t.ID, 1)
+		runTaskRoutine(rtExec, func(loopCtx context.Context) {
+			claimed := false
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("[executor] custom 阶段异常退出，恢复普通 Worker 调度: %v\n%s", r, debug.Stack())
+					}
+				}()
+				claimed = e.customExecutorLoop(loopCtx, t)
+			}()
+			if !claimed {
+				return
+			}
+			if loopCtx.Err() != nil || e.IsDeleting(t.ID) || e.isSettling(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID)) {
+				return
+			}
+			e.startWorkers(loopCtx, t, rt)
+		})
+	} else {
+		e.startWorkers(ctx, t, rt)
+	}
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	e.startDeadlineCoordinator(ctx, t) // 任务级超时定时器(仅 timeout>0;去重)
 	// 仅在「完全没有活动意图(open+running)」时才 kick 首轮规划。带种子意图的任务:种子已
@@ -1320,14 +1349,75 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	// ═══ Ported from IcebergN2026/artex-ld@f89a374 server/engine.go（B3）═══
+	// payload.executor 指定的自定义执行器取代默认 worker；人发消息续跑（hasChatMessage）
+	// 强制默认 worker（对话上下文只存在于 worker 会话，自定义执行器无会话态）。
+	executorKey := executorKeyForIntent(intent)
+	customRouted := false
+	boundaryError := false
+	var customCfg agent.CustomExecutorConfig
+	if executorKey != "" && !hasChatMessage {
+		if ea, resolveErr := e.resolveExecutor(executorKey); resolveErr != nil {
+			if intent.State == "proposed" {
+				// custom proposed 的 executor 不存在/禁用/内置时直接 blocked，不回退默认 Worker。
+				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+					Summary: fmt.Sprintf("意图 #%d 指定执行器 %q 不可用（%v），无法执行", intent.ID, executorKey, resolveErr)})
+				log.Printf("[engine] task %s 意图 #%d custom proposed executor %q 解析失败（%v），标记 blocked", t.ID, intent.ID, executorKey, resolveErr)
+				if stateErr := transitionIntentState(t.Store, intent.ID, intent.State, "blocked"); stateErr != nil {
+					log.Printf("[worker %s] task %s 意图 #%d blocked 落库失败: %v", name, t.ID, intent.ID, stateErr)
+				}
+				return true
+			}
+			// 存量 open custom 保留默认 Worker 回退（与源 R6 一致）。
+			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+				Summary: fmt.Sprintf("意图 #%d 指定执行器 %q 不可用（%v），已回退默认 worker", intent.ID, executorKey, resolveErr)})
+			log.Printf("[engine] WARN task %s 意图 #%d executor %q 解析失败（%v），回退默认 worker", t.ID, intent.ID, executorKey, resolveErr)
+		} else {
+			log.Printf("[engine] executor 路由命中：task %s 意图 #%d executor=%s", t.ID, intent.ID, executorKey)
+			prov := e.customExecutorProvider(ea)
+			customCfg = agent.CustomExecutorConfig{
+				Agent: ea, Provider: prov, TaskID: wTaskID, Intent: intent,
+				Assets: e.m.assets, Store: t.Store, Goal: t.Goal,
+				Hooks: hooks, Emit: emit, Enrich: e.m.enrich,
+				NotifyFinding: t.NotifyFinding,
+				WorkDir:       e.m.dir, ProxyAddr: e.m.ProxyAddr(), ProxyCACert: e.m.ProxyCACert(),
+			}
+			customRouted = true
+		}
+	}
+	if intent.State == "proposed" && executorKey == "" && !hasChatMessage {
+		// exec:<unassigned> 对应的 proposed 空 executor：直接写错误并 blocked。
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("意图 #%d 未配置 executor，无法执行", intent.ID)})
+		log.Printf("[engine] task %s 意图 #%d proposed 空 executor，标记 blocked", t.ID, intent.ID)
+		if stateErr := transitionIntentState(t.Store, intent.ID, intent.State, "blocked"); stateErr != nil {
+			log.Printf("[worker %s] task %s 意图 #%d blocked 落库失败: %v", name, t.ID, intent.ID, stateErr)
+		}
+		return true
+	}
+	if !customRouted && worker == nil {
+		// 默认 worker 尚未就绪，禁止 nil 解引用；覆盖 open custom 的回退和 hasChatMessage 分支。
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: fmt.Sprintf("意图 #%d 默认 worker 尚未就绪，无法执行", intent.ID)})
+		log.Printf("[engine] task %s 意图 #%d 默认 worker 尚未就绪，标记 blocked", t.ID, intent.ID)
+		if stateErr := transitionIntentState(t.Store, intent.ID, intent.State, "blocked"); stateErr != nil {
+			log.Printf("[worker %s] task %s 意图 #%d blocked 落库失败: %v", name, t.ID, intent.ID, stateErr)
+		}
+		return true
+	}
 	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
-	if hasChatMessage {
+	if customRouted {
+		reason, wrote, err, boundaryError = runCustomExecutorSafely(workCtx, customCfg)
+	} else if hasChatMessage {
 		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 	} else {
 		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+	}
+	if boundaryError {
+		taskEmit(db.Activity{Kind: "result", IsError: true, Summary: err.Error()})
 	}
 	e.EndLLMCall(t.ID)
 	// model_error 收场 → 额外重跑几次（退避后再试）。仅在意图仍属本 work、任务
@@ -1343,10 +1433,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			break // 退避期间被取消（终止/暂停）→ 交给下方分支处理
 		}
 		e.BeginLLMCall(t.ID)
-		if hasChatMessage {
+		if customRouted {
+			reason, wrote, err, boundaryError = runCustomExecutorSafely(workCtx, customCfg)
+		} else if hasChatMessage {
 			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 		} else {
 			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		}
+		if boundaryError {
+			taskEmit(db.Activity{Kind: "result", IsError: true, Summary: err.Error()})
 		}
 		e.EndLLMCall(t.ID)
 	}
@@ -1471,6 +1566,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			}
 		}
 	}
+	// A3（B12 C13-10）：意图结束→消耗型蜜罐资源阈值检查（默认关闭；阈值触发写预算状态+系统事实）。
+	e.applyHoneypotBudget(t, intent.ID)
 	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)

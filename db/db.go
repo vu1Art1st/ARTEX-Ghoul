@@ -244,6 +244,11 @@ var builtinAgents = []builtinAgent{
 	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
 	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	// ═══ Ported from IcebergN2026/artex-ld@f89a374 db/db.go（B1 审核闸门）═══
+	// 意图审核 agent（AI 预审 + 人对话协作者），role=assistant。
+	{"review", "审核", "assistant", "意图审核 agent：AI 预审待审意图（proposed+executor=review 双条件，质量/重复/危险度/executor 适配）并与人对话整理优化点；写动作经按钮确认卡由人放行。", []promptVar{
+		{"Goal", "任务总目标", "拿下 example.com 的管理员权限", "exploration"},
+	}, false, nil},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).

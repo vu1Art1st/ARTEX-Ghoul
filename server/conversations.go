@@ -767,15 +767,19 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 	if h := taskContextHeader(first.taskID, first.taskDesc, first.taskGoal); h != "" {
 		fmt.Fprintf(&b, "%s\n", h) // same task → task context appears once
 	}
+	var invocations []findingInvocationRef
 	for i, it := range items {
 		fmt.Fprintf(&b, "\n── 触发 %d ──\n%s\n", i+1, it.message)
+		// Ported from IcebergN2026/artex-ld@f89a374 server/conversations.go（B4）
+		invocations = append(invocations, it.invocations...)
 	}
 	return triggeredRun{
-		agentKey:  first.agentKey,
-		title:     fmt.Sprintf("合并触发 · task#%d · %d 条", first.taskID, len(items)),
-		message:   b.String(),
-		taskID:    first.taskID,
-		mergeable: true,
+		agentKey:    first.agentKey,
+		title:       fmt.Sprintf("合并触发 · task#%d · %d 条", first.taskID, len(items)),
+		message:     b.String(),
+		taskID:      first.taskID,
+		mergeable:   true,
+		invocations: invocations,
 		// taskDesc/taskGoal left empty: header already embedded above.
 	}
 }
@@ -793,11 +797,14 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 	first := items[0]
 	order := []int64{}
 	groups := map[int64][]triggeredRun{}
+	var invocations []findingInvocationRef
 	for _, it := range items {
 		if _, seen := groups[it.taskID]; !seen {
 			order = append(order, it.taskID)
 		}
 		groups[it.taskID] = append(groups[it.taskID], it)
+		// Ported from IcebergN2026/artex-ld@f89a374 server/conversations.go（B4）
+		invocations = append(invocations, it.invocations...)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "【本会话合并了队列中的 %d 条触发事件（共 %d 个任务），请一并处理】\n", len(items), len(order))
@@ -813,11 +820,12 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		}
 	}
 	return triggeredRun{
-		agentKey:  first.agentKey,
-		title:     fmt.Sprintf("合并触发 · 全部 · %d 条", len(items)),
-		message:   b.String(),
-		taskID:    first.taskID,
-		mergeable: true,
+		agentKey:    first.agentKey,
+		title:       fmt.Sprintf("合并触发 · 全部 · %d 条", len(items)),
+		message:     b.String(),
+		taskID:      first.taskID,
+		mergeable:   true,
+		invocations: invocations,
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
 }
@@ -836,6 +844,13 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	if err != nil {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return
+	}
+	// Ported from IcebergN2026/artex-ld@f89a374 server/conversations.go（B4）：
+	// 显式派发调用记录在会话创建后回填 conversation_id（补发不再重复触发）。
+	for _, in := range item.invocations {
+		if err := pg.SetFindingInvocationConversation(in.agentKey, in.findingID, c.ID); err != nil {
+			log.Printf("[finding-dispatch] backfill conversation failed: agent=%s finding=%d conversation=%d err=%v", in.agentKey, in.findingID, c.ID, err)
+		}
 	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
 	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {

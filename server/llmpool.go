@@ -23,20 +23,35 @@ func newLLMHealthRegistry(pg *db.DB) *llmpool.Registry {
 	if pg == nil {
 		return llmpool.NewRegistry(nil, nil)
 	}
+	// Ported from IcebergN2026/artex-ld@f89a374 server/llmpool.go（B9）：单 writer + 有界队列。
+	// 熔断事件不再 per-event 起 goroutine；写库 best-effort，队列满直接丢弃并记日志。
+	healthCh := make(chan func(), 2000)
+	go func() {
+		for f := range healthCh {
+			f()
+		}
+	}()
+	enqueue := func(f func()) {
+		select {
+		case healthCh <- f:
+		default:
+			log.Printf("[llmpool] 熔断落库队列已满(2000),丢弃一次写(内存态为准)")
+		}
+	}
 	persist := func(id int64, st llmpool.State) {
 		h := db.LLMHealth{ProfileID: id, Fails: st.Fails, Trips: st.Trips, LastError: st.LastError}
 		if !st.OpenUntil.IsZero() {
 			t := st.OpenUntil
 			h.OpenUntil = &t
 		}
-		go func() {
+		enqueue(func() {
 			if err := pg.SaveLLMHealth(h); err != nil {
 				log.Printf("[llmpool] 熔断状态落库失败: %v", err)
 			}
-		}()
+		})
 	}
 	forget := func(id int64) {
-		go func() { _ = pg.ClearLLMHealth(id) }()
+		enqueue(func() { _ = pg.ClearLLMHealth(id) })
 	}
 	reg := llmpool.NewRegistry(persist, forget)
 	// Restore only windows that haven't expired (LoadLLMHealth filters), so a

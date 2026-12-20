@@ -30,18 +30,26 @@ type TaskCategory struct {
 	Name      string    `json:"name"`
 	NKey      string    `json:"-"`
 	TaskCount int       `json:"task_count"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// B13（0.1.8 场景组件）：类别声明的场景组件 key 列表（空 = 未配置）。
+	ScenarioComponents []string  `json:"scenario_components"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 const taskCategoryCols = `category.id, category.name, category.nkey,
        count(task.id) FILTER (WHERE task.deleted_at IS NULL),
+       category.scenario_components,
        category.created_at, category.updated_at`
 
 func scanTaskCategory(row interface{ Scan(...any) error }) (TaskCategory, error) {
 	var category TaskCategory
-	err := row.Scan(&category.ID, &category.Name, &category.NKey, &category.TaskCount, &category.CreatedAt, &category.UpdatedAt)
-	return category, err
+	var scenarioRaw []byte
+	err := row.Scan(&category.ID, &category.Name, &category.NKey, &category.TaskCount, &scenarioRaw, &category.CreatedAt, &category.UpdatedAt)
+	if err != nil {
+		return category, err
+	}
+	category.ScenarioComponents = decodeScenarioKeys(scenarioRaw)
+	return category, nil
 }
 
 func normalizeTaskCategoryName(name string) (string, string, error) {
@@ -72,7 +80,7 @@ WITH inserted AS (
     ON CONFLICT (nkey) DO NOTHING
     RETURNING *
 )
-SELECT inserted.id, inserted.name, inserted.nkey, 0, inserted.created_at, inserted.updated_at
+SELECT inserted.id, inserted.name, inserted.nkey, 0, inserted.scenario_components, inserted.created_at, inserted.updated_at
 FROM inserted`, name, nkey))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskCategoryNameConflict
@@ -132,6 +140,7 @@ WITH updated AS (
 )
 SELECT updated.id, updated.name, updated.nkey,
        (SELECT count(*) FROM tasks WHERE category_id=updated.id AND deleted_at IS NULL),
+       updated.scenario_components,
        updated.created_at, updated.updated_at
 FROM updated`, id, name, nkey))
 	if err == sql.ErrNoRows {
@@ -186,6 +195,7 @@ WITH selected AS (
 )
 SELECT selected.id, selected.name, selected.nkey,
        (SELECT count(*) FROM tasks WHERE category_id=selected.id AND deleted_at IS NULL),
+       selected.scenario_components,
        selected.created_at, selected.updated_at
 FROM selected, updated`, taskID, *categoryID))
 	if err == sql.ErrNoRows {

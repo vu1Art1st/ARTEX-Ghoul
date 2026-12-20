@@ -2374,3 +2374,262 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_audit_log_token ON mcp_audit_log(token_id, id DESC);
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B1 审核闸门） ═══
+-- tasks 审核开关（源 schema.sql:592-595）
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS review_auto BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS review_enabled BOOLEAN NOT NULL DEFAULT false;
+-- task_categories 场景默认审核开关（源 schema.sql:597）
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS default_review_enabled BOOLEAN NOT NULL DEFAULT false;
+-- ck_node_state: recreate when it lacks 'proposed'（源 schema.sql:260-271 同款幂等块）
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='exploration_nodes'::regclass
+          AND conname='ck_node_state'
+          AND pg_get_constraintdef(oid) NOT LIKE '%proposed%'
+    ) THEN
+        ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_state;
+        ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_state CHECK (
+            (kind='begin'   AND state IN ('open')) OR
+            (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted','proposed')) OR
+            (kind='goal'    AND state IN ('open','met','abandoned')) OR
+            (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
+            (kind='finding' AND state IN ('confirmed','dismissed')) OR
+            (kind='hint'    AND state IN ('active','consumed')) OR
+            (kind='digest'  AND state IN ('active','superseded'))
+        );
+    END IF;
+END $$;
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B2 模板库与场景） ═══
+-- Planner 提示词模板：内置行名称只读、默认全库至多一行（部分唯一索引）；创建任务时正文快照进任务。
+CREATE TABLE IF NOT EXISTS planner_templates (
+    id         BIGSERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    nkey       TEXT NOT NULL UNIQUE,
+    body       TEXT NOT NULL,
+    builtin    BOOLEAN NOT NULL DEFAULT false,
+    is_default BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_planner_templates_default ON planner_templates(is_default) WHERE is_default;
+CREATE INDEX IF NOT EXISTS idx_planner_templates_updated ON planner_templates(updated_at DESC, id DESC);
+DROP TRIGGER IF EXISTS trg_planner_templates_upd ON planner_templates;
+CREATE TRIGGER trg_planner_templates_upd BEFORE UPDATE ON planner_templates
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Worker 提示词模板与 Planner 一样在任务创建时渲染并保存快照。
+CREATE TABLE IF NOT EXISTS worker_templates (
+    id         BIGSERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    nkey       TEXT NOT NULL UNIQUE,
+    body       TEXT NOT NULL,
+    builtin    BOOLEAN NOT NULL DEFAULT false,
+    is_default BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_worker_templates_default ON worker_templates(is_default) WHERE is_default;
+CREATE INDEX IF NOT EXISTS idx_worker_templates_updated ON worker_templates(updated_at DESC, id DESC);
+DROP TRIGGER IF EXISTS trg_worker_templates_upd ON worker_templates;
+CREATE TRIGGER trg_worker_templates_upd BEFORE UPDATE ON worker_templates
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 场景并入任务分类：分类预设包（源 schema.sql:598-605）
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS default_planner_template_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS default_worker_template_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS asset_mode TEXT NOT NULL DEFAULT 'pentest';
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS default_description TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS seed_first_intent BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS seed_executor TEXT NOT NULL DEFAULT '';
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B2 任务级提示词快照） ═══
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS planner_prompt_override TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS worker_prompt_override  TEXT NOT NULL DEFAULT '';
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B3 自定义执行器） ═══
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS executor_key TEXT;
+ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_executor_key_ck;
+ALTER TABLE agents ADD CONSTRAINT agents_executor_key_ck
+    CHECK (executor_key IS NULL OR executor_key ~ '^[a-z][a-z0-9_]*$');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_executor_key ON agents(executor_key)
+    WHERE executor_key IS NOT NULL;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS planner_controlled BOOLEAN NOT NULL DEFAULT TRUE;
+
+CREATE TABLE IF NOT EXISTS task_dispatch_targets (
+    asset_key   TEXT PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    finding_id  BIGINT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_dispatch_targets_task ON task_dispatch_targets(task_id);
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B4 Finding 编排） ═══
+CREATE TABLE IF NOT EXISTS finding_agent_invocations (
+    agent_key       TEXT NOT NULL,
+    finding_id      BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    task_id         BIGINT NOT NULL,
+    reason          TEXT NOT NULL DEFAULT '',
+    conversation_id BIGINT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_retry_at   TIMESTAMPTZ,
+    PRIMARY KEY (agent_key, finding_id)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_agent_invocations_pending
+    ON finding_agent_invocations (COALESCE(last_retry_at, created_at))
+    WHERE conversation_id IS NULL;
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B5 内网拓扑） ═══
+CREATE TABLE IF NOT EXISTS task_topology_notes (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    node_ip    TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_topology_notes_node ON task_topology_notes(task_id, node_ip, created_at DESC);
+
+-- 内网拓扑编辑器（阶段 A）：图 = 三张表忠实投影；无游离节点/无环等不变式由 db 层强制。
+-- 节点 = 显式存储坐标/内容/分组；边 = 增删改全人控；备注沿用 task_topology_notes。
+CREATE TABLE IF NOT EXISTS task_topology_groups (
+  id BIGSERIAL PRIMARY KEY,
+  task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '',
+  x DOUBLE PRECISION NOT NULL DEFAULT 0,
+  y DOUBLE PRECISION NOT NULL DEFAULT 0,
+  width DOUBLE PRECISION NOT NULL DEFAULT 400,
+  height DOUBLE PRECISION NOT NULL DEFAULT 300,
+  color TEXT NOT NULL DEFAULT '#94a3b8',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_topology_groups_task ON task_topology_groups(task_id);
+
+CREATE TABLE IF NOT EXISTS task_topology_nodes (
+  task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  ip TEXT NOT NULL,
+  hostname TEXT NOT NULL DEFAULT '',
+  display_label TEXT NOT NULL DEFAULT '',
+  group_id BIGINT REFERENCES task_topology_groups(id) ON DELETE SET NULL,
+  x DOUBLE PRECISION NOT NULL DEFAULT 0,
+  y DOUBLE PRECISION NOT NULL DEFAULT 0,
+  entry_status TEXT NOT NULL DEFAULT '' CHECK (entry_status IN ('', 'suspected', 'confirmed')),
+  color TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (task_id, ip)
+);
+
+CREATE TABLE IF NOT EXISTS task_topology_edges (
+  id BIGSERIAL PRIMARY KEY,
+  task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  src_ip TEXT NOT NULL,
+  dst_ip TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'reachable' CHECK (kind IN ('solid','reachable')),
+  evidence_ref TEXT NOT NULL DEFAULT '',
+  system_label TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (task_id, src_ip, dst_ip, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_task_topology_edges_task ON task_topology_edges(task_id);
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B6 拦截规则标签与作用域） ═══
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS agents JSONB NOT NULL DEFAULT '["all"]';
+
+-- ═══ Ported from IcebergN2026/artex-ld@f89a374 db/schema.sql（B7 凭据关系） ═══
+CREATE TABLE IF NOT EXISTS asset_credentials (
+    id         BIGSERIAL PRIMARY KEY,
+    cred_type  TEXT NOT NULL DEFAULT 'unknown',
+    username   TEXT NOT NULL DEFAULT '',
+    domain     TEXT NOT NULL DEFAULT '',
+    secret     TEXT NOT NULL DEFAULT '',
+    extra      JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (cred_type, username, domain, secret)
+);
+
+-- asset_credential_links：凭据与资产的 discovered/verified 关系。
+-- discovered = 凭据在该资产上被发现；verified = 凭据在该资产认证成功。
+-- 同一凭据同一资产可同时存在两种关系，互不覆盖；认证状态只能由 verified 关系表达。
+CREATE TABLE IF NOT EXISTS asset_credential_links (
+    credential_id BIGINT NOT NULL
+        REFERENCES asset_credentials(id) ON DELETE CASCADE,
+    asset_id      BIGINT NOT NULL
+        REFERENCES assets(id) ON DELETE CASCADE,
+    relation      TEXT NOT NULL CHECK (relation IN ('discovered', 'verified')),
+    target        TEXT NOT NULL DEFAULT '',  -- 认证协议/服务，如 smb/rdp/ssh/URL
+    source        TEXT NOT NULL DEFAULT '',  -- discovered：文件、配置、内存等来源
+    evidence      TEXT NOT NULL DEFAULT '',  -- verified：认证成功的关键证据
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (credential_id, asset_id, relation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_credential_links_asset
+
+    ON asset_credential_links(asset_id, relation);
+
+-- ═══ B10 Guard 判定增强（0.1.8 新特性重写：规则级 judge / fallback_action / signal / seed_key / tool_names） ═══
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='intercept_rules'::regclass AND conname='intercept_rules_action_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%judge%') THEN
+        ALTER TABLE intercept_rules DROP CONSTRAINT intercept_rules_action_check;
+        ALTER TABLE intercept_rules ADD CONSTRAINT intercept_rules_action_check
+            CHECK (action IN ('allow','deny','ask','judge'));
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='intercept_rules'::regclass AND conname='intercept_rules_match_type_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%signal%') THEN
+        ALTER TABLE intercept_rules DROP CONSTRAINT intercept_rules_match_type_check;
+        ALTER TABLE intercept_rules ADD CONSTRAINT intercept_rules_match_type_check
+            CHECK (match_type IN ('string','regex','signal'));
+    END IF;
+END $$;
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS fallback_action TEXT NOT NULL DEFAULT 'ask';
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS seed_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE intercept_rules ADD COLUMN IF NOT EXISTS tool_names JSONB NOT NULL DEFAULT '[]';
+
+-- ═══ B12 反蜜罐处置（0.1.8 新特性重写）：资产排除（自动调度禁令；不删资产/facts/findings） ═══
+CREATE TABLE IF NOT EXISTS task_asset_exclusions (
+    task_id        BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id       BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    reason         TEXT NOT NULL DEFAULT '',
+    source_event_id TEXT NOT NULL DEFAULT '',
+    created_by     TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at     TIMESTAMPTZ,
+    PRIMARY KEY (task_id, asset_id)
+);
+
+-- ═══ B12 Finding 伪证据分级（0.1.8 新特性）═══
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_grade TEXT NOT NULL DEFAULT 'untrusted_source_assertion';
+
+-- ═══ B13 场景独立组件（0.1.8 新特性重写）：任务类别声明式组件列表（空数组 = 未配置，旧提示词不变） ═══
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS scenario_components JSONB NOT NULL DEFAULT '[]';
+
+-- ═══ A3（B12 C13-10）消耗型蜜罐资源阈值：按任务+资产记录无新增有效成果轮次；paused/stopped 自动调度禁令（默认关闭） ═══
+CREATE TABLE IF NOT EXISTS task_asset_budget (
+    task_id            BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id           BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    no_evidence_streak INT NOT NULL DEFAULT 0,
+    no_evidence_total  INT NOT NULL DEFAULT 0,
+    paused             BOOLEAN NOT NULL DEFAULT false,
+    stopped            BOOLEAN NOT NULL DEFAULT false,
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, asset_id)
+);

@@ -533,6 +533,8 @@ func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			// 与源的差异：本仓库 list_untested_assets 返回 []db.CoverageAsset（仅 id/type/label，
+			// 不含 Auth/secret），无需 stripAuthSecrets。
 			return jsonResult(map[string]any{
 				"assets": assets, "total": total, "page": a.Page, "page_size": a.PageSize,
 			})
@@ -589,6 +591,8 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("DSL 错误: " + err.Error()), nil
 			}
+			// Ported from IcebergN2026/artex-ld@f89a374 agent/tools_insert.go（B7）：工具输出剥离 secret。
+			stripAuthSecrets(assets)
 			return jsonResult(map[string]any{
 				"count":  len(assets),
 				"assets": assets,
@@ -661,6 +665,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.listFindings(),
 		t.searchVulns(), t.getVuln(), t.getPoc(), t.scanWithNuclei(),
 		t.addFinding(), t.captureFindingScreenshot(), t.saveFindingScreenshot(), t.recordFact(),
+		// Ported from IcebergN2026/artex-ld@f89a374 agent/tools_insert.go（B7）：凭据写工具（不回显 secret）。
+		t.recordCredential(), t.markCredentialVerified(),
 		// asset management (handlers guard nil store internally)。
 		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
 		t.insertAssets(), t.listAssets(),
@@ -681,6 +687,9 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.graphOverview(), t.listFindings(), t.searchVulns(), t.getVuln(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
+		// Ported from IcebergN2026/artex-ld@f89a374 agent/tools_insert.go（B1 审核闸门）：
+		// 主 agent 可列意图、修订 open 意图、取消 open 意图（mainAgentOpenOnly 前置门禁）。
+		t.listIntents(), t.updateIntent(), t.cancelIntent(),
 		// steer_work：人可对某条正在运行的意图(work)实时注入纠偏指令（不打断、不丢进展）。
 		t.steerWorkTool(),
 		// set_goals：人可在运行时给本任务补一个新的最终目标（规划者据此重判是否达成）。

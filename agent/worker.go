@@ -67,6 +67,10 @@ type Worker struct {
 	window          int                                      // context window in tokens (for compaction)
 	windowFn        func() int                               // optional dynamic task-chain minimum
 	maxTurns        int                                      // max agent turns per run (0 = unlimited)
+	// Ported from IcebergN2026/artex-ld@f89a374 agent/worker.go（B2）：任务级 Worker 提示词快照。
+	taskPromptFn func() string
+	// B13（0.1.8 场景组件）：任务类别启用的场景组件 key；空=未配置（全部工具可见）。
+	scenarioKeys []string
 	// runTimeout is the wall-clock budget for the main exploration of one intent
 	// (0 = unlimited). When it fires, the run is cut and a settlement round is
 	// forced so already-identified facts get written back instead of being lost.
@@ -355,6 +359,35 @@ const workerIntranetRules = `
 
 **内网红线（不可编辑）**：授权边缘以 task_scope 为准——scope 外网段只在人工批准（pending_scope → 扩 scope）后才可触碰；被动侦察优先、隧道四件套进出、注意动静控制。`
 
+// Ported from IcebergN2026/artex-ld@f89a374 agent/worker.go（B2）：任务级 Worker 提示词快照优先。
+func (w *Worker) SetTaskPromptOverride(fn func() string) { w.taskPromptFn = fn }
+
+// SetScenarioComponents 设置任务类别启用的场景组件 key（B13）。
+func (w *Worker) SetScenarioComponents(keys []string) { w.scenarioKeys = append([]string(nil), keys...) }
+
+func (w *Worker) taskPromptOverride() string {
+	if w.taskPromptFn != nil {
+		return w.taskPromptFn()
+	}
+	return ""
+}
+
+// Ported from IcebergN2026/artex-ld@f89a374 agent/worker.go（B2 任务级提示词快照）：
+// ①任务级快照优先；渲染失败或为空回退既有 workerSystem 链（全局覆盖 > 默认）。
+// 代码占有的尾部规约照常追加；内网期保留内网红线尾。
+func workerSystemWithTaskPrompt(proxyAddr, caCert, dataDir, runDir string, intranet bool, taskOverride string) string {
+	if strings.TrimSpace(taskOverride) != "" {
+		if out, err := renderTmpl(taskOverride, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()}); err == nil {
+			tail := ""
+			if intranet {
+				tail = workerIntranetRules
+			}
+			return out + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + HostEnvironmentNote(dataDir) + chainskel.WorkerMetaRules + workerAntiTrapRules + tail
+		}
+	}
+	return workerSystem(proxyAddr, caCert, dataDir, runDir, intranet)
+}
+
 func workerSystem(proxyAddr, caCert, dataDir, runDir string, intranet bool) string {
 	vars := WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()}
 	body := renderSystem("worker", workerDefaultTmpl, vars)
@@ -453,7 +486,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
-	base := append(tsx.WorkerTools(), w.extraTools...)
+	base := filterScenarioExclusiveTools(append(tsx.WorkerTools(), w.extraTools...), w.scenarioKeys)
 	// worker 刻意不给 MultiEdit/Glob/Grep：文件精改用 Edit、检索走 Bash(grep/find)，
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
@@ -499,7 +532,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
-	sysBody := workerSystem(runProxyAddr, runProxyCACert, displayDataDir, displayRunDir, w.intranetForTask(taskID))
+	sysBody := workerSystemWithTaskPrompt(runProxyAddr, runProxyCACert, displayDataDir, displayRunDir, w.intranetForTask(taskID), w.taskPromptOverride())
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}

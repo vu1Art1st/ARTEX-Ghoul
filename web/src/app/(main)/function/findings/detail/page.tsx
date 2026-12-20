@@ -55,6 +55,16 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
   );
 }
 
+// C5：证据等级展示文案。
+const EVIDENCE_GRADE_LABELS: Record<string, string> = {
+  unverified: "未验证",
+  version_only: "仅版本线索",
+  behavior: "行为验证",
+  replay: "可复现证据",
+  untrusted_source_assertion: "来源自述（不可信）",
+  remote_target_observed: "独立远端实证",
+};
+
 function FindingDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
@@ -168,6 +178,11 @@ function FindingDetailInner() {
           <Separator orientation="vertical" className="mx-1 h-4" />
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
+          {finding.evidence_grade && (
+            <Badge variant="outline" title={`evidence_grade=${finding.evidence_grade}`}>
+              证据：{EVIDENCE_GRADE_LABELS[finding.evidence_grade] ?? finding.evidence_grade}
+            </Badge>
+          )}
           {finding.inherited && finding.source_task_id && (
             <Badge variant="outline">来源任务 #{finding.source_task_id} · 只读</Badge>
           )}

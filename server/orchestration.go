@@ -104,6 +104,10 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
+		// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4 Finding 编排工具）
+		s.toolCheckInternalAssetTask(),
+		s.toolAppendFindingToTask(),
+		s.toolDispatchFindingToAgent(),
 	}
 }
 
@@ -280,6 +284,15 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"no_result_min_findings": map[string]any{"type": "integer", "description": "无成果止损最少独立漏洞数，默认1；误报不计"},
 			"no_result_min_severity": map[string]any{"type": "string", "enum": []string{"", "low", "medium", "high", "critical"}, "description": "计数的最低漏洞等级（含以上），空=不限"},
 			"attachments":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要从当前对话工作区附带到新任务工作区(/workspace/uploads/)的文件路径列表，如 [\"uploads/targets.txt\"]。"},
+			// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）：
+			"finding_id":             map[string]any{"type": "integer", "description": "内网渗透派发必填：触发 Finding 的全局 id，同时用于按实际 IP/域名做跨任务去重和选择要复制的 Finding 血缘链"},
+			"target_asset":           strParam("可选：Finding 关联多个主机时选择本次主目标；必须属于该 Finding"),
+			"name":                   strParam("任务列表短名称；内网子任务由服务端统一规范为「内网渗透·<立足点 host>」"),
+			"pre_agent":             strParam("可选：种子意图的自定义执行器 executor_key（该 agent 须已启用、非内置、已声明 executor_key）；留空=默认 worker 执行种子意图"),
+			"planner_prompt":        strParam("可选：子任务 planner 提示词任务级覆盖【全文】（上限 32KB）。创建时原子写入 tasks.planner_prompt_override，运行中无修改入口；与 planner_template_id 同传时本字段优先"),
+			"planner_template_id":   map[string]any{"type": "integer", "description": "可选（兼容旧调用）：从 planner 模板库按数字 id 选预设模板，正文在创建时快照进 planner_prompt_override；新调用优先使用 planner_template_nkey"},
+			"planner_template_nkey": strParam("可选：从 planner 模板库按稳定规范化名 nkey 选预设模板，正文在创建时快照；与 planner_template_id 互斥，与 planner_prompt 同传时 planner_prompt 优先"),
+			"worker_count":          map[string]any{"type": "integer", "description": "可选：任务级 worker 并发数，合法区间 0~16；0 或省略=跟随全局默认"},
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -296,6 +309,15 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				NoResultMinSeverity  string          `json:"no_result_min_severity"`
 				// P26：从当前对话工作区附带到新任务工作区的文件（相对会话根）。
 				Attachments []string `json:"attachments"`
+				// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）
+				FindingID           int64  `json:"finding_id"`
+				TargetAsset         string `json:"target_asset"`
+				Name                string `json:"name"`
+				PreAgent            string `json:"pre_agent"`
+				PlannerPrompt       string `json:"planner_prompt"`
+				PlannerTemplateID   int64  `json:"planner_template_id"`
+				PlannerTemplateNKey string `json:"planner_template_nkey"`
+				WorkerCount         int    `json:"worker_count"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
@@ -324,6 +346,104 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				seenSources[id] = true
 				sourceIDs = append(sourceIDs, id)
 			}
+			// ═══ Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）═══
+			// Finding 派发：目标资产键（跨任务去重依据）与证据祖先链复制。
+			var dispatchAssetKeys []string
+			if a.FindingID > 0 {
+				keys, derr := s.findingDispatchAssetKeys(a.FindingID, a.TargetAsset)
+				if derr != nil {
+					return actool.Errorf(derr.Error()), nil
+				}
+				dispatchAssetKeys = keys
+			}
+			if strings.TrimSpace(a.PreAgent) != "" {
+				if err := validatePreAgent(s.m.pg, strings.TrimSpace(a.PreAgent)); err != nil {
+					return actool.Errorf(fmt.Sprintf("pre_agent 无效：须为已启用自定义 agent 声明的 executor_key")), nil
+				}
+				a.PreAgent = strings.TrimSpace(a.PreAgent)
+			}
+			if err := validateWorkerCount(a.WorkerCount); err != nil {
+				return actool.Errorf("worker_count 合法区间 0~16（0=跟随全局）"), nil
+			}
+			plannerNKey := strings.TrimSpace(a.PlannerTemplateNKey)
+			if a.PlannerTemplateID > 0 && plannerNKey != "" {
+				return actool.Errorf("planner_template_id 与 planner_template_nkey 互斥，请只传一个"), nil
+			}
+			// planner 提示词快照链：手改 prompt > 模板(id/nkey) > 默认模板。
+			plannerPrompt := strings.TrimSpace(a.PlannerPrompt)
+			if plannerPrompt != "" {
+				if err := validatePlannerTemplateBody(plannerPrompt); err != nil {
+					return actool.Errorf("planner_prompt 无效：" + err.Error()), nil
+				}
+			} else if a.PlannerTemplateID > 0 || plannerNKey != "" {
+				var tpl *db.PlannerTemplate
+				var terr error
+				if plannerNKey != "" {
+					tpl, terr = s.m.pg.GetPlannerTemplateByNKey(plannerNKey)
+				} else {
+					tpl, terr = s.m.pg.GetPlannerTemplate(a.PlannerTemplateID)
+				}
+				if terr != nil {
+					return actool.Errorf(fmt.Sprintf("读取 planner 模板失败：%v", terr)), nil
+				}
+				if tpl == nil {
+					return actool.Errorf("指定的 planner 模板不存在"), nil
+				}
+				if err := validatePlannerTemplateBody(tpl.Body); err != nil {
+					return actool.Errorf("模板渲染校验失败：" + err.Error()), nil
+				}
+				plannerPrompt = tpl.Body
+			} else if body, derr := defaultPlannerPrompt(s.m.pg); derr == nil {
+				plannerPrompt = body
+			}
+			// 子任务按 Planner 场景选同 nkey 分类，并快照该分类的 Worker 模板。
+			scenarioNKey := plannerNKey
+			if scenarioNKey == "" && a.PlannerTemplateID > 0 {
+				if tpl, _ := s.m.pg.GetPlannerTemplate(a.PlannerTemplateID); tpl != nil {
+					scenarioNKey = tpl.NKey
+				}
+			}
+			var categoryID *int64
+			workerPrompt := ""
+			if scenarioNKey != "" {
+				cat, catErr := s.m.pg.GetScenarioDefaultsByNKey(scenarioNKey)
+				if catErr != nil {
+					return actool.Errorf(fmt.Sprintf("读取 Worker 场景失败：%v", catErr)), nil
+				}
+				if cat != nil {
+					categoryID = &cat.ID
+					if cat.WorkerTemplateID > 0 {
+						tpl, tplErr := s.m.pg.GetWorkerTemplate(cat.WorkerTemplateID)
+						if tplErr != nil {
+							return actool.Errorf(fmt.Sprintf("读取 Worker 模板失败：%v", tplErr)), nil
+						}
+						if tpl == nil {
+							return actool.Errorf(fmt.Sprintf("场景 %q 的 Worker 模板 #%d 不存在", scenarioNKey, cat.WorkerTemplateID)), nil
+						}
+						workerPrompt = tpl.Body
+					}
+				}
+			}
+			if workerPrompt == "" {
+				body, bodyErr := defaultWorkerPrompt(s.m.pg)
+				if bodyErr != nil {
+					return actool.Errorf(fmt.Sprintf("读取默认 Worker 模板失败：%v", bodyErr)), nil
+				}
+				workerPrompt = body
+			}
+			if err := validateWorkerTemplateBody(workerPrompt); err != nil {
+				return actool.Errorf("Worker 模板渲染校验失败：" + err.Error()), nil
+			}
+			// 审核开关只继承/按分类默认加强，不接受 dispatch agent 参数。
+			reviewEnabled := false
+			if a.ParentRef != "" {
+				if pt, ok := s.m.Task(a.ParentRef); ok {
+					reviewEnabled = pt.ReviewEnabled
+				}
+			}
+			if defs, derr := s.m.pg.GetScenarioDefaults(categoryID); derr == nil && defs != nil && defs.ReviewEnabled {
+				reviewEnabled = true
+			}
 			// LLM profile resolution: explicit id > inherit parent's pin > active(nil).
 			var pin *int64
 			if id := parseProfileID(a.LLMProfileID); id > 0 {
@@ -341,13 +461,24 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				llmIDs = []int64{*pin}
 			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
+				Name:                 resolveSpawnTaskName(scenarioNKey, a.Name, dispatchAssetKeys),
+				CategoryID:           categoryID,
 				SourceTaskIDs:        sourceIDs,
+				WorkerPrompt:         workerPrompt,
+				CopyFindingChain:     a.FindingID > 0,
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				NoResultSeconds:      a.NoResultSeconds,
 				NoResultMinFindings:  a.NoResultMinFindings,
 				NoResultMinSeverity:  a.NoResultMinSeverity,
+				// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）
+				PreAgent:          a.PreAgent,
+				PlannerPrompt:     plannerPrompt,
+				WorkerCount:       a.WorkerCount,
+				ReviewEnabled:     reviewEnabled,
+				DispatchAssetKeys: dispatchAssetKeys,
+				DispatchFindingID: a.FindingID,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -604,6 +735,11 @@ func (s *Server) seedOrchestrationTools() {
 		if t.Name() == "bind_finding_traffic" {
 			bindings = json.RawMessage(`["reporter"]`)
 		}
+		// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）：
+		// 显式派发默认只绑定给 planner（派发权在 Planner，自定义 agent 默认无此工具）。
+		if t.Name() == "dispatch_finding_to_agent" {
+			bindings = json.RawMessage(`["planner"]`)
+		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
 	for _, t := range s.platformTools() {
@@ -632,6 +768,11 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
 	s.seedFindingTrafficTools()       // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingWorkflowTools()
+	// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）：预置派发/清理 agent。
+	s.seedVulnDispatcherAgent()
+	if err := s.seedTraceCleanerAgent(); err != nil {
+		log.Printf("[trace_cleaner] 预置失败: %v", err)
+	}
 	// 注：pentest 的默认工具绑定无需迁移——BuiltinToolSeeds 在全新初始化时就把
 	// list_assets/insert_assets/report_finding/list_findings/list_companies 连同
 	// pentest 一起 seed 好了（项目尚无旧库，不做迁移）。
