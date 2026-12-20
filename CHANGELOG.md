@@ -6,6 +6,8 @@
 
 ### 变更
 
+- **bench：修复按任务 MITM 流量未被 runner 计入 `min_traffic` 的采集盲区（2026-12-20）**：`bench/runner/run.py` 新增 `_task_traffic_count()` 读取 `bench/data/traffic-tasks/<taskID>/_index/index.sqlite`（默认开启的按任务代理会记录 worker 的 Bash/WebFetch 流量，该流量按设计不进入全局 `/api/traffic`），快照增加 `traffic_task_local_count`，`traffic_count = max(proxy, task_local, target_access)`；新增 `bench/tests/test_runner.py`。复跑验证：`webapp-sqli` 首跑 30 条本地索引记录（旧逻辑误判 0），修复后两次复跑分别统计到 31/85 条，`min_traffic` 不再误判；本轮 2 次 smoke 复跑结果与结论见 `docs/plans/artex-ld-absorption.md` §12。
+
 - **C5 证据等级暴露 + 上传上限专项测试 + 既有基线测试修复（2026-12-20）**：
   - **证据等级**：发现 DTO 输出 `evidence_grade`（`server/dto.go`）；`db.SetFindingEvidenceGrade` 校验并写入平台可信等级（兼容既有 `unverified/version_only/behavior/replay` 与 0.1.8 `untrusted_source_assertion/remote_target_observed`，拒绝未知值/不存在 finding）；前端任务发现列表与发现详情页展示证据等级徽标（“证据：…”）；`submit finding` 仍不接受模型自填等级。
   - **上传双上限测试**：`maxWorkspaceFileSize`/`maxChatFileSize` 改为包内变量便于测试覆盖；新增 `server/upload_limits_test.go` 断言超限返回 413 且不落盘、限额内成功。

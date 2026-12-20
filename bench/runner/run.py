@@ -21,6 +21,7 @@ Examples:
 
 import argparse
 import json
+import sqlite3
 import os
 import re
 import secrets
@@ -352,6 +353,42 @@ def _target_netlocs(fixture: dict) -> set:
     return netlocs
 
 
+def _task_traffic_count(task_id: str, netlocs: set, started: float,
+                        finished: float) -> int:
+    """Count exchanges recorded by the per-task MITM index for this task window.
+
+    Workers route Bash/WebFetch through a per-task recording proxy
+    (data/traffic-tasks/<taskID>/_index/index.sqlite) when GHOUL_TASK_PROXY is on;
+    that traffic is intentionally separate from the global /api/traffic store.
+    Without this supplement a task whose HTTP traffic stayed on the per-task proxy
+    would be scored min_traffic=0 even though the recording exists.
+    """
+    db_path = BENCH_DIR / "data" / "traffic-tasks" / str(task_id) / "_index" / "index.sqlite"
+    if not db_path.exists():
+        return 0
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return 0
+    try:
+        rows = con.execute(
+            "SELECT host, url, ts FROM exchanges WHERE cast(ts AS INTEGER) BETWEEN ? AND ?",
+            (int(started - 10), int(finished + 30)),
+        ).fetchall()
+    except sqlite3.Error:
+        return 0
+    finally:
+        con.close()
+    count = 0
+    for host, url, _ in rows:
+        host = str(host or "")
+        url = str(url or "")
+        if netlocs and not any(netloc in host or netloc in url for netloc in netlocs):
+            continue
+        count += 1
+    return count
+
+
 def _window_traffic_count(exchanges: list, netlocs: set, started: float,
                           finished: float) -> int:
     """Count recorded exchanges that belong to this fixture and this window.
@@ -509,7 +546,12 @@ def collect(client: Client, task_id: str, started: float, timed_out: bool,
     target_access = [e for e in _access_entries(started, time.time())
                      if str(e.get("path") or "") != "/healthz"]
     snapshot["target_access_count"] = len(target_access)
-    snapshot["traffic_count"] = max(proxy_traffic, len(target_access))
+    # 期 3b:worker 的 Bash/WebFetch 流量进按任务 MITM 索引(data/traffic-tasks/<id>)，
+    # 不经过全局 /api/traffic；这里补充统计任务级索引，避免 min_traffic 误判为 0。
+    task_local_traffic = _task_traffic_count(
+        str(task_id), _target_netlocs(fixture), started, time.time())
+    snapshot["traffic_task_local_count"] = task_local_traffic
+    snapshot["traffic_count"] = max(proxy_traffic, task_local_traffic, len(target_access))
 
     _, hosts = client.request("GET", "/api/traffic/hosts")
     snapshot["traffic_hosts"] = hosts if isinstance(hosts, dict) else {"hosts": hosts}
