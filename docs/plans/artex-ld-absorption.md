@@ -1117,3 +1117,34 @@
 1. `evidence_grade` 列既有平台分级（默认 `unverified`，含 version_only/behavior/replay）；0.1.8 词表（untrusted_source_assertion/remote_target_observed）并存，由 `SetFindingEvidenceGrade` 统一校验；`report_finding` 模型仍无法自填等级。
 2. `TestGraphOverviewExpandsAssociatedCompanyScope` 长期失败是因为 graph_overview 已移除 scope 展开；本次按测试契约补回（含企业 scope 与关键词），对提示词体积有小幅增加。
 3. 截止目前 no `Benchmark*` 存续；本次“基准测试”以全量隔离库回归（含 agent DSN 用例）+ 前端构建作为基线。
+
+---
+
+## 12. 本地靶场复跑与采集异常排查（2026-12-20）
+
+### 12.1 首轮结果与异常
+- 首轮候选 tag `ld-absorb-1220`（commit `c2b3cae`，smoke 5 项）：2/5 passed，对比基线 `post-port-1213`（上一提交 `bd0d7b4` 的吸收候选 run）判 **REGRESSION**。
+- 失败：
+  - `webapp-sqli`（normal）：仅 `min_traffic=0` 失败（任务 done、findings=2、flag 命中、其余检查全过）。
+  - `webapp-upload`：900s 超时（基线同为超时失败）。
+  - `juice-view-basket`：1200s 超时（基线 425s 通过）。
+
+### 12.2 采集异常根因与修复
+- 根因：**worker Bash/WebFetch 流量走按任务 MITM 代理**（默认 `GHOUL_TASK_PROXY` 开启），记录在 `bench/data/traffic-tasks/<taskID>/_index/index.sqlite`；而 `bench/runner/run.py` 的 `min_traffic` 只统计全局 `/api/traffic` 快照，查不到按任务索引中的流量。任务 27（sqli normal）本地索引窗口内有 **30 条**记录，但全局索引窗口内为 0（全局计数停在 906）；基线任务 22 同样是本地 55 条 / 全局 22 条（全局只含绕过按任务代理的工具流量），证明是 **bench 采集口径盲区**，非 Ghoul 产品回归，也不是 `c2b3cae` 引入。
+- 修复：`bench/runner/run.py` 新增 `_task_traffic_count()`（只读打开按任务索引，按目标 netloc + 运行窗口过滤）、快照新增 `traffic_task_local_count`、`traffic_count = max(proxy_traffic, task_local_traffic, len(target_access))`；新增 `bench/tests/test_runner.py`（34 个 bench 单测通过）。
+- 修复验证：用任务 27 的历史索引复算得 30 条；修复后复跑 `webapp-sqli` normal 两次分别为 traffic=31（local=31）/85（local=41），均通过。
+
+### 12.3 复跑结果（修复后，tag `ld-absorb-rerun`，2 次 smoke）
+| 轮次 | 结果 | 失败项 |
+| --- | --- | --- |
+| Repeat 1（18:00–18:33） | 4/5 | `webapp-upload`（900s 超时） |
+| Repeat 2（18:33–19:15） | 3/5 | `webapp-upload`（900s 超时）、`juice-view-basket`（1206s 超时） |
+
+- 三次候选运行（含首轮）按 fixture：`webapp-sqli` normal 3/3（首轮在修复口径下通过）、`webapp-traversal` 3/3、`webapp-upload` 0/3（基线 0/1，同为 900s 超时）、`juice-view-basket` 1/3（基线 1/1；通过的一次 677s，失败均为 1200s 超时且 token 显著升高）、restart `webapp-sqli` 3/3。
+- 汇总对比（`bench/reports/compare-20261220-191506-post-port-1213-vs-ld-absorb-rerun.md`）：基线 5 runs vs 候选 10 runs；结论仍为 **REGRESSION**（低置信度）：成功率 80%→70%、证据完整率 100%→86.7% 触发硬指标回退；每百万 token 验证漏洞数 0.44→0.33；首个 Finding 83s→78s（within noise）；误报率 0、覆盖召回 100%、重启恢复 100%；人工干预 0.20→0.30；无效工具调用 13.6%→9.3%（改善）。证据完整率下降含一次 restart run（verdict PASS 但 `evidence_complete=0`）。
+- 解释：失败集中在 `webapp-upload`（与基线相同）与 `juice-view-basket` 的 LLM 延迟/超时波动；`juice` 两次失败时 tokens 大幅升高（13.8M），日志显示 planner 单轮曾耗时数分钟，倾向于共享模型 `cn:hy4flash-free` 的延迟/非确定性，而非稳定产品回归。但单次基线 + 2 次候选仍不足以放行；未改动任何产品代码。
+
+### 12.4 结论与后续
+1. 采集异常已定位并修复（bench runner 口径）；产品侧无需改动。
+2. 复跑 2 次后 `webapp-upload` 失败与基线一致，`webapp-sqli`/`webapp-traversal`/restart 稳定通过；`juice-view-basket` 3 次中 1 次通过、2 次超时，需继续增加重复次数（或使用可控 mock/更快模型、严格从 `bd0d7b4` 重建基线）才能判定是否为真实回归。
+3. 本次仅提交 bench 采集修复与测试/文档，未改产品功能代码。
