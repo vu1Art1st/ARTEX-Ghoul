@@ -183,6 +183,19 @@ function FindingDetailInner() {
               证据：{EVIDENCE_GRADE_LABELS[finding.evidence_grade] ?? finding.evidence_grade}
             </Badge>
           )}
+          {(finding.poe_level !== undefined || finding.verification_status) && (
+            <Badge
+              variant="outline"
+              title={`verification_status=${finding.verification_status ?? "unverified"}${finding.verification_note ? ` · ${finding.verification_note}` : ""}`}
+            >
+              核验：{finding.verification_status || "unverified"} · PoE L{finding.poe_level ?? 0}
+            </Badge>
+          )}
+          {finding.report_state && finding.report_state !== "none" && (
+            <Badge variant="outline" title={`report_state=${finding.report_state}`}>
+              上报：{finding.report_state}
+            </Badge>
+          )}
           {finding.inherited && finding.source_task_id && (
             <Badge variant="outline">来源任务 #{finding.source_task_id} · 只读</Badge>
           )}

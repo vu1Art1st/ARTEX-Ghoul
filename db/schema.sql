@@ -2645,3 +2645,11 @@ CREATE TABLE IF NOT EXISTS finding_delivery_reports (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY(task_id, finding_id)
 );
+
+-- ═══ BaaRai/ARTEX B1：Finding 证明强度与核验元数据（与既有 evidence_grade/verification/counter_evidence 并存）═══
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS poe_level INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_status TEXT NOT NULL DEFAULT 'unverified';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_state TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS counterevidence TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL DEFAULT '';

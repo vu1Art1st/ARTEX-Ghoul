@@ -680,6 +680,8 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 		"finding_id":       map[string]any{"type": "integer", "description": "目标漏洞 id(report_finding 返回的 id)"},
 		"report":           strParam("详细报告全文,Markdown 格式"),
 		"evidence_version": map[string]any{"type": "integer", "description": "get_finding_traffic 返回的证据 version；用于防止报告覆盖新的证据变更"},
+		"poe_level":        map[string]any{"type": "integer", "description": "证明等级 0-4：1 错误/时延/响应差异，2 结构级操控，3 实际数据提取，4 关键影响；L3 起才可能 verified，未证明时省略或 0"},
+		"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：从已绑定 proof/verification 响应正文逐字复制的证据行（服务端按空白归一后逐条核对）"},
 	}
 	required := []string{"finding_id", "report"}
 	if deliveryEnabled {
@@ -698,6 +700,8 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				DeliveryReport  string          `json:"delivery_report"`
 				CVSSVector      string          `json:"cvss_vector"`
+				PoELevel        *int            `json:"poe_level"`
+				EvidenceQuotes  []string        `json:"evidence_quotes"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("报告参数不是有效 JSON：" + err.Error()), nil
@@ -706,11 +710,19 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if nodeID <= 0 {
 				return actool.Errorf("finding_id 无效"), nil
 			}
+			poe := 0
+			if a.PoELevel != nil {
+				poe = *a.PoELevel
+			}
+			if poe < 0 || poe > 4 {
+				return actool.Errorf(fmt.Sprintf("invalid poe_level %d (want 0-4)", poe)), nil
+			}
 			if err := report.ValidateDeliveryReportAuto(a.Report); err != nil {
 				return actool.Errorf(fmt.Sprintf("详细报告未通过交付结构校验: %v", err)), nil
 			}
 			var n int64
 			var err error
+			var findingID int64
 			if deliveryEnabled && (a.DeliveryReport != "" || a.CVSSVector != "") {
 				if strings.TrimSpace(a.DeliveryReport) == "" || a.EvidenceVersion == nil {
 					return actool.Errorf("交付报告和 evidence_version 必填"), nil
@@ -722,7 +734,8 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				if err := validateDeliveryReportTemplate(a.DeliveryReport, vector); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				findingID, lookupErr := s.m.pg.FindingIDByNodeID(nodeID)
+				var lookupErr error
+				findingID, lookupErr = s.m.pg.FindingIDByNodeID(nodeID)
 				if lookupErr != nil {
 					return actool.Errorf(lookupErr.Error()), nil
 				}
@@ -741,10 +754,23 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if n == 0 {
 				return actool.Errorf(fmt.Sprintf("未找到 finding_id=%d 对应的漏洞记录(先用 report_finding 登记)", nodeID)), nil
 			}
-			if a.DeliveryReport != "" {
-				return actool.Text(fmt.Sprintf("finding %d reports updated (detailed %d chars, delivery %d chars including original traffic)", nodeID, len(a.Report), len(a.DeliveryReport))), nil
+			if findingID == 0 {
+				if findingID, err = s.m.pg.FindingIDByNodeID(nodeID); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
 			}
-			return actool.Text(fmt.Sprintf("finding %d report updated (%d chars)", nodeID, len(a.Report))), nil
+			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			if err := s.m.pg.SetFindingVerificationStatus(findingID, status, poe, note); err != nil {
+				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
+			}
+			verificationMsg := status
+			if status == db.VerificationVerified {
+				verificationMsg += fmt.Sprintf(" (POE L%d)", poe)
+			}
+			if a.DeliveryReport != "" {
+				return actool.Text(fmt.Sprintf("finding %d reports updated (detailed %d chars, delivery %d chars including original traffic); verification: %s", nodeID, len(a.Report), len(a.DeliveryReport), verificationMsg)), nil
+			}
+			return actool.Text(fmt.Sprintf("finding %d report updated (%d chars); verification: %s", nodeID, len(a.Report), verificationMsg)), nil
 		})
 }
 
@@ -809,6 +835,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeFindingMergerPrompt()    // 旧单组提示词升级为多组聚类提示词(一次性)
 	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
 	s.migrateDeliveryReportPromptAndTool()
+	s.seedFindingVerificationSchema() // S1: poe_level / evidence_quotes on update_finding_report
+	s.seedFindingEvidenceSchema()     // optional counterevidence / confidence_rationale on report_finding
 	s.seedFindingTrafficTools()       // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingWorkflowTools()
 	// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）：预置派发/清理 agent。

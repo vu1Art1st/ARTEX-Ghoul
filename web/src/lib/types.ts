@@ -784,6 +784,13 @@ export interface Finding {
   report_evidence_version?: number;
   report_stale?: boolean;
   evidence_grade?: string;
+  // BaaRai/ARTEX B1 proof-strength metadata (independent of evidence_grade).
+  poe_level?: number;
+  verification_status?: string;
+  verification_note?: string;
+  report_state?: string;
+  counterevidence?: string;
+  confidence_rationale?: string;
   fingerprint?: string;
   evidence_audit?: unknown[];
   verification?: FindingVerification;
