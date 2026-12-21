@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -211,6 +213,22 @@ func seedPrompts(pg *db.DB) {
 // and缺省入参 get injected. MCP/skill/host tools have no row and pass through.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
+	agent.ListTaskArtifacts = func(taskID string) ([]db.TaskArtifact, error) { return pg.ListTaskArtifacts(taskID) }
+	agent.TaskArtifactQuota = func(taskID string) (count int, bytes int64, maxCount int, maxBytes int64) {
+		count, bytes, _ = pg.CountTaskArtifacts(taskID)
+		maxCount, maxBytes = pg.ArtifactQuota()
+		return
+	}
+	agent.FindingTaskID = func(findingID int64) (string, error) {
+		f, err := pg.GetFinding(findingID)
+		if err != nil {
+			return "", err
+		}
+		if f == nil || f.TaskID == nil {
+			return "", fmt.Errorf("finding %d 无所属任务", findingID)
+		}
+		return strconv.FormatInt(*f.TaskID, 10), nil
+	}
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.
@@ -230,6 +248,11 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
 			log.Printf("[tools] seed %s 失败: %v", t.Name(), err)
+		}
+	}
+	if agent.TaskArtifactsEnabled() {
+		if err := pg.AddAgentToToolBinding("reporter", []string{"list_artifacts"}); err != nil {
+			log.Printf("[tools] reporter 绑定 list_artifacts 失败: %v", err)
 		}
 	}
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/orchestration.go（B4）：

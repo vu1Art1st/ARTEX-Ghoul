@@ -33,8 +33,15 @@ func (s *Server) buildFindingReportDocx(f *db.DBFinding, now time.Time) *report.
 		Retests:        retests,
 		Customer:       customer,
 		Classification: "内部资料 · 仅限授权方",
-		ArtifactImage:  s.artifactImageResolver(map[int64]bool{fCopy.ID: true}),
+		ArtifactImage:  s.artifactImageResolver(map[int64]bool{fCopy.ID: true}, findingTaskIDString(&fCopy), fCopy.ID),
 	})
+}
+
+func findingTaskIDString(f *db.DBFinding) string {
+	if f == nil || f.TaskID == nil {
+		return ""
+	}
+	return strconv.FormatInt(*f.TaskID, 10)
 }
 
 // exportFindingsDocxZip 每条漏洞生成独立 .docx 并打包 zip。

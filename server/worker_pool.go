@@ -155,6 +155,7 @@ func (s *Server) workerSlotsForTask(t *Task) int {
 func (s *Server) newTaskWorker(runtime *taskLLMRuntime, tx *transcript.Store) *agent.Worker {
 	wk := agent.NewWorker(runtime, "task-router", s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns("worker"))
 	wk.SetFindingRecorder(s.evidenceStore())
+	wk.SetArtifactRecorder(s)
 	wk.SetCompactionWindowResolver(runtime.CompactionWindow)
 	wk.SetNonStreaming(runtime.nonStreaming)
 	wk.SetMaxTokens(runtime.maxTokens)
