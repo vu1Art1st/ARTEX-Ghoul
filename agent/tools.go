@@ -78,6 +78,11 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
+	// P4.2/BaaRai B4：record_coverage 引用的流量必须属于当前任务。
+	taskTrafficChecker func(ctx context.Context, taskID int64, trafficID string) (bool, error)
+	// frontierSummaryFn 仅用于测试覆盖前沿加载。
+	frontierSummaryFn   func(int64) (*db.CoverageFrontierReport, error)
+	trafficProofChecker func(ctx context.Context, trafficID string) (bool, error)
 	// ownerNode is the exploration node that writes attach to: assets this run
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.

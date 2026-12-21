@@ -8,6 +8,7 @@ package enrich
 
 import (
 	"crypto/tls"
+	"github.com/Autumn-27/artex/egress"
 	"html"
 	"io"
 	"log"
@@ -107,7 +108,7 @@ func buildClient(proxy func() string) *http.Client {
 		}
 	}
 	return &http.Client{
-		Transport: tr,
+		Transport: egress.Dynamic("enrich", tr),
 		Timeout:   httpTimeout,
 		// cap redirects; keep them within scope by re-checking at probe time
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

@@ -112,6 +112,17 @@ type Engine struct {
 	paused     sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting   sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	dropCnt    sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
+	// BaaRai B5 budget runtime state.
+	budgets          sync.Map // taskID -> *agent.BudgetLedger
+	priceCacheMu     sync.Mutex
+	priceCacheGen    uint64
+	priceCacheAt     time.Time
+	priceCacheByName map[string]*db.LLMProfile
+	priceListFn      func() ([]*db.LLMProfile, error)
+	pendingCostMu    sync.Mutex
+	pendingCost      map[string][]pendingCostUsage
+	pendingCostCount atomic.Int64
+	unpricedWarned   sync.Map
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
@@ -1158,8 +1169,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.BeginLLMCall(t.ID)
 		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：规划轮给出本轮
 		// 未完成工作的分类（duplicate/irrelevant），停机前由引擎校验。
+		ledger, stop := e.budgetStop(ctx, t)
+		if stop {
+			return
+		}
 		proposal := new(agent.CompletionProposal)
-		met, reason, err := planner.Plan(agent.WithCompletionProposal(ectx, proposal), taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		plannerCtx := e.budgetRoundCtx(agent.WithCompletionProposal(ectx, proposal), t.ID, ledger, false)
+		met, reason, err := planner.Plan(plannerCtx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
@@ -1250,6 +1266,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot *workerLoopSlot) 
 			}
 			continue // 任务超时收尾中:不再领新意图(在跑的自行收尾,协调器等其 drain)
 		}
+		if e.budgetBlocksClaim(t.ID) {
+			if sleepCtx(ctx, 1000*time.Millisecond) {
+				return
+			}
+			continue
+		}
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
@@ -1298,6 +1320,13 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker
 // cannot observe quiescence between the LLM return and the final DB writes.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
 	hasChatMessage := message != ""
+	ledger, budgetErr := e.budgetFor(t.ID)
+	if budgetErr != nil {
+		if settleErr := transitionIntentState(t.Store, intent.ID, "running", "paused"); settleErr != nil {
+			log.Printf("[budget] task %s intent #%d: cannot persist pause: %v", t.ID, intent.ID, settleErr)
+		}
+		return true
+	}
 	if err := e.m.StartTaskRunSegment(t.ID); err != nil { // P10：累计实际运行时长
 		log.Printf("[runtime] task %s start segment failed: %v", t.ID, err)
 	}
@@ -1313,6 +1342,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// per-work child context so the planner's kill_work can stop just this work.
 	workCtx, workCancel := context.WithCancelCause(ectx)
+	workCtx, _ = e.budgetIntent(workCtx, t.ID, ledger)
 	e.registerWork(intent.ID, workCancel)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).

@@ -413,9 +413,17 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B3）：开启收官终验时
 	// 追加收官完成协议；关闭时提示词与移植前逐字节一致。
 	if CompletionReviewEnabled() {
-		return body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance
+		res := body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance + noiseProfileBlock()
+		if UntrustedBoundaryEnabled() {
+			res += untrustedDataRules + plannerPlatformVoiceRule
+		}
+		return res
 	}
-	return body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules
+	res := body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + noiseProfileBlock()
+	if UntrustedBoundaryEnabled() {
+		res += untrustedDataRules + plannerPlatformVoiceRule
+	}
+	return res
 }
 
 // Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B2 任务级提示词快照）：
@@ -425,9 +433,17 @@ func plannerSystemWithTaskPrompt(goal, dataDir, workDir, taskOverride string) st
 	if strings.TrimSpace(taskOverride) != "" {
 		if out, err := renderTmpl(taskOverride, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}); err == nil {
 			if CompletionReviewEnabled() {
-				return out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance
+				res := out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance + noiseProfileBlock()
+				if UntrustedBoundaryEnabled() {
+					res += untrustedDataRules + plannerPlatformVoiceRule
+				}
+				return res
 			}
-			return out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules
+			res := out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + noiseProfileBlock()
+			if UntrustedBoundaryEnabled() {
+				res += untrustedDataRules + plannerPlatformVoiceRule
+			}
+			return res
 		}
 	}
 	return plannerSystem(goal, dataDir, workDir)
@@ -535,16 +551,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithTaskPrompt(goal, displayDataDir, displayWorkDir, p.taskPromptOverride())
-	sysBody += noiseProfileBlock()
-	if CoverageLedgerEnabled() && tsx.ts != nil && tsx.taskID > 0 {
-		if entries, err := tsx.coverageEntries(); err == nil {
-			sysBody += CoverageLedgerBlock(entries)
-		}
-	}
-	if CoverageLedgerEnabled() && tsx.taskID > 0 && CoverageFrontierLister != nil {
-		if cells, err := CoverageFrontierLister(tsx.taskID); err == nil {
-			sysBody += CoverageFrontierBlock(cells)
-		}
+	if CoverageLedgerEnabled() {
+		sysBody += tsx.coverageLedgerBlock(false, newDataEnvelope())
 	}
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B1 审核闸门）：
 	// 开审核的任务必须显式送审：该指令在四级模板之后追加，保证 add_intent 直投

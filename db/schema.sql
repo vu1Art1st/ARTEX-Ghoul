@@ -2704,17 +2704,6 @@ DROP TRIGGER IF EXISTS trg_proxy_pool_upd ON proxy_pool;
 CREATE TRIGGER trg_proxy_pool_upd BEFORE UPDATE ON proxy_pool
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- ═══ BaaRai/ARTEX B4：覆盖台账（agent_reported 简化版；默认关闭 GHOUL_COVERAGE_LEDGER）═══
-CREATE TABLE IF NOT EXISTS coverage_ledger (
-    task_id    BIGINT NOT NULL,
-    risk_class TEXT NOT NULL,
-    outcome    TEXT NOT NULL,
-    note       TEXT NOT NULL DEFAULT '',
-    actor      TEXT NOT NULL DEFAULT '',
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (task_id, risk_class)
-);
-
 -- ═══ wpsec/ARTEX-Pro B4：任务运行时间窗口（默认 NULL=保持原行为；schema 只追加）═══
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window JSONB;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window_revision BIGINT NOT NULL DEFAULT 0;
@@ -2744,19 +2733,6 @@ DROP TRIGGER IF EXISTS trg_traffic_tamper_hooks_upd ON traffic_tamper_hooks;
 CREATE TRIGGER trg_traffic_tamper_hooks_upd BEFORE UPDATE ON traffic_tamper_hooks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- ═══ BaaRai B4 补齐：覆盖前沿（精简版）═══
-CREATE TABLE IF NOT EXISTS coverage_frontier (
-    task_id         BIGINT NOT NULL,
-    surface         TEXT NOT NULL,
-    risk_area       TEXT NOT NULL,
-    vector          TEXT NOT NULL DEFAULT '',
-    actor           TEXT NOT NULL DEFAULT '',
-    state           TEXT NOT NULL DEFAULT 'untested',
-    requires_device BOOLEAN NOT NULL DEFAULT false,
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (task_id, surface, risk_area, vector, actor)
-);
-
 ALTER TABLE traffic_tamper_hooks ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
 CREATE TABLE IF NOT EXISTS traffic_tamper_hook_versions (
     id         BIGSERIAL PRIMARY KEY,
@@ -2770,3 +2746,151 @@ CREATE TABLE IF NOT EXISTS traffic_tamper_hook_versions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE(hook_id, version)
 );
+
+-- ═══ BaaRai/ARTEX B4：完整覆盖台账/前沿（来源 db/schema.sql；schema 只追加）═══
+-- Coverage ledger (agent_reported layer, see db/coverage_ledger.go): what a worker
+-- examined, ruled out or left open, per (task, surface, risk_area, vector). One
+-- current row per key; every write is also appended to coverage_ledger_history. A
+-- risk class with no row is unexamined, never clean. Rows exist only for tasks with
+-- coverage_enabled.
+CREATE TABLE IF NOT EXISTS coverage_ledger (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    surface     TEXT NOT NULL,
+    risk_area   TEXT NOT NULL,  -- stored lower-case, matched against goal vulnclass
+    vector      TEXT NOT NULL DEFAULT '',
+    outcome     TEXT NOT NULL
+                CHECK (outcome IN ('reported','no_issue_found','ruled_out','not_applicable','needs_follow_up')),
+    evidence    TEXT NOT NULL DEFAULT '',
+    reason      TEXT NOT NULL DEFAULT '',
+    worker      TEXT NOT NULL DEFAULT '',
+    intent_id   BIGINT,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS coverage_ledger_history (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    surface     TEXT NOT NULL,
+    risk_area   TEXT NOT NULL,
+    vector      TEXT NOT NULL DEFAULT '',
+    outcome     TEXT NOT NULL,
+    evidence    TEXT NOT NULL DEFAULT '',
+    reason      TEXT NOT NULL DEFAULT '',
+    worker      TEXT NOT NULL DEFAULT '',
+    intent_id   BIGINT,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_history(task_id, id);
+-- Why the current run ended ('' = normal, 'budget' = run-budget wrap-up). Per run:
+-- written with the guarded terminal status, cleared when the task moves back to a
+-- non-terminal state (revive), so an earlier run's reason never marks a later one.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+-- Active-SLAM coverage mode and frontier columns (mirrors migrations 0030 and 0037).
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'goal';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_profile TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_risk_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_candidates_omitted BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger_history ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger_history ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS coverage_frontier (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    surface         TEXT NOT NULL,
+    risk_area       TEXT NOT NULL,
+    actor           TEXT NOT NULL DEFAULT '',
+    vector          TEXT NOT NULL DEFAULT '',
+    requires_device BOOLEAN NOT NULL DEFAULT FALSE,
+    state           TEXT NOT NULL DEFAULT 'untested',
+    asset_id        BIGINT,
+    intent_id       BIGINT,
+    evidence        TEXT NOT NULL DEFAULT '',
+    waiver_reason   TEXT NOT NULL DEFAULT '',
+    waived_by       TEXT NOT NULL DEFAULT '',
+    stagnation_count INTEGER NOT NULL DEFAULT 0,
+    last_stagnation_exchange_id TEXT NOT NULL DEFAULT '',
+    last_stagnation_at TIMESTAMPTZ,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS requires_device BOOLEAN NOT NULL DEFAULT FALSE;
+DO $$
+DECLARE c record;
+BEGIN
+    FOR c IN
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_frontier'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area', 'actor']
+    LOOP
+        EXECUTE format('ALTER TABLE coverage_frontier DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+    FOR c IN
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_ledger'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area']
+    LOOP
+        EXECUTE format('ALTER TABLE coverage_ledger DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+END $$;
+-- ═══ BaaRai B4 旧精简表升级（幂等；旧 compact 表无数据风险但保留行）═══
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='coverage_ledger' AND column_name='risk_class') THEN
+        BEGIN
+            ALTER TABLE coverage_ledger DROP CONSTRAINT IF EXISTS coverage_ledger_pkey;
+        EXCEPTION WHEN others THEN NULL;
+        END;
+        ALTER TABLE coverage_ledger DROP COLUMN IF EXISTS risk_class;
+    END IF;
+END $$;
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS id BIGSERIAL;
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS surface TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS risk_area TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS evidence TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS worker TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS intent_id BIGINT;
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS id BIGSERIAL;
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS asset_id BIGINT;
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS intent_id BIGINT;
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS evidence TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS waiver_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS waived_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS stagnation_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS last_stagnation_exchange_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS last_stagnation_at TIMESTAMPTZ;
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);
+
+CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
+CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
+CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);
+CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);
+
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_input_per_m DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_output_per_m DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_read_per_m DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_write_per_m DOUBLE PRECISION NOT NULL DEFAULT 0;

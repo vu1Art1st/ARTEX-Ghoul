@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/permission"
@@ -469,6 +470,7 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	if tr := s.httpProxyTransport(spec); tr != nil {
 		client.Transport = tr
 	}
+	client.Transport = egress.Current().Transport("http-tool", client.Transport)
 	resp, err := client.Do(req)
 	if err != nil {
 		return actool.Errorf("请求失败: " + err.Error()), nil

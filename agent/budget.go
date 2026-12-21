@@ -239,26 +239,15 @@ func FormatCostMicros(micros int64) string {
 // ARTEX_INTENT_BUDGET_USD as fallback aliases when *_COST is unset).
 // Unset, 0, or invalid = Unlimited.
 func BudgetsFromEnv() (task, intent Budget) {
-	env := func(k string) int64 {
-		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
-		return n
-	}
-	envCost := func(primary, alias string) int64 {
-		v := strings.TrimSpace(os.Getenv(primary))
-		if v == "" {
-			v = strings.TrimSpace(os.Getenv(alias))
-		}
-		return parseCostMicros(v)
-	}
 	return NewBudgetWithCost(
-			env("ARTEX_TASK_BUDGET_TOKENS"),
-			env("ARTEX_TASK_BUDGET_TURNS"),
-			envCost("ARTEX_TASK_BUDGET_COST", "ARTEX_TASK_BUDGET_USD"),
+			envCompat("TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TOKENS"),
+			envCompat("TASK_BUDGET_TURNS", "ARTEX_TASK_BUDGET_TURNS"),
+			envCostCompat("TASK_BUDGET_COST", "ARTEX_TASK_BUDGET_COST", "GHOUL_TASK_BUDGET_USD", "ARTEX_TASK_BUDGET_USD"),
 		),
 		NewBudgetWithCost(
-			env("ARTEX_INTENT_BUDGET_TOKENS"),
-			env("ARTEX_INTENT_BUDGET_TURNS"),
-			envCost("ARTEX_INTENT_BUDGET_COST", "ARTEX_INTENT_BUDGET_USD"),
+			envCompat("INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TOKENS"),
+			envCompat("INTENT_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TURNS"),
+			envCostCompat("INTENT_BUDGET_COST", "ARTEX_INTENT_BUDGET_COST", "GHOUL_INTENT_BUDGET_USD", "ARTEX_INTENT_BUDGET_USD"),
 		)
 }
 
@@ -799,4 +788,33 @@ func (w *Worker) turnCap(ctx context.Context) int {
 		return c
 	}
 	return w.maxTurns
+}
+
+func envCompat(suffix, legacy string) int64 {
+	v := strings.TrimSpace(os.Getenv("GHOUL_" + suffix))
+	if v == "" {
+		v = strings.TrimSpace(os.Getenv(legacy))
+	}
+	n, _ := strconv.ParseInt(v, 10, 64)
+	return n
+}
+
+func envCostCompat(suffix, legacy, ghUsd, artUsd string) int64 {
+	v := strings.TrimSpace(os.Getenv("GHOUL_" + suffix))
+	if v == "" {
+		v = strings.TrimSpace(os.Getenv(legacy))
+	}
+	if v == "" {
+		v = strings.TrimSpace(os.Getenv("GHOUL_" + suffix))
+	}
+	if v == "" {
+		v = strings.TrimSpace(os.Getenv(legacy))
+	}
+	if v == "" {
+		v = strings.TrimSpace(os.Getenv(ghUsd))
+	}
+	if v == "" {
+		v = strings.TrimSpace(os.Getenv(artUsd))
+	}
+	return parseCostMicros(v)
 }

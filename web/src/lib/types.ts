@@ -1391,6 +1391,7 @@ export interface Settings {
   proxy_check_url?: string;
   proxy_check_url_set?: boolean;
   traffic_retention_days?: number;
+  noise_profile?: string;
   task_artifacts_enabled?: boolean;
   artifact_preview_enabled?: boolean;
   vision_enabled?: boolean;

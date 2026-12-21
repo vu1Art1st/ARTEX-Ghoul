@@ -30,6 +30,27 @@ func WithTaskID(ctx context.Context, taskID string) context.Context {
 }
 
 // TaskIDFrom returns the explicit task registry id attached by the task runtime.
+type usageSinkKey struct{}
+type profileUsageSinkKey struct{}
+
+// WithUsageSink attaches a callback receiving each metered call's usage.
+func WithUsageSink(ctx context.Context, sink func(llm.Usage)) context.Context {
+	return context.WithValue(ctx, usageSinkKey{}, sink)
+}
+
+// WithProfileUsageSink receives the profile name and usage of each metered call.
+func WithProfileUsageSink(ctx context.Context, sink func(string, llm.Usage)) context.Context {
+	return context.WithValue(ctx, profileUsageSinkKey{}, sink)
+}
+func reportUsageSinks(ctx context.Context, profile string, u llm.Usage) {
+	if sink, _ := ctx.Value(usageSinkKey{}).(func(llm.Usage)); sink != nil {
+		sink(u)
+	}
+	if sink, _ := ctx.Value(profileUsageSinkKey{}).(func(string, llm.Usage)); sink != nil {
+		sink(profile, u)
+	}
+}
+
 func TaskIDFrom(ctx context.Context) string {
 	if ctx == nil {
 		return ""
@@ -167,7 +188,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
 				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
@@ -245,7 +266,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	if err != nil {
 		status = "error"
 	}
-	r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 	if recordBodies {
 		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
@@ -264,7 +285,8 @@ func thinkingText(msg llm.Message) string {
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
 // zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+	reportUsageSinks(ctx, r.prof, usage)
 	if r.pg == nil {
 		return
 	}

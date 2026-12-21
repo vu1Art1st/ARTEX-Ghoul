@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/egress"
 	"io"
 	"net/http"
 	"net/url"
@@ -61,7 +62,7 @@ func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 			}
 		}
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: egress.Dynamic("webfetch", tr)}
 }
 
 // proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy

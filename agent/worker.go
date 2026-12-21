@@ -387,7 +387,11 @@ func workerSystemWithTaskPrompt(proxyAddr, caCert, dataDir, runDir string, intra
 			if intranet {
 				tail = workerIntranetRules
 			}
-			return out + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + HostEnvironmentNote(dataDir) + chainskel.WorkerMetaRules + workerAntiTrapRules + tail
+			out2 := out + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + HostEnvironmentNote(dataDir) + chainskel.WorkerMetaRules + workerAntiTrapRules + tail + noiseProfileBlock()
+			if UntrustedBoundaryEnabled() {
+				out2 += untrustedContentTail(out)
+			}
+			return out2
 		}
 	}
 	return workerSystem(proxyAddr, caCert, dataDir, runDir, intranet)
@@ -406,7 +410,11 @@ func workerSystem(proxyAddr, caCert, dataDir, runDir string, intranet bool) stri
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + HostEnvironmentNote(dataDir) + chainskel.WorkerMetaRules + workerAntiTrapRules + tail
+	out := body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + HostEnvironmentNote(dataDir) + chainskel.WorkerMetaRules + workerAntiTrapRules + tail + noiseProfileBlock()
+	if UntrustedBoundaryEnabled() {
+		out += untrustedContentTail(body)
+	}
+	return out
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
@@ -541,7 +549,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
 	sysBody := workerSystemWithTaskPrompt(runProxyAddr, runProxyCACert, displayDataDir, displayRunDir, w.intranetForTask(taskID), w.taskPromptOverride())
-	sysBody += noiseProfileBlock()
 	if TaskArtifactsEnabled() {
 		sysBody += artifactGuidance
 	}
