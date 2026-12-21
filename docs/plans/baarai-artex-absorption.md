@@ -347,3 +347,5 @@
 - B4 已实现精简覆盖台账：`coverage_ledger` 表/`RecordCoverage`/`ListCoverage`、`record_coverage` 工具、planner 注入块、`/api/tasks/{id}/coverage-ledger`、`coverage_ledger_enabled` 默认关闭；未移植源完整 frontier/风险别名/报告覆盖章节。
 - B5 仅完成实验开关接入（noise/untrusted/anti-poll 默认关闭 + 设置页可视开关）；源 `egress` 噪声治理、`data_envelope` 不可信输出封套、`antipoll`/`budget` 运行时逻辑尚未移植。
 - 流量改写立项：已移植 `traffic/rewrite` 引擎、`exchange_rewrites` 表、捕获请求/响应改写与 trace 持久化、`Rewritten` 过滤/`RewriteInfo`/`RewriteStats`、`traffic_rewrite_enabled` 开关与 `/api/traffic/rewrite-rules` API；未移植源 `traffic_hooks`/tamper hook 完整管理面。
+
+- B4/B5 阶段靶场回归（Planner/工具变更）：`bench smoke --tag b4b5` **5/5 passed**（4 normal + 1 restart，run files `bench/runs/20261221-16*-b4b5-*.json`）。

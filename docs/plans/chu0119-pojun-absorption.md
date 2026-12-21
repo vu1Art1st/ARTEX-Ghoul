@@ -319,3 +319,5 @@
 - B4 已移植 `docpreview/`、`server/artifact_preview.go`、`server/artifact_data_preview.go`、`server/artifact_autobind.go` 并恢复 `artifacts.go` 预览 hook；预览/数据预览/auto-bind 路由按 `artifact_preview_enabled`（默认 off）门禁；未引入前端画廊/数据预览 UI 与维护命令。
 - B5 已移植 `agent/vision.go`、`agent/tools_image.go`，新增 `Config.Vision`/`VisionGuard`、norma image block 与 OpenAI `image_url` 编码、`view_image` 按 `vision_enabled`（默认 off）注册、worker 视觉门禁；证据卡/图片缩放前端未移植。
 - 设置页新增实验功能开关（`task_artifacts_enabled`/`artifact_preview_enabled`/`vision_enabled`/覆盖台账/噪声/边界/anti-poll/流量改写，全部默认关闭，env 优先）。
+
+- B4/B5 阶段靶场回归（Planner/工具变更）：`bench smoke --tag b4b5` **5/5 passed**（4 normal + 1 restart，run files `bench/runs/20261221-16*-b4b5-*.json`）。
