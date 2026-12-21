@@ -92,9 +92,9 @@ type Task struct {
 	reviewBusy   atomic.Bool
 	reviewMu     sync.Mutex
 	reviewCancel context.CancelFunc
-	notify              chan struct{}
-	lifecycleMu         sync.RWMutex
-	llmMu               sync.RWMutex
+	notify       chan struct{}
+	lifecycleMu  sync.RWMutex
+	llmMu        sync.RWMutex
 
 	// pendingTriggers accumulates the concrete changes (worker done / finding) that
 	// fired planning rounds since the last one consumed them. The debounce coalesces
@@ -301,8 +301,10 @@ type Manager struct {
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
 	globalProxy string
-	proxyPool   []string
-	proxySeq    atomic.Uint64
+	// globalProxyMu serializes global-proxy writes (managed proxy pool + manual).
+	globalProxyMu sync.Mutex
+	proxyPool     []string
+	proxySeq      atomic.Uint64
 }
 
 // Settings keys the UI toggles at runtime.
@@ -874,7 +876,9 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 			return err
 		}
 	}
-	if err := m.pg.SetSetting(settingGlobalProxy, raw); err != nil {
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
+	if err := m.pg.SetManualGlobalProxy(raw); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -1037,14 +1041,14 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
-		CoverageEnabled:  pt.CoverageEnabled,
-		WorkerCount:      pt.WorkerCount,
-		ReviewEnabled:    pt.ReviewEnabled,
-		ReviewAuto:       pt.ReviewAuto,
+		CoverageEnabled:       pt.CoverageEnabled,
+		WorkerCount:           pt.WorkerCount,
+		ReviewEnabled:         pt.ReviewEnabled,
+		ReviewAuto:            pt.ReviewAuto,
 		PlannerPromptOverride: pt.PlannerPromptOverride,
 		WorkerPromptOverride:  pt.WorkerPromptOverride,
 		PreAgent:              pt.PreAgent,
-		ActiveRunSeconds: pt.ActiveRunSeconds, RunSegmentStartedAt: unixOrZero(pt.RunSegmentStartedAt),
+		ActiveRunSeconds:      pt.ActiveRunSeconds, RunSegmentStartedAt: unixOrZero(pt.RunSegmentStartedAt),
 		NoResultSeconds: pt.NoResultSeconds, NoResultMinFindings: pt.NoResultMinFindings, NoResultMinSeverity: pt.NoResultMinSeverity,
 		NoResultBaseSeconds: pt.NoResultBaseSeconds, NoResultCheckedAt: unixOrZero(pt.NoResultCheckedAt), StopReason: pt.StopReason,
 		FirstRunAt: unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),

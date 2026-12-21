@@ -1352,6 +1352,9 @@ export interface Settings {
   // 全局出口代理(http/https/socks5，可带 user:pass)，所有目标流量走它。开启流量捕获时作为
   // MITM 上游；关闭捕获时直接注入 agent 的 bash/WebFetch。空=直连。
   global_proxy?: string;
+  global_proxy_pool_entry?: { id: number; label: string } | null;
+  proxy_check_url?: string;
+  proxy_check_url_set?: boolean;
   traffic_retention_days?: number;
   egress_proxy_pool?: string[];
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
@@ -1383,6 +1386,21 @@ export interface Settings {
   notify_enabled?: boolean; // 推送总开关，默认开；用于维护期一键止血
   notify_public_base_url?: string; // 漏洞详情回链的外部访问地址；空=消息不带回链
   notify_digest_interval_min?: number; // 汇总模式周期（分钟），默认 30
+}
+
+export interface ProxyPoolEntry {
+  id: number;
+  label: string;
+  address: string;
+  address_set: boolean;
+  enabled: boolean;
+  active: boolean;
+  egress_ip: string | null;
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  created_at: string;
+  updated_at: string;
+  check?: { ok: boolean; mode?: string; handshake?: string; egress_ip?: string; error?: string };
 }
 
 // ---- 漏洞 IM 推送 ----

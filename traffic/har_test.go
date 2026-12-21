@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -841,44 +840,4 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1700000000, host, "GET", "/"+id, "https://"+
 	if meta.Exported != 1 || len(doc.Log.Entries) != 1 || !strings.Contains(doc.Log.Entries[0].Request.URL, lastHost) {
 		t.Fatalf("ExportHAR = (%+v, %+v), want 1 entry for %s", meta, doc.Log.Entries, lastHost)
 	}
-}
-
-// Test-only storage helper mirroring the recorder's insert path without the
-// removed exchange_rewrites feature (Ported from BaaRai/ARTEX@95c5cea traffic/external.go).
-func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody) error {
-	tx, err := t.db.Begin()
-	if err != nil {
-		return fmt.Errorf("beginning transaction: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen)
-	if err != nil {
-		return fmt.Errorf("writing index: %w", err)
-	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("fetching rowid: %w", err)
-	}
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
-VALUES(?,?,?,?,?,?,?)`,
-		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		return fmt.Errorf("writing body: %w", err)
-	}
-	for _, h := range []string{reqB.hash, respB.hash} {
-		if h == "" {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			return fmt.Errorf("registering blob reference: %w", err)
-		}
-	}
-	if t.fts {
-		idx := strings.Join([]string{rawURL, reqHead, reqB.index, respHead, respB.index}, "\n")
-		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			return fmt.Errorf("writing full-text index: %w", err)
-		}
-	}
-	return tx.Commit()
 }
