@@ -118,7 +118,7 @@
 | --- | --- | --- | --- |
 | **B1 ✅** | Finding 证明强度/核验字段 + md-zip 离线校验命令 | `go build ./db ./agent ./server ./report ./cmd/ghoul-evidence-verify`；`go vet`；`db`/`report` 用例；隔离测试库；冒烟 findings API 与导出校验 | 关闭/移除新增路由与命令；新增列可保留但不再写入，不删既有列 |
 | **B2 ✅** | HAR 导入导出 + 流量保留清理 + task_id 过滤 | `go build ./traffic ./server`；`traffic` HAR/保留测试；隔离库 API 冒烟；`go vet` | 关闭新增 UI/路由；`traffic_retention_days=0` 恢复永久保留；不改录制主流程 |
-| **B3** | 受管代理池（CRUD/激活/健康检查） | `go build ./db ./server`；代理池 db/server 测试；隔离库 API 冒烟；现有 `global_proxy`/`egress_proxy_pool` 回归 | 停用受管表/路由，保留原全局代理字段读取；无默认激活项 |
+| **B3 ✅** | 受管代理池（CRUD/激活/健康检查） | `go build ./db ./server`；代理池 db/server 测试；隔离库 API 冒烟；现有 `global_proxy`/`egress_proxy_pool` 回归 | 停用受管表/路由，保留原全局代理字段读取；无默认激活项 |
 | **B4** | 覆盖台账/前沿/`record_coverage`（默认 off）+ 报告覆盖章节 | `go build ./agent ./db ./server ./report`；关闭态工具/提示词不变测试；开启态箱测；隔离库；`go vet` | 关闭 `GHOUL_COVERAGE_LEDGER` 即回到现状；新增表保留 |
 | **B5** | 噪声治理 + untrusted boundary + anti-poll/预算增强（均默认关闭） | 各开关关闭态回归；开启态单测；`go build ./...` 受影响包；`go vet` | 关闭对应环境开关；不引入新依赖/不改默认模型输出 |
 | **B6** | 多 Provider worker 轮转（`llm_rotate` 默认 false） | `go build ./server ./db`；轮转并发/持久化测试；现有 worker_pool/LLM 链回归；隔离库 + 冒烟 | 去掉 API 字段/默认 false；旧任务行为不变 |
@@ -313,3 +313,31 @@
 - 源 `traffic/har.go` 依赖的 `insertExchange` 在测试中以测试专用 helper 保留（生产用当前 `record`/HAR 自己的 `insertHARExchange` 路径）；HAR 导出头保持源 `X-ARTEX-HAR-*` 兼容命名。
 - 流量保留默认 `traffic_retention_days=0`（永久保留），与当前行为一致；仅显式设置后启动/每小时/手动清理。
 - 前端 HAR/保留 UI 为满足计划的追加控件；未复制源侧完整国际化/设置页 reducer 结构。
+
+### B3 — 受管代理池（CRUD/激活/健康检查）✅ 已完成（含 B2 偏差自动修正）
+
+**改了什么**
+
+- 新增 `db/proxy_pool.go`（`NormalizeProxyAddress`/CRUD/激活/手动覆盖反激活/健康检查结果/当前激活项）与 `db/proxy_pool_b3_test.go`；`db/schema.sql` 追加 `proxy_pool` 表/索引/触发器。地址使用当前 AES-GCM（`gcm1:` 格式，从 master key 派生 `artex/proxy-pool/v1` 子密钥）加密存储并保存 HMAC 地址哈希；`db.InitProxyPoolKey` 在 `server.New` 中使用 JWT master key 初始化。
+- 新增 `server/proxy_pool.go`（列表/新增/编辑/删除/激活/健康检查路由处理、地址掩码、`globalProxyView`、`applyGlobalProxy`/Manager 激活与更新方法）、`server/proxy_check.go`（HTTP/HTTPS/SOCKS5 探测、可选 echo URL 出口 IP、超时/取消/in-flight 去重、结果写回）；`server/server.go` 追加 `/api/proxy-pool*` 路由并接入 `/api/settings`（`global_proxy` 掩码回显、`global_proxy_pool_entry`、`proxy_check_url` 掩码/校验/保存，`keepIfMasked` 兼容回显占位符）；`Manager.SetGlobalProxy` 改为原子写入手动全局代理并反激活受管项；`server/proxy_check_api_b3_test.go`/`proxy_pool_b3_test.go`/`proxy_check_b3_test.go` 移植源测试。
+- 前端：`web/src/lib/types.ts` 增加 `ProxyPoolEntry` 与 settings 字段；`web/src/lib/api.ts` 增加 proxy-pool CRUD/激活/检查方法；系统设置页增加「受管代理池」卡片（添加/激活/检查/删除、地址掩码显示）。
+- **B2 偏差自动修正**：`server/traffic_har.go`/`server/server.go` 补齐 `company` 主机过滤（列表与 HAR 导出共用 `companyHosts`，无资产公司返回空集）；新增 `traffic/external.go` 与 `server/traffic_ingest.go` 补齐 `POST /api/traffic/ingest` 和 `RecordExternal`（不写 rewrite 表）；`traffic/har_test.go` 移除测试专用 `insertExchange` 改用生产 helper；新增 `server/traffic_b3_test.go`。`task_id` 查询参数继续映射当前 `OwnerTaskID`（sandbox 任务归属语义）；当前仓库不存在 `exchange_rewrites`/rewrite 子系统，因此 `rewritten` 过滤不适用（无该能力可回退，源兼容字段不伪造）。
+
+**证据**
+
+| 命令/检查 | 结果 |
+| --- | --- |
+| `go build ./db ./server`、`go vet ./db ./agent ./server ./traffic ./tools/report-eval` | 通过 |
+| `go test ./db -run 'TestNormalizeProxyAddress|TestProxyPool' -count=1` | `ok 2.329s` |
+| `go test ./server -run 'TestProxyPool|TestProxyCheck|TestBurp' -count=1` | `ok 4.140s` |
+| `go test ./server -run TestTrafficCompanyFilterAndIngest -count=1` | `ok` |
+| 全量 `go test ./db ./agent ./traffic ./tools/report-eval ./server -count=1`（`ghoul_test_b3_final`） | 全部 `ok`（db 62.144s、agent 9.419s、traffic 63.193s、server 103.131s） |
+| `cd web && pnpm exec tsc --noEmit && pnpm build:static` | 通过 |
+| 冒烟：`.cache/smoke-b3/ghoul ...` | health/auth=200、未认证 `/api/proxy-pool`=401、无 panic/fatal |
+
+**偏差/说明**
+
+- 源侧 `db/secrets.go` 的全局密钥轮换/多列密钥校验基础设施不在当前仓库；本批只对 `proxy_pool.address` 使用当前 AES-GCM 派生密钥加密，`global_proxy` 仍按当前 settings 明文存储以保留兼容读取；`InitProxyPoolKey` 在 `Server.New` 调用，直接构造 `&Server{}`/`&Manager{}` 的测试需先初始化（db 测试 helper 已初始化）。
+- 源侧 `proxy_check` 的 noise governor/egress 节流依赖 B5 的 egress 包，本批直接调用 `probeProxy` 并保留单条 in-flight 去重、超时与取消语义。
+- `proxy_check_url` 设置校验/掩码保存已接入；`proxy_pool` 路由默认无激活项，创建不会改变全局代理，激活需显式 POST。
+- B3 未启动靶场（代理池/流量工具为非渗透平台能力，按用户“靶场按需启动”执行）。

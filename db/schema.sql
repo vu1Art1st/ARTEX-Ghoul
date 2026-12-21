@@ -2675,3 +2675,24 @@ CREATE TABLE IF NOT EXISTS task_artifacts (
 );
 CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id);
 CREATE INDEX IF NOT EXISTS idx_task_artifacts_finding ON task_artifacts(finding_id);
+
+-- ═══ BaaRai/ARTEX B3：受管代理池（BaaRai db/migrations/0028_proxy_pool.sql；schema 只追加）═══
+CREATE TABLE IF NOT EXISTS proxy_pool (
+    id            BIGSERIAL PRIMARY KEY,
+    label         TEXT NOT NULL CHECK (length(btrim(label)) > 0),
+    address       TEXT NOT NULL,
+    address_hash  TEXT NOT NULL,
+    enabled       BOOLEAN NOT NULL DEFAULT true,
+    active        BOOLEAN NOT NULL DEFAULT false,
+    egress_ip     TEXT,
+    last_check_at TIMESTAMPTZ,
+    last_check_ok BOOLEAN,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT proxy_pool_address_hash_key UNIQUE (address_hash),
+    CONSTRAINT proxy_pool_active_enabled CHECK (NOT active OR enabled)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS proxy_pool_one_active ON proxy_pool ((true)) WHERE active;
+DROP TRIGGER IF EXISTS trg_proxy_pool_upd ON proxy_pool;
+CREATE TRIGGER trg_proxy_pool_upd BEFORE UPDATE ON proxy_pool
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();

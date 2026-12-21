@@ -87,6 +87,7 @@ import type {
   JudgeUsage,
   LLMPoolStatus,
   LLMProfile,
+  ProxyPoolEntry,
   LLMRecordDetail,
   LLMRecordItem,
   LLMRetryOverride,
@@ -1235,6 +1236,15 @@ export const api = {
   setBasicAuthSettings: (settings: { enabled: boolean; username: string; password: string }) =>
     put<{ enabled: boolean; username: string; password_set: boolean }>("/settings/basic-auth", settings),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
+  // BaaRai B3：受管代理池（管理 API；激活需显式操作）。
+  proxyPoolList: () => get<{ entries: ProxyPoolEntry[] }>(`/proxy-pool`),
+  proxyPoolCreate: (payload: { label: string; address: string; enabled?: boolean }) =>
+    post<ProxyPoolEntry>(`/proxy-pool`, payload),
+  proxyPoolUpdate: (id: number, payload: { label?: string; address?: string; enabled?: boolean }) =>
+    patch<ProxyPoolEntry>(`/proxy-pool/${id}`, payload),
+  proxyPoolDelete: (id: number) => del<{ deleted: number }>(`/proxy-pool/${id}`),
+  proxyPoolActivate: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/activate`),
+  proxyPoolCheck: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/check`),
   testProxy: (patch: { proxy?: string; probe_url?: string }) =>
     post<{ ok: boolean; exit_ip?: string; latency_ms: number; error?: string; via_proxy: boolean }>(
       "/settings/proxy/test",

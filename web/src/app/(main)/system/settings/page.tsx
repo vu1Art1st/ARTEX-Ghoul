@@ -23,7 +23,7 @@ import { WorkerModelPool } from "@/components/worker-model-pool";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import type { LLMProfile, Settings } from "@/lib/types";
+import type { LLMProfile, ProxyPoolEntry, Settings } from "@/lib/types";
 
 import { BackupCard } from "./_components/backup-card";
 import { McpServerCard } from "./_components/mcp-server-card";
@@ -36,6 +36,10 @@ export default function SystemSettingsPage() {
   const [retentionDaysInput, setRetentionDaysInput] = React.useState("0");
   const [savingRetention, setSavingRetention] = React.useState(false);
   const [pruningRetention, setPruningRetention] = React.useState(false);
+  const [proxyPoolEntries, setProxyPoolEntries] = React.useState<ProxyPoolEntry[]>([]);
+  const [proxyPoolLabel, setProxyPoolLabel] = React.useState("");
+  const [proxyPoolAddress, setProxyPoolAddress] = React.useState("");
+  const [proxyPoolBusy, setProxyPoolBusy] = React.useState(false);
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
   const [findingAutoMerge, setFindingAutoMerge] = React.useState(false);
   // Ported from RuoJi6/ARTEX@c556195: 运行期行为开关（默认开）。改动即时生效。
@@ -204,7 +208,34 @@ export default function SystemSettingsPage() {
       .then(setLLMProfiles)
       .catch(() => toast.error("加载 LLM 配置失败，请刷新后重试"))
       .finally(() => setProfilesLoading(false));
+    api.proxyPoolList().then((r) => setProxyPoolEntries(r.entries ?? [])).catch(() => undefined);
   }, [apply]);
+
+  const refreshProxyPool = () => api.proxyPoolList().then((r) => setProxyPoolEntries(r.entries ?? [])).catch(() => undefined);
+  const runPoolAction = (fn: () => Promise<unknown>, ok: string) => {
+    setProxyPoolBusy(true);
+    fn()
+      .then(() => { toast.success(ok); return refreshProxyPool(); })
+      .catch((e) => toast.error((e as Error).message))
+      .finally(() => setProxyPoolBusy(false));
+  };
+  const createProxyPoolEntry = () => {
+    const label = proxyPoolLabel.trim();
+    const address = proxyPoolAddress.trim();
+    if (!label || !address) return;
+    setProxyPoolBusy(true);
+    api.proxyPoolCreate({ label, address })
+      .then(() => { setProxyPoolLabel(""); setProxyPoolAddress(""); toast.success("已添加代理池条目"); return refreshProxyPool(); })
+      .catch((e) => toast.error((e as Error).message))
+      .finally(() => setProxyPoolBusy(false));
+  };
+  const activateProxyPoolEntry = (id: number) => {
+    setProxyPoolBusy(true);
+    api.proxyPoolActivate(id)
+      .then(() => { toast.success("已激活代理池条目"); return Promise.all([refreshProxyPool(), api.settings().then(apply)]); })
+      .catch((e) => toast.error((e as Error).message))
+      .finally(() => setProxyPoolBusy(false));
+  };
 
   const toggleTraffic = (v: boolean) => {
     setTrafficCapture(v); // optimistic
@@ -520,6 +551,52 @@ export default function SystemSettingsPage() {
             <Button size="sm" variant="outline" disabled={pruningRetention || !loaded} onClick={pruneRetention}>
               {pruningRetention ? "清理中…" : "立即清理"}
             </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <RadioTowerIcon className="size-4" />
+              受管代理池
+            </CardTitle>
+            <CardDescription>
+              保存候选代理并显式激活为全局出口代理；地址只以掩码回显。手动设置全局代理会自动取消激活。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="proxy-pool-label" className="text-xs text-muted-foreground">名称</Label>
+                <Input id="proxy-pool-label" value={proxyPoolLabel} onChange={(e) => setProxyPoolLabel(e.target.value)} className="h-8 w-36" placeholder="备用代理" />
+              </div>
+              <div className="flex flex-1 flex-col gap-1">
+                <Label htmlFor="proxy-pool-address" className="text-xs text-muted-foreground">地址</Label>
+                <Input id="proxy-pool-address" value={proxyPoolAddress} onChange={(e) => setProxyPoolAddress(e.target.value)} className="h-8" placeholder="http://user:pass@host:port" />
+              </div>
+              <Button size="sm" disabled={proxyPoolBusy || !proxyPoolLabel.trim() || !proxyPoolAddress.trim()} onClick={createProxyPoolEntry}>
+                添加
+              </Button>
+            </div>
+            {proxyPoolEntries.length === 0 ? (
+              <p className="text-muted-foreground text-xs">暂无受管代理条目。</p>
+            ) : (
+              <div className="space-y-2">
+                {proxyPoolEntries.map((entry) => (
+                  <div key={entry.id} className="flex flex-wrap items-center gap-2 rounded border p-2 text-xs">
+                    <span className="font-medium">{entry.label}</span>
+                    <span className="text-muted-foreground">{entry.active ? "已激活" : entry.enabled ? "启用" : "停用"}</span>
+                    <span className="font-mono text-muted-foreground">{entry.address}</span>
+                    {entry.egress_ip ? <span>出口 IP：{entry.egress_ip}</span> : null}
+                    <div className="ml-auto flex gap-1">
+                      <Button size="sm" variant="outline" disabled={proxyPoolBusy || entry.active || !entry.enabled} onClick={() => activateProxyPoolEntry(entry.id)}>激活</Button>
+                      <Button size="sm" variant="outline" disabled={proxyPoolBusy} onClick={() => runPoolAction(() => api.proxyPoolCheck(entry.id), "检查完成")}>检查</Button>
+                      <Button size="sm" variant="outline" disabled={proxyPoolBusy || entry.active} onClick={() => runPoolAction(() => api.proxyPoolDelete(entry.id), "已删除")}>删除</Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
 

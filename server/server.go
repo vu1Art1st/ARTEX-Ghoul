@@ -1,11 +1,11 @@
 package server
 
 import (
-	"github.com/Autumn-27/artex/xlog"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/xlog"
 	"io"
 	"log"
 	"net"
@@ -85,6 +85,9 @@ type Server struct {
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
+
+	// BaaRai B3：代理池健康检查 in-flight 去重。
+	proxyChecks sync.Map
 
 	// ssJobMu bounds ScopeSentry background sync concurrency and resume ownership.
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go.
@@ -198,6 +201,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
+	}
+	if err := db.InitProxyPoolKey(key); err != nil {
+		log.Printf("[proxy-pool] encryption key init failed: %v", err)
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
@@ -350,7 +356,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if completionReviewEnabled() {
 			s.seedCompletionTools()
 		}
-		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
+		seedPrompts(m.pg) // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
 		// Ported from IcebergN2026/artex-ld@f89a374 server/assembly.go（B2）：
 		// 内置模板库（planner/worker 默认+五领域）与六场景分类预设的幂等播种。
 		seedPromptTemplateLibrary(m.pg)
@@ -1080,6 +1086,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("POST /api/gc", s.gc)
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)
+	mux.HandleFunc("POST /api/traffic/ingest", s.ingestTraffic)
 	mux.HandleFunc("POST /api/traffic/import/har", s.importTrafficHAR)
 	mux.HandleFunc("GET /api/traffic/export/har", s.exportTrafficHAR)
 	mux.HandleFunc("POST /api/traffic/retention/run", s.pruneTrafficRetention)
@@ -1120,6 +1127,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/internal/gateway/events", s.postGatewayEvents)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	// BaaRai B3：受管代理池（默认无条目；激活需显式操作）。
+	mux.HandleFunc("GET /api/proxy-pool", s.proxyPoolList)
+	mux.HandleFunc("POST /api/proxy-pool", s.proxyPoolCreate)
+	mux.HandleFunc("PATCH /api/proxy-pool/{id}", s.proxyPoolUpdate)
+	mux.HandleFunc("DELETE /api/proxy-pool/{id}", s.proxyPoolDelete)
+	mux.HandleFunc("POST /api/proxy-pool/{id}/activate", s.proxyPoolActivate)
+	mux.HandleFunc("POST /api/proxy-pool/{id}/check", s.proxyPoolCheck)
 	mux.HandleFunc("POST /api/settings/proxy/test", s.proxyTest)
 	// 漏洞 IM 推送。渠道是「多实例 + 各自过滤规则」的资源，因此独立成一组
 	// REST 接口，而不是塞进扁平的 /api/settings 键值里。
@@ -2273,11 +2287,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
 		NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity,
-		ReviewEnabled:   reviewEnabled,
-		PlannerPrompt:   plannerPrompt,
-		WorkerPrompt:    workerPrompt,
-		WorkerCount:     req.WorkerCount,
-		PreAgent:        req.PreAgent,
+		ReviewEnabled: reviewEnabled,
+		PlannerPrompt: plannerPrompt,
+		WorkerPrompt:  workerPrompt,
+		WorkerCount:   req.WorkerCount,
+		PreAgent:      req.PreAgent,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -4112,6 +4126,10 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if err := s.applyTrafficCompanyFilter(&pq, q); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	ex, matched, _ := tr.Page(pq, page, size)
 	count, _ := tr.Count() // global total, for the stat card
 	writeJSON(w, 200, map[string]any{
@@ -4278,6 +4296,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, proxy := s.m.WebSearch()
+	globalProxy, poolEntry := s.globalProxyView()
+	proxyCheckURL, _, _ := s.m.pg.GetSetting(settingProxyCheckURL)
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	concOn, concLimit := s.m.ConcurrencyLimit()
 	if concLimit == 0 {
@@ -4294,7 +4314,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"brave_key_set":              strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":             strings.TrimSpace(tavilyKey) != "",
 		"web_search_proxy":           proxy,                       // 独立出口代理(http/https/socks5)，空=直连
-		"global_proxy":               s.m.GlobalProxy(),           // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
+		"global_proxy":               maskedSecret(globalProxy),   // 全局出口代理；掩码回显（保留旧字段读兼容）
+		"global_proxy_pool_entry":    poolEntry,                   // 激活的受管代理池条目 {id,label}，null=手动/未激活
+		"proxy_check_url":            maskedSecret(proxyCheckURL), // 代理健康检查 echo URL；掩码回显
+		"proxy_check_url_set":        strings.TrimSpace(proxyCheckURL) != "",
 		"egress_proxy_pool":          s.m.ProxyPool(),             // 捕获关闭时轮询使用的出口代理池
 		"python_interpreter":         strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
 		"workers":                    s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
@@ -4374,16 +4397,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		LLMRecord           *bool `json:"llm_record"` // LLM 录制开关（默认关）；即时生效，无需重建 agent
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear.
-		WebSearchEnabled *bool     `json:"web_search_enabled"`
-		WebSearchBackend *string   `json:"web_search_backend"`
-		BraveKey         *string   `json:"brave_search_api_key"`
-		TavilyKey        *string   `json:"tavily_search_api_key"`
-		WebSearchProxy   *string   `json:"web_search_proxy"`   // 独立出口代理(http/https/socks5)；null=不改，""=清空
-		GlobalProxy      *string   `json:"global_proxy"`       // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
-		EgressProxyPool  *[]string `json:"egress_proxy_pool"`  // 捕获关闭时的出口代理池
-		TrafficRetentionDays *int  `json:"traffic_retention_days"` // 流量保留天数；0=永久保留
-		PythonInterp     *string   `json:"python_interpreter"` // 自定义脚本工具的 python 解释器路径
-		Workers          *int      `json:"workers"`            // 并发工作 agent 数(>0)；对之后启动的任务生效
+		WebSearchEnabled     *bool     `json:"web_search_enabled"`
+		WebSearchBackend     *string   `json:"web_search_backend"`
+		BraveKey             *string   `json:"brave_search_api_key"`
+		TavilyKey            *string   `json:"tavily_search_api_key"`
+		WebSearchProxy       *string   `json:"web_search_proxy"`       // 独立出口代理(http/https/socks5)；null=不改，""=清空
+		GlobalProxy          *string   `json:"global_proxy"`           // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
+		ProxyCheckURL        *string   `json:"proxy_check_url"`        // 可选：代理健康检查 echo URL；null/掩码=不改，""=清空
+		EgressProxyPool      *[]string `json:"egress_proxy_pool"`      // 捕获关闭时的出口代理池
+		TrafficRetentionDays *int      `json:"traffic_retention_days"` // 流量保留天数；0=永久保留
+		PythonInterp         *string   `json:"python_interpreter"`     // 自定义脚本工具的 python 解释器路径
+		Workers              *int      `json:"workers"`                // 并发工作 agent 数(>0)；对之后启动的任务生效
 		// Ported from sharenjun/ARTEX-main@cf084b8 server/settings_api.go（B6）：Worker
 		// 模型池（按 work#1、work#2… 循环分配，最多 32 个；同一槽位在任务内固定）。
 		WorkerPoolProfileIDs *[]int64 `json:"worker_pool_profile_ids"`
@@ -4407,20 +4431,22 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
 		// 不需要重建 agent 或重启。
 		// 运行期行为开关（默认开），即时生效，无需重建 agent。
-		HTTPIdentity     *bool   `json:"http_identity_enabled"`
-		ToolGuard        *bool   `json:"tool_guard_enabled"`
+		HTTPIdentity *bool `json:"http_identity_enabled"`
+		ToolGuard    *bool `json:"tool_guard_enabled"`
 		// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：日志级别热切换。
-		LogLevel         *string `json:"log_level"`
+		LogLevel *string `json:"log_level"`
 		// B10：ask 规则模型预审总开关（0.1.8 新特性，默认关闭）。
-		JudgePreAskEnabled *bool `json:"llm_judge_pre_ask_enabled"`
-		NotifyEnabled    *bool   `json:"notify_enabled"`
-		NotifyBaseURL    *string `json:"notify_public_base_url"`
-		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
+		JudgePreAskEnabled *bool   `json:"llm_judge_pre_ask_enabled"`
+		NotifyEnabled      *bool   `json:"notify_enabled"`
+		NotifyBaseURL      *string `json:"notify_public_base_url"`
+		NotifyDigestMins   *int    `json:"notify_digest_interval_min"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	req.GlobalProxy = keepIfMasked(req.GlobalProxy)
+	req.ProxyCheckURL = keepIfMasked(req.ProxyCheckURL)
 	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：log_level 即时生效并落 settings。
 	if req.JudgePreAskEnabled != nil {
 		if err := s.m.pg.SetBool("llm_judge_pre_ask_enabled", *req.JudgePreAskEnabled); err != nil {
@@ -4638,6 +4664,19 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
+	}
+	if req.ProxyCheckURL != nil {
+		v := strings.TrimSpace(*req.ProxyCheckURL)
+		if v != "" {
+			if _, err := validateProxyCheckURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+		if err := s.m.pg.SetSetting(settingProxyCheckURL, v); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	if req.EgressProxyPool != nil {
 		if err := s.m.SetProxyPool(*req.EgressProxyPool); err != nil {

@@ -9,12 +9,55 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/traffic"
 )
 
 const maxHARImportBytes = 32 << 20
+
+// companyHosts returns the distinct domains/IPs of a company's assets; used by
+// the traffic list/HAR export company filter (Ported from BaaRai/ARTEX@95c5cea
+// server/assets.go companyHosts).
+func (s *Server) companyHosts(id int64) ([]string, error) {
+	if id <= 0 || s.m == nil || s.m.pg == nil {
+		return nil, nil
+	}
+	rows, err := s.m.pg.Query(`
+		SELECT DISTINCT COALESCE(NULLIF(domain, ''), NULLIF(ip, ''))
+		FROM assets
+		WHERE company_id = $1
+		  AND COALESCE(NULLIF(domain, ''), NULLIF(ip, '')) IS NOT NULL`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		out = append(out, host)
+	}
+	return out, rows.Err()
+}
+
+// applyTrafficCompanyFilter applies ?company=<id> to the shared traffic filter
+// semantics (list + HAR export). A company with no host yields no rows.
+func (s *Server) applyTrafficCompanyFilter(pq *traffic.PageQuery, q url.Values) error {
+	if strings.TrimSpace(q.Get("company")) == "" {
+		return nil
+	}
+	hosts, err := s.companyHosts(int64(atoiDefault(q.Get("company"), 0)))
+	if err != nil {
+		return err
+	}
+	pq.Hosts = hosts
+	pq.MatchNone = len(hosts) == 0
+	return nil
+}
 
 func parseTrafficTime(q url.Values, name string) (*int64, error) {
 	if q.Get(name) == "" {
@@ -100,6 +143,10 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 	pq, err := parseTrafficPageQuery(q)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.applyTrafficCompanyFilter(&pq, q); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	doc, meta, err := tr.ExportHAR(pq, traffic.HARExportOptions{CreatorVersion: BuildVersion})
