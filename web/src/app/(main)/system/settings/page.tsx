@@ -33,6 +33,9 @@ import { BasicAuthCard } from "./_components/basic-auth-card";
 
 export default function SystemSettingsPage() {
   const [trafficCapture, setTrafficCapture] = React.useState(false);
+  const [retentionDaysInput, setRetentionDaysInput] = React.useState("0");
+  const [savingRetention, setSavingRetention] = React.useState(false);
+  const [pruningRetention, setPruningRetention] = React.useState(false);
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
   const [findingAutoMerge, setFindingAutoMerge] = React.useState(false);
   // Ported from RuoJi6/ARTEX@c556195: 运行期行为开关（默认开）。改动即时生效。
@@ -79,6 +82,7 @@ export default function SystemSettingsPage() {
 
   const apply = React.useCallback((s: Settings) => {
     setTrafficCapture(!!s.traffic_capture);
+    setRetentionDaysInput(String(s.traffic_retention_days ?? 0));
     setAgentTrafficBinding(!!s.agent_traffic_binding);
     setFindingAutoMerge(!!s.finding_auto_merge_enabled);
     setHttpIdentity(s.http_identity_enabled !== false);
@@ -117,6 +121,32 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => toast.error("保存失败：" + (e as Error).message))
       .finally(() => setSavingWorkers(false));
+  };
+
+  const saveRetention = () => {
+    const days = Number(retentionDaysInput);
+    if (!Number.isFinite(days) || days < 0 || days > 36500) {
+      toast.error("保留天数必须在 0–36500 之间");
+      return;
+    }
+    setSavingRetention(true);
+    api
+      .setSettings({ traffic_retention_days: Math.trunc(days) })
+      .then((s) => {
+        apply(s);
+        toast.success("已保存流量保留天数");
+      })
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
+      .finally(() => setSavingRetention(false));
+  };
+
+  const pruneRetention = () => {
+    setPruningRetention(true);
+    api
+      .trafficPruneRetention()
+      .then((r) => toast.success(`已清理 ${r.deleted} 条过期流量（保留 ${r.days} 天）`))
+      .catch((e) => toast.error(`清理失败：${(e as Error).message}`))
+      .finally(() => setPruningRetention(false));
   };
 
   const saveIntentBudget = () => {
@@ -456,6 +486,40 @@ export default function SystemSettingsPage() {
                 onCheckedChange={toggleToolGuard}
               />
             </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <RadioTowerIcon className="size-4" />
+              流量保留
+            </CardTitle>
+            <CardDescription>
+              自动删除超过指定天数的流量记录（0 = 永久保留，默认关闭）；已绑定到漏洞的证据副本不受影响。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-end gap-2">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="traffic-retention-days" className="text-xs text-muted-foreground">
+                保留天数
+              </Label>
+              <Input
+                id="traffic-retention-days"
+                type="number"
+                min={0}
+                max={36500}
+                value={retentionDaysInput}
+                onChange={(e) => setRetentionDaysInput(e.target.value)}
+                className="h-8 w-28"
+              />
+            </div>
+            <Button size="sm" disabled={savingRetention || !loaded} onClick={saveRetention}>
+              {savingRetention ? "保存中…" : "保存"}
+            </Button>
+            <Button size="sm" variant="outline" disabled={pruningRetention || !loaded} onClick={pruneRetention}>
+              {pruningRetention ? "清理中…" : "立即清理"}
+            </Button>
           </CardContent>
         </Card>
 

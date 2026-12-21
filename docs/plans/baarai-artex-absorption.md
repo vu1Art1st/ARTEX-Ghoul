@@ -117,7 +117,7 @@
 | 批次 | 内容 | 可独立验证 | 回滚方式 |
 | --- | --- | --- | --- |
 | **B1 ✅** | Finding 证明强度/核验字段 + md-zip 离线校验命令 | `go build ./db ./agent ./server ./report ./cmd/ghoul-evidence-verify`；`go vet`；`db`/`report` 用例；隔离测试库；冒烟 findings API 与导出校验 | 关闭/移除新增路由与命令；新增列可保留但不再写入，不删既有列 |
-| **B2** | HAR 导入导出 + 流量保留清理 + task_id 过滤 | `go build ./traffic ./server`；`traffic` HAR/保留测试；隔离库 API 冒烟；`go vet` | 关闭新增 UI/路由；`traffic_retention_days=0` 恢复永久保留；不改录制主流程 |
+| **B2 ✅** | HAR 导入导出 + 流量保留清理 + task_id 过滤 | `go build ./traffic ./server`；`traffic` HAR/保留测试；隔离库 API 冒烟；`go vet` | 关闭新增 UI/路由；`traffic_retention_days=0` 恢复永久保留；不改录制主流程 |
 | **B3** | 受管代理池（CRUD/激活/健康检查） | `go build ./db ./server`；代理池 db/server 测试；隔离库 API 冒烟；现有 `global_proxy`/`egress_proxy_pool` 回归 | 停用受管表/路由，保留原全局代理字段读取；无默认激活项 |
 | **B4** | 覆盖台账/前沿/`record_coverage`（默认 off）+ 报告覆盖章节 | `go build ./agent ./db ./server ./report`；关闭态工具/提示词不变测试；开启态箱测；隔离库；`go vet` | 关闭 `GHOUL_COVERAGE_LEDGER` 即回到现状；新增表保留 |
 | **B5** | 噪声治理 + untrusted boundary + anti-poll/预算增强（均默认关闭） | 各开关关闭态回归；开启态单测；`go build ./...` 受影响包；`go vet` | 关闭对应环境开关；不引入新依赖/不改默认模型输出 |
@@ -285,3 +285,31 @@
 - BaaRai `report` 包与当前报告架构不同，本次只在当前 Markdown/DOCX/导出路径追加 proof-strength 渲染，不替换现有报告结构。
 - `server/finding_evidence_verify_b1_test.go` 适配当前 `db.TrafficEvidenceSnapshot` 无 `rewritten/rewrite_rule_ids` 字段的事实；验证器保留源兼容字段。
 - BaaRai B1 未引入字体/渗透能力扩张；若确认需要靶场回归，可在下一次验收集成时统一跑 `bench smoke`。
+
+### B2 — HAR 导入导出 + 流量保留清理（含 task_id 过滤映射）✅ 已完成
+
+**改了什么**
+
+- 新增 `traffic/har.go`（HAR 1.2 导入/导出、确定性 ID、20MiB/32MiB/条目/JSON 上限、导入不经过改写规则）、`traffic/har_test.go`（适配当前无 rewrite 表）、`traffic/retention_test.go`。
+- `traffic/traffic.go` 追加 `DeleteOlderThan`、`PageQuery` 的 `Since`/`Until`/`MatchNone` 字段、`pageWhere`（适配当前 sandbox 归属列），以及大主机清单 `hostScopeClause` 的 `json_each` 路径（避免 SQLite 表达式深度上限）。
+- 新增 `server/traffic_har.go`（`POST /api/traffic/import/har`、`GET /api/traffic/export/har`、`parseTrafficPageQuery`/`parseTrafficTime`）与 `server/traffic_retention.go`（默认 0 永久保留、启动+每小时扫描、`POST /api/traffic/retention/run`）；`server/server.go` 追加路由、启动 retention 循环、`GET /api/traffic` 使用统一 query 解析、设置页 `traffic_retention_days` 读取/校验/保存；新增 tests `server/traffic_har_b2_test.go`、`server/traffic_retention_b2_test.go`。
+- 前端：`web/src/lib/api.ts` 增加 `trafficImportHAR`/`trafficExportHAR`/`trafficPruneRetention`；交通页增加「导入 HAR」「导出 HAR」按钮与文件大小限制；系统设置页增加「流量保留」卡片（保留天数保存 + 立即清理）；`types.ts` 增加 `traffic_retention_days`。
+
+**证据**
+
+| 命令/检查 | 结果 |
+| --- | --- |
+| `go build ./traffic ./server`、`go vet ./traffic ./server ./report ./db ./agent ./evidence/... ./cmd/ghoul-evidence-verify` | 通过 |
+| `go test ./traffic -run 'TestHAR|TestDeleteOlderThan' -count=1` | `ok`（HAR 与保留边界用例全过） |
+| `go test ./traffic -count=1`（全套） | `ok 63.259s` |
+| `go test ./server -count=1`（全新隔离库 `ghoul_test_b2_server`） | `ok 55.724s` |
+| `cd web && pnpm exec tsc --noEmit && pnpm build:static` | 通过 |
+| 冒烟：`.cache/smoke-b2/ghoul ...`（隔离库 `ghoul_test_b2_smoke`） | health/auth=200、未认证 HAR 导出=401、无 panic/fatal |
+| **B1 后靶场回归（用户要求）** | `bench smoke` **5/5 passed**（4 普通 + 1 重启；6/6 检查项） |
+
+**偏差/说明**
+
+- 当前仓库没有源侧 `companyHosts` 公司主机过滤、`task_id` 捕获链列、`exchange_rewrites`/`rewritten` 过滤与 `/api/traffic/ingest`；本批按当前 `GET /api/traffic` 语义实现 HAR 过滤，`task_id` 查询参数映射到当前 `OwnerTaskID`（sandbox 任务归属），不改录制鉴权 token 语义；源 HAR 测试的 rewrite 断言已移除。
+- 源 `traffic/har.go` 依赖的 `insertExchange` 在测试中以测试专用 helper 保留（生产用当前 `record`/HAR 自己的 `insertHARExchange` 路径）；HAR 导出头保持源 `X-ARTEX-HAR-*` 兼容命名。
+- 流量保留默认 `traffic_retention_days=0`（永久保留），与当前行为一致；仅显式设置后启动/每小时/手动清理。
+- 前端 HAR/保留 UI 为满足计划的追加控件；未复制源侧完整国际化/设置页 reducer 结构。

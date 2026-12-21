@@ -7,6 +7,7 @@ import {
   ArrowUpNarrowWideIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  DownloadIcon,
   EraserIcon,
   FilterXIcon,
   ListChecksIcon,
@@ -14,6 +15,7 @@ import {
   RadioTowerIcon,
   SearchIcon,
   Trash2Icon,
+  UploadIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -148,7 +150,54 @@ export default function TrafficPage() {
 
   const [deleteMode, setDeleteMode] = React.useState<"filter" | "selected" | "all" | null>(null); // null = dialog closed
   const [deleting, setDeleting] = React.useState(false);
+  const [harImporting, setHarImporting] = React.useState(false);
+  const [harExporting, setHarExporting] = React.useState(false);
+  const harInputRef = React.useRef<HTMLInputElement | null>(null);
   const [reloadTick, setReloadTick] = React.useState(0); // manual refetch trigger
+
+  async function importHARFile(file: File) {
+    if (file.size > 32 * 1024 * 1024) {
+      toast.error("HAR 文件超过 32 MiB 上限");
+      return;
+    }
+    setHarImporting(true);
+    try {
+      const res = await api.trafficImportHAR(await file.text());
+      toast.success(`HAR 导入完成：导入 ${res.imported}，跳过 ${res.skipped}，失败 ${res.failed}`);
+      setReloadTick((v) => v + 1);
+    } catch (e) {
+      toast.error(`HAR 导入失败：${(e as Error).message}`);
+    } finally {
+      setHarImporting(false);
+    }
+  }
+
+  async function exportHAR() {
+    setHarExporting(true);
+    try {
+      const meta = await api.trafficExportHAR({
+        host: hostQ,
+        method: method && method !== "all" ? method : undefined,
+        q: queryQ,
+        body: bodyQ,
+        path: pathQ,
+        status: statusFilter && statusFilter !== "all" ? statusFilter : undefined,
+        resp_min: respMinQ,
+        resp_max: respMaxQ,
+        sort: sort.field,
+        order: sort.direction,
+      });
+      toast.success(
+        meta.truncated
+          ? `已导出 ${meta.exported} 条（匹配 ${meta.matched} 条，已截断：${meta.truncatedReason ?? "上限"}）`
+          : `已导出 ${meta.exported} 条流量到 HAR`,
+      );
+    } catch (e) {
+      toast.error(`HAR 导出失败：${(e as Error).message}`);
+    } finally {
+      setHarExporting(false);
+    }
+  }
 
   // Debounce both filters so we don't refetch on every keystroke.
   React.useEffect(() => {
@@ -604,6 +653,25 @@ export default function TrafficPage() {
 
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-muted-foreground">已选 {selectedFlows.size} 条流量</span>
+        <input
+          ref={harInputRef}
+          type="file"
+          accept=".har,.json,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void importHARFile(file);
+          }}
+        />
+        <Button variant="outline" size="sm" disabled={harImporting} onClick={() => harInputRef.current?.click()}>
+          <UploadIcon className="size-3.5" />
+          {harImporting ? "导入 HAR…" : "导入 HAR"}
+        </Button>
+        <Button variant="outline" size="sm" disabled={harExporting} onClick={() => void exportHAR()}>
+          <DownloadIcon className="size-3.5" />
+          {harExporting ? "导出 HAR…" : "导出 HAR"}
+        </Button>
         <Button variant="outline" size="sm" disabled={selectedFlows.size === 0} onClick={() => setLinking(true)}>
           关联到漏洞
         </Button>
