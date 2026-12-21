@@ -30,7 +30,10 @@ func pollLoopRepeatThreshold() int {
 // non-numeric, and out-of-range values return def so a bad setting cannot
 // disable the guard or fire on the first call.
 func envIntInRange(key string, def, min, max int) int {
-	raw := strings.TrimSpace(os.Getenv(key))
+	raw := strings.TrimSpace(os.Getenv("GHOUL_" + strings.TrimPrefix(key, "ARTEX_")))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv(key))
+	}
 	if raw == "" {
 		return def
 	}
@@ -248,11 +251,11 @@ func classifyExtraPoll(name, paramsJSON string, autoClassify bool) pollCall {
 	}
 	// Exact full names override heuristics. A conflicting write must break the streak.
 	switch {
-	case pollToolListed("ARTEX_ANTIPOLL_MUTATE_TOOLS", name):
+	case pollToolListed("GHOUL_ANTIPOLL_MUTATE_TOOLS", name) || pollToolListed("ARTEX_ANTIPOLL_MUTATE_TOOLS", name):
 		return pollCall{reset: true}
-	case pollToolListed("ARTEX_ANTIPOLL_WAIT_TOOLS", name):
+	case pollToolListed("GHOUL_ANTIPOLL_WAIT_TOOLS", name) || pollToolListed("ARTEX_ANTIPOLL_WAIT_TOOLS", name):
 		return pollCall{sleep: true}
-	case pollToolListed("ARTEX_ANTIPOLL_READ_TOOLS", name):
+	case pollToolListed("GHOUL_ANTIPOLL_READ_TOOLS", name) || pollToolListed("ARTEX_ANTIPOLL_READ_TOOLS", name):
 		// Use the normal read signature below, regardless of name or input hints.
 	case !autoClassify:
 		return pollCall{reset: true}
@@ -269,7 +272,7 @@ func classifyExtraPoll(name, paramsJSON string, autoClassify bool) pollCall {
 
 // A changed response can indicate progress, even for browser reads.
 func pollExtraRequireResponseHash() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH"))) {
+	switch strings.ToLower(strings.TrimSpace(envFirst("GHOUL_ANTIPOLL_EXTRA_RESPONSE_HASH", "ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH"))) {
 	case "0", "false", "off", "no":
 		return false
 	default:
@@ -287,7 +290,7 @@ func extraToolParticipates(name string) bool {
 	if strings.HasPrefix(strings.ToLower(name), "mcp__") {
 		return true
 	}
-	for _, p := range strings.Split(os.Getenv("ARTEX_ANTIPOLL_EXTRA_TOOLS"), ",") {
+	for _, p := range strings.Split(envFirst("GHOUL_ANTIPOLL_EXTRA_TOOLS", "ARTEX_ANTIPOLL_EXTRA_TOOLS"), ",") {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
@@ -429,4 +432,12 @@ func (d *pollLoopDetector) reset() {
 	d.lastRespHash = ""
 	d.repeats = 0
 	d.sawSleep = false
+}
+
+func envFirst(primary, legacy string) string {
+	v := strings.TrimSpace(os.Getenv(primary))
+	if v == "" {
+		v = strings.TrimSpace(os.Getenv(legacy))
+	}
+	return v
 }

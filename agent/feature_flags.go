@@ -51,3 +51,5 @@ func UntrustedBoundaryEnabled() bool {
 	return featureFlag("UNTRUSTED_BOUNDARY", UntrustedBoundaryEnabledFn)
 }
 func AntipollEnabled() bool { return featureFlag("ANTIPOLL", AntipollEnabledFn) }
+
+func untrustedBoundaryEnabled() bool { return UntrustedBoundaryEnabled() }

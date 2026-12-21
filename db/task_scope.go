@@ -277,12 +277,14 @@ type CoverageByType struct {
 // NOT a precise metric. Denominator = assets matching any active task_scope row;
 // Tested = those anchored to at least one fact node in the exploration.
 type Coverage struct {
-	Enabled     bool             `json:"enabled"`     // 资产覆盖度功能是否开启；false 时其余字段为零值
-	ScopeRows   int              `json:"scope_rows"`  // 0 → 范围未锚定
-	Denominator int              `json:"denominator"` // 范围内资产数
-	Tested      int              `json:"tested"`      // 已测(约)
-	Pct         *float64         `json:"pct"`         // 覆盖度；分母 0 时 null
-	ByType      []CoverageByType `json:"by_type"`     // 按资产类型的 总数/已测
+	Enabled        bool                    `json:"enabled"`     // 资产覆盖度功能是否开启；false 时其余字段为零值
+	ScopeRows      int                     `json:"scope_rows"`  // 0 → 范围未锚定
+	Denominator    int                     `json:"denominator"` // 范围内资产数
+	Tested         int                     `json:"tested"`      // 已测(约)
+	Pct            *float64                `json:"pct"`         // 覆盖度；分母 0 时 null
+	ByType         []CoverageByType        `json:"by_type"`     // 按资产类型的 总数/已测
+	CoverageLedger *CoverageLedger         `json:"coverage_ledger,omitempty"`
+	Frontier       *CoverageFrontierReport `json:"frontier,omitempty"`
 }
 
 // CoverageEnabled reports whether a task has the asset-coverage feature turned on

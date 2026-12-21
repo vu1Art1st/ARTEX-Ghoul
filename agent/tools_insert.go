@@ -686,7 +686,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		tools = append(tools, t.viewImage())
 	}
 	if CoverageLedgerEnabled() {
-		tools = append(tools, t.recordCoverage())
+		tools = append(tools, t.recordCoverage(), t.listUntestedAssets())
 	}
 	return tools
 }

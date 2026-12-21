@@ -119,8 +119,8 @@
 | **B1 ✅** | Finding 证明强度/核验字段 + md-zip 离线校验命令 | `go build ./db ./agent ./server ./report ./cmd/ghoul-evidence-verify`；`go vet`；`db`/`report` 用例；隔离测试库；冒烟 findings API 与导出校验 | 关闭/移除新增路由与命令；新增列可保留但不再写入，不删既有列 |
 | **B2 ✅** | HAR 导入导出 + 流量保留清理 + task_id 过滤 | `go build ./traffic ./server`；`traffic` HAR/保留测试；隔离库 API 冒烟；`go vet` | 关闭新增 UI/路由；`traffic_retention_days=0` 恢复永久保留；不改录制主流程 |
 | **B3 ✅** | 受管代理池（CRUD/激活/健康检查） | `go build ./db ./server`；代理池 db/server 测试；隔离库 API 冒烟；现有 `global_proxy`/`egress_proxy_pool` 回归 | 停用受管表/路由，保留原全局代理字段读取；无默认激活项 |
-| **B4** | 覆盖台账/前沿/`record_coverage`（默认 off）+ 报告覆盖章节 | `go build ./agent ./db ./server ./report`；关闭态工具/提示词不变测试；开启态箱测；隔离库；`go vet` | 关闭 `GHOUL_COVERAGE_LEDGER` 即回到现状；新增表保留 |
-| **B5** | 噪声治理 + untrusted boundary + anti-poll/预算增强（均默认关闭） | 各开关关闭态回归；开启态单测；`go build ./...` 受影响包；`go vet` | 关闭对应环境开关；不引入新依赖/不改默认模型输出 |
+| **B4 ✅** | 覆盖台账/前沿/`record_coverage`（默认 off）+ 报告覆盖章节 | `go build ./agent ./db ./server ./report`；关闭态工具/提示词不变测试；开启态箱测；隔离库；`go vet` | 关闭 `GHOUL_COVERAGE_LEDGER` 即回到现状；新增表保留 |
+| **B5 ✅** | 噪声治理 + untrusted boundary + anti-poll/预算增强（均默认关闭） | 各开关关闭态回归；开启态单测；`go build ./...` 受影响包；`go vet` | 关闭对应环境开关；不引入新依赖/不改默认模型输出 |
 | **B6** | 多 Provider worker 轮转（`llm_rotate` 默认 false） | `go build ./server ./db`；轮转并发/持久化测试；现有 worker_pool/LLM 链回归；隔离库 + 冒烟 | 去掉 API 字段/默认 false；旧任务行为不变 |
 | **B7** | Turbo 模式（默认 false；危险能力最后做） | 关闭态审批流回归；开启态自动决策/拒绝边界/审计测试；隔离库；冒烟 | 删除/禁用字段与分支，保留审计数据；关闭即恢复人工审批 |
 
@@ -360,3 +360,14 @@
 - 剩余补齐（2026-12-21）：覆盖前沿/风险别名/报告覆盖章节、anti-poll 捕获循环接入、tamper hook 版本/回滚与改写执行接线已实现；budget 主引擎账本与源完整 frontier 算法仍为精简/未完全接线（当前实现记录于 CHANGELOG）。最终全量：server 60.974s、report 0.014s、agent 8.238s 通过。
 
 - 最终靶场回归（2026-12-21）：`bench smoke --tag b4b5-complete` **5/5 passed**（4 normal + 1 restart，逐项 6/6；run files `bench/runs/20261221-19*-b4b5-complete-*.json`）。
+
+### B4/B5 完整实现记录（2026-12-21）
+
+- **B4 完整覆盖**：移植源 `db/coverage_ledger.go`、`db/coverage_frontier.go`、`db/coverage_risk_alias.go`、`db/android_frontier.go`、`agent/coverage*.go`、`agent/discovery_gate.go`、`server/coverage_frontier.go`；补齐 `coverage_ledger`/`coverage_ledger_history`/`coverage_frontier` 与 `tasks.task_mode/coverage_profile/coverage_risk_classes/coverage_candidates_omitted/end_reason` schema；`record_coverage`/`list_untested_assets` 工具按开关注册并注入 planner 覆盖台账块；`/api/tasks/{id}/coverage` 返回 `coverage_ledger`+`frontier`，新增 `/coverage/frontier`、`/coverage/waive`；报告 Markdown 追加覆盖章节；风险类别别名归一与 Android/前沿/waive 逻辑来自源文件。
+- **B5 完整运行时**：`egress` 源包（含 `WithTargetScope` 协调）接入 `http` 自定义工具（`http-tool`）、enrich（`enrich`）和 WebFetch（`webfetch`）Transport；`UntrustedOutputBoundary` 接入所有 agent options，`untrusted_prompt.go` 规则尾按开关注入 worker/planner/chat/mainagent；anti-poll 接入 `agent/capture.go` 工具循环；`server/engine_budget.go` 预算账本接入 planner/worker/settle，`llmrec.WithUsageSink/WithProfileUsageSink` 与 `db.TaskLLMSpend*`/`UsageCostMicros` 接线，预算开关通过 GHOUL_*/ARTEX_* 环境变量（未设置=无预算）。噪声设置 `/api/settings/noise` 与设置页 Noise Profile 选择已接入。
+- **范围决定**：按用户 2026-12-21 决定，**Pojun 移动端下载不再做**（B2 既有 `triggerBlobDownload` 作为现网修复保留，不再扩展）；**BaaRai Turbo 模式不做**。
+- **测试**：`go test ./db ./agent ./server ./traffic ./report ./sidequestion ./docpreview ./egress`（全新隔离库 `ghoul_test_baa_complete` / 服务器 `ghoul_test_baa_complete2`）：db 62.973s、agent 10.161s、server 59.043s、traffic 63.520s、report 0.017s、sidequestion 0.126s、docpreview 0.003s、egress 3.204s，全部通过；`web tsc --noEmit`、delivery-report 27/27、`build:static` 通过；靶场 `bench smoke --tag baarai-b4b5-full` 结果见最终记录。
+
+- **完整源移植确认（2026-12-21 最终）**：覆盖台账/前沿改为完整源文件（`db/coverage_ledger.go`、`coverage_frontier.go`、`coverage_risk_alias.go`、`android_frontier.go`、`agent/coverage*.go`、`discovery_gate.go`、`server/coverage_frontier.go`），并加入旧精简表幂等升级（`db/schema.sql` 迁移）。B5 的 `egress` 源包（全部测试通过）已接入 `http-tool`/`enrich`/`webfetch`；`untrusted_prompt.go` 提示词尾按开关注入；`antipoll` 已接入 capture；`server/engine_budget.go` 预算账本接入 planner/worker/settle 与 `llmrec` usage sink；`/api/settings/noise` 与设置页 Noise Profile 完成。测试：全新隔离库 `go test ./db ./agent ./server ./traffic ./report ./sidequestion ./docpreview ./egress` 全部通过（db 54.496s、agent 63.351s、server 130.302s、report 0.018s、sidequestion 0.079s、docpreview 0.003s、egress 3.294s）；`web tsc --noEmit`/delivery 27/27/`build:static` 通过。Pojun 移动端下载、BaaRai Turbo 模式按用户决定不做。
+
+- 靶场回归（2026-12-21 最终）：`bench smoke --tag baarai-b4b5-full` **5/5 passed**（4 normal + 1 restart，逐项 6/6；run files `bench/runs/20261221-23*-baarai-b4b5-full-*.json`）。

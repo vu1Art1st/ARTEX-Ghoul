@@ -970,6 +970,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/task-archives/{id}", s.queueTaskArchiveDelete)
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
+	mux.HandleFunc("GET /api/tasks/{id}/coverage/frontier", s.taskCoverageFrontier)
+	mux.HandleFunc("POST /api/tasks/{id}/coverage/waive", s.waiveTaskCoverageFrontier)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
 	mux.HandleFunc("GET /api/tasks/{id}/asset-refs", s.taskAssetRefs)
 	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
@@ -1174,10 +1176,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/internal/gateway/policy", s.getGatewayPolicy)
 	mux.HandleFunc("POST /api/internal/gateway/events", s.postGatewayEvents)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
+	mux.HandleFunc("GET /api/settings/noise", s.noiseStatus)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	// BaaRai B3：受管代理池（默认无条目；激活需显式操作）。
-	mux.HandleFunc("GET /api/tasks/{id}/coverage-ledger", s.coverageGet)
-	mux.HandleFunc("POST /api/tasks/{id}/coverage-frontier", s.coverageFrontierPost)
 	mux.HandleFunc("GET /api/proxy-pool", s.proxyPoolList)
 	mux.HandleFunc("POST /api/proxy-pool", s.proxyPoolCreate)
 	mux.HandleFunc("PATCH /api/proxy-pool/{id}", s.proxyPoolUpdate)
@@ -2657,6 +2658,15 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cov.Enabled = true
+	if cov.CoverageLedger, err = as.CoverageLedger(taskID); err != nil {
+		log.Printf("[coverage] ledger query failed for task %d: %v", taskID, err)
+		writeErr(w, 500, "coverage ledger query failed")
+		return
+	}
+	_, _, _ = as.RefreshFrontierFromTaskAssets(taskID)
+	if frontier, ferr := as.CoverageFrontierSummary(taskID, 50); ferr == nil {
+		cov.Frontier = frontier
+	}
 	writeJSON(w, 200, cov)
 }
 
@@ -5222,9 +5232,8 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		Cases: caseViews, Warnings: warnings, Goals: report.GoalLines(goals),
 	})
 	if agent.CoverageLedgerEnabled() {
-		if entries, err := s.m.pg.ListCoverage(taskNum); err == nil {
-			frontier, _ := s.m.pg.ListCoverageFrontier(taskNum)
-			md += report.CoverageSection(entries, frontier)
+		if ledger, err := s.m.Assets().CoverageLedger(taskNum); err == nil && ledger != nil {
+			md += report.CoverageSection(ledger)
 		}
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

@@ -105,10 +105,11 @@ const mainAgentDefaultTmpl = `你是一个授权渗透测试系统的"主 agent"
 
 func mainAgentSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	if nb := noiseProfileBlock(); nb != "" {
-		body += nb
+	out := body + artifactSpec(workDir) + HostEnvironmentNote(dataDir)
+	if UntrustedBoundaryEnabled() {
+		out += untrustedContentTail(body)
 	}
-	return body + artifactSpec(workDir) + HostEnvironmentNote(dataDir)
+	return out
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if

@@ -35,9 +35,6 @@ func TestExperimentalFeatureSwitchesAndRoutes(t *testing.T) {
 	if w := request(http.MethodGet, "/api/tasks/1/artifacts", ""); w.Code != http.StatusOK {
 		t.Fatalf("enabled artifacts status=%d body=%s", w.Code, w.Body.String())
 	}
-	if w := request(http.MethodGet, "/api/tasks/1/coverage-ledger", ""); w.Code != http.StatusOK {
-		t.Fatalf("coverage ledger status=%d body=%s", w.Code, w.Body.String())
-	}
 	if w := request(http.MethodPut, "/api/traffic/rewrite-rules", `[{"id":1,"name":"x","enabled":true,"phase":"request","actions":[{"type":"set_method","value":"POST"}]}]`); w.Code != http.StatusBadRequest && w.Code != http.StatusOK {
 		t.Fatalf("rewrite rules invalid status=%d body=%s", w.Code, w.Body.String())
 	}

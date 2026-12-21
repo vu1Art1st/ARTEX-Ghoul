@@ -29,6 +29,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Autumn-27/artex/intercept"
+
 	"golang.org/x/net/idna"
 )
 
@@ -69,7 +71,11 @@ func ProfileByName(name string) (p Profile, ok bool) {
 	if p, ok = Profiles[name]; !ok {
 		return Profile{Name: "off"}, false
 	}
-	if ua := strings.TrimSpace(os.Getenv("ARTEX_TARGET_USER_AGENT")); strings.ContainsFunc(ua, unicode.IsControl) {
+	uaRaw := strings.TrimSpace(os.Getenv("GHOUL_TARGET_USER_AGENT"))
+	if uaRaw == "" {
+		uaRaw = strings.TrimSpace(os.Getenv("ARTEX_TARGET_USER_AGENT"))
+	}
+	if ua := uaRaw; strings.ContainsFunc(ua, unicode.IsControl) {
 		slog.Warn("[egress] ARTEX_TARGET_USER_AGENT contains a control character, ignored")
 	} else {
 		p.UserAgent = ua
@@ -80,7 +86,10 @@ func ProfileByName(name string) (p Profile, ok bool) {
 // ProfileFromEnv returns the profile ARTEX_NOISE_PROFILE names; unset, "off" or
 // unknown is off.
 func ProfileFromEnv() Profile {
-	name := strings.TrimSpace(os.Getenv("ARTEX_NOISE_PROFILE"))
+	name := strings.TrimSpace(os.Getenv("GHOUL_NOISE_PROFILE"))
+	if name == "" {
+		name = strings.TrimSpace(os.Getenv("ARTEX_NOISE_PROFILE"))
+	}
 	p, ok := ProfileByName(name)
 	if !ok && name != "" {
 		slog.Warn("[egress] unknown noise profile, using off", "ARTEX_NOISE_PROFILE", name)
@@ -396,6 +405,13 @@ func (g *Governor) share(ctx context.Context, host, key string, fn func() (any, 
 // taskKey identifies the task (or conversation) of ctx; "" when there is none,
 // and then nothing is coalesced or cached.
 func taskKey(ctx context.Context) string {
+	s, _ := intercept.TargetScopeFromContext(ctx)
+	if s.TaskID != "" {
+		return "task:" + s.TaskID
+	}
+	if s.ConversationID != 0 {
+		return "conv:" + strconv.FormatInt(s.ConversationID, 10)
+	}
 	return ""
 }
 

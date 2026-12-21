@@ -40,6 +40,7 @@ export default function SystemSettingsPage() {
   const [proxyPoolLabel, setProxyPoolLabel] = React.useState("");
   const [proxyPoolAddress, setProxyPoolAddress] = React.useState("");
   const [proxyPoolBusy, setProxyPoolBusy] = React.useState(false);
+  const [noiseProfile, setNoiseProfile] = React.useState("off");
   const [featureFlags, setFeatureFlags] = React.useState<Record<string, boolean>>({});
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
   const [findingAutoMerge, setFindingAutoMerge] = React.useState(false);
@@ -88,6 +89,7 @@ export default function SystemSettingsPage() {
   const apply = React.useCallback((s: Settings) => {
     setTrafficCapture(!!s.traffic_capture);
     setRetentionDaysInput(String(s.traffic_retention_days ?? 0));
+    setNoiseProfile(s.noise_profile ?? "off");
     setFeatureFlags({
       task_artifacts_enabled: !!s.task_artifacts_enabled,
       artifact_preview_enabled: !!s.artifact_preview_enabled,
@@ -572,6 +574,34 @@ export default function SystemSettingsPage() {
             <Button size="sm" variant="outline" disabled={pruningRetention || !loaded} onClick={pruneRetention}>
               {pruningRetention ? "清理中…" : "立即清理"}
             </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <RadioTowerIcon className="size-4" />
+              噪声治理（Noise Profile）
+            </CardTitle>
+            <CardDescription>
+              控制平台自有 HTTP 请求的速率/并发/退避；默认 off 保持现状。Bash 扫描器按提示词自行遵守相同限制。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-end gap-2">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="noise-profile" className="text-xs text-muted-foreground">Profile</Label>
+              <select id="noise-profile" className="h-8 rounded border bg-background px-2 text-xs" value={noiseProfile}
+                onChange={(e) => {
+                  const v = e.target.value; setNoiseProfile(v);
+                  api.setSettings({ noise_profile: v }).then(apply).catch((err) => toast.error((err as Error).message));
+                }}>
+                <option value="off">off（默认）</option>
+                <option value="quiet">quiet</option>
+                <option value="balanced">balanced</option>
+                <option value="aggressive">aggressive</option>
+              </select>
+            </div>
+            <span className="text-muted-foreground text-xs">环境变量 GHOUL_NOISE_PROFILE/ARTEX_NOISE_PROFILE 优先生效。</span>
           </CardContent>
         </Card>
 

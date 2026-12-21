@@ -6,13 +6,21 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestB4B5CoverageHooksAndRewrite(t *testing.T) {
-	s, _, request := trafficEvidenceServer(t)
+	s, recorded, request := trafficEvidenceServer(t)
 	pg := s.m.PG()
+	f, _ := pg.GetFinding(recorded.FindingID)
+	if f == nil || f.TaskID == nil {
+		t.Fatal("finding task missing")
+	}
+	taskID := *f.TaskID
 	t.Cleanup(func() {
-		_, _ = pg.Exec(`DELETE FROM coverage_ledger`)
+		_, _ = pg.Exec(`DELETE FROM coverage_ledger WHERE task_id=$1`, taskID)
+		_, _ = pg.Exec(`DELETE FROM coverage_ledger_history WHERE task_id=$1`, taskID)
 		_, _ = pg.Exec(`DELETE FROM traffic_tamper_hooks WHERE name LIKE 't-b4b5-%'`)
 		for _, k := range []string{"coverage_ledger_enabled", "traffic_rewrite_enabled", "traffic_rewrite_rules"} {
 			_, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, k)
@@ -21,14 +29,17 @@ func TestB4B5CoverageHooksAndRewrite(t *testing.T) {
 	if w := request(http.MethodPut, "/api/settings", `{"coverage_ledger_enabled":true,"traffic_rewrite_enabled":true}`); w.Code != 200 {
 		t.Fatalf("enable flags: %d %s", w.Code, w.Body.String())
 	}
-	if err := pg.RecordCoverage(1, "sqli", "no_issue_found", "checked", "test"); err != nil {
+	if err := s.m.Assets().RecordCoverage(taskID, db.CoverageEntry{Surface: "http://127.0.0.1/", RiskArea: "sql_injection", Outcome: db.OutcomeNoIssueFound, Evidence: "checked", Reason: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	w := request(http.MethodGet, "/api/tasks/1/coverage-ledger", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"risk_class":"sqli"`) {
-		t.Fatalf("coverage ledger: %d %s", w.Code, w.Body.String())
+	ledger, err := s.m.Assets().CoverageLedger(taskID)
+	if err != nil || ledger == nil || len(ledger.Entries) == 0 || ledger.Entries[0].RiskArea != "sql_injection" {
+		t.Fatalf("coverage ledger=%+v err=%v", ledger, err)
 	}
-	// tamper hook CRUD + dry-run
+	w := request(http.MethodGet, "/api/tasks/"+strconv.FormatInt(taskID, 10)+"/coverage", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"coverage_ledger"`) || !strings.Contains(w.Body.String(), `"risk_area":"sql_injection"`) {
+		t.Fatalf("coverage API: %d %s", w.Code, w.Body.String())
+	}
 	body := `{"name":"t-b4b5-hook","phase":"request","enabled":false,"actions":[{"type":"set_header","name":"X-T","value":"1"}]}`
 	w = request(http.MethodPost, "/api/traffic/hooks", body)
 	if w.Code != 200 {
@@ -40,12 +51,10 @@ func TestB4B5CoverageHooksAndRewrite(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &hook); err != nil || hook.ID == 0 {
 		t.Fatalf("hook decode: %v %s", err, w.Body.String())
 	}
-	w = request(http.MethodPost, "/api/traffic/hooks/"+b4itoa(hook.ID)+"/toggle", `{"enabled":true}`)
-	if w.Code != 200 {
+	if w := request(http.MethodPost, "/api/traffic/hooks/"+b4itoa(hook.ID)+"/toggle", `{"enabled":true}`); w.Code != 200 {
 		t.Fatalf("toggle hook: %d %s", w.Code, w.Body.String())
 	}
-	w = request(http.MethodPost, "/api/traffic/hooks/dry-run", `{"phase":"request","actions":[{"type":"set_header","name":"X-T","value":"1"}],"method":"GET","url":"http://example.test/"}`)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) {
+	if w := request(http.MethodPost, "/api/traffic/hooks/dry-run", `{"phase":"request","actions":[{"type":"set_header","name":"X-T","value":"1"}],"method":"GET","url":"http://example.test/"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) {
 		t.Fatalf("dry-run: %d %s", w.Code, w.Body.String())
 	}
 	if w := request(http.MethodDelete, "/api/traffic/hooks/"+b4itoa(hook.ID), ""); w.Code != 200 {
@@ -56,34 +65,29 @@ func TestB4B5CoverageHooksAndRewrite(t *testing.T) {
 func b4itoa(v int64) string { return strconv.FormatInt(v, 10) }
 
 func TestCoverageFrontierAndHookVersions(t *testing.T) {
-	s, _, request := trafficEvidenceServer(t)
+	s, recorded, request := trafficEvidenceServer(t)
 	pg := s.m.PG()
+	f, _ := pg.GetFinding(recorded.FindingID)
+	if f == nil || f.TaskID == nil {
+		t.Fatal("finding task missing")
+	}
+	taskID := *f.TaskID
 	t.Cleanup(func() {
-		_, _ = pg.Exec(`DELETE FROM coverage_frontier`)
-		_, _ = pg.Exec(`DELETE FROM coverage_ledger`)
+		_, _ = pg.Exec(`DELETE FROM coverage_ledger WHERE task_id=$1`, taskID)
 		_, _ = pg.Exec(`DELETE FROM traffic_tamper_hooks WHERE name LIKE 't-b4b5-%'`)
 		_, _ = pg.Exec(`DELETE FROM settings WHERE key IN ('coverage_ledger_enabled','traffic_rewrite_enabled')`)
 	})
 	if w := request(http.MethodPut, "/api/settings", `{"coverage_ledger_enabled":true}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := request(http.MethodPost, "/api/tasks/1/coverage-frontier", `{"surface":"http://127.0.0.1/","risk_area":"sql_injection","state":"untested"}`); w.Code != 200 {
-		t.Fatalf("frontier: %d %s", w.Code, w.Body.String())
-	}
-	if err := pg.RecordCoverage(1, "sql_injection", "no_issue_found", "checked", "test"); err != nil {
+	if err := s.m.Assets().RecordCoverage(taskID, db.CoverageEntry{Surface: "http://127.0.0.1/", RiskArea: "sql_injection", Outcome: db.OutcomeNoIssueFound, Evidence: "checked", Reason: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	var entries []struct {
-		RiskClass string `json:"risk_class"`
+	if w := request(http.MethodGet, "/api/tasks/"+strconv.FormatInt(taskID, 10)+"/coverage/frontier", ""); w.Code != 200 {
+		t.Fatalf("frontier API: %d %s", w.Code, w.Body.String())
 	}
-	w := request(http.MethodGet, "/api/tasks/1/coverage-ledger", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"risk_class":"sqli"`) || !strings.Contains(w.Body.String(), `"frontier":[`) {
-		t.Fatalf("coverage: %d %s", w.Code, w.Body.String())
-	}
-	_ = entries
-	// tamper hook version/rollback
 	body := `{"name":"t-b4b5-ver","phase":"request","enabled":false,"actions":[{"type":"set_header","name":"X-V","value":"1"}]}`
-	w = request(http.MethodPost, "/api/traffic/hooks", body)
+	w := request(http.MethodPost, "/api/traffic/hooks", body)
 	if w.Code != 200 {
 		t.Fatalf("create: %d %s", w.Code, w.Body.String())
 	}
@@ -101,5 +105,26 @@ func TestCoverageFrontierAndHookVersions(t *testing.T) {
 	w = request(http.MethodPost, "/api/traffic/hooks/"+b4itoa(hk.ID)+"/rollback", `{"version":1}`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"name":"t-b4b5-ver"`) {
 		t.Fatalf("rollback: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestNoiseProfileSettingsAPI(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, settingNoiseProfile) })
+	if w := request(http.MethodPut, "/api/settings", `{"noise_profile":"balanced"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"noise_profile":"balanced"`) {
+		t.Fatalf("PUT noise: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(http.MethodGet, "/api/settings", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"noise_profile":"balanced"`) {
+		t.Fatalf("GET settings: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(http.MethodGet, "/api/settings/noise", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"profile":"balanced"`) {
+		t.Fatalf("GET noise: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(http.MethodPut, "/api/settings", `{"noise_profile":"loud"}`); w.Code != 400 {
+		t.Fatalf("invalid noise status=%d", w.Code)
+	}
+	if w := request(http.MethodPut, "/api/settings", `{"noise_profile":"off"}`); w.Code != 200 {
+		t.Fatalf("reset noise: %d %s", w.Code, w.Body.String())
 	}
 }
