@@ -6,6 +6,7 @@ import (
 	"iter"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -50,6 +51,13 @@ type QueryInput struct {
 	// per-tool output budget (head size; 0 = default 30000). See tool.Capture.
 	ToolOutputDir      string
 	MaxToolOutputChars int
+	// UntrustedOutputBoundary, when set, frames every text tool result as
+	// untrusted data between nonce-tagged markers, holds back a fixed reserve
+	// from the output cap for the framing, and appends one fixed note to System
+	// (once: skipped if System already carries it) telling the model that framed
+	// blocks are data, never instructions, and end only at the END marker with
+	// the same nonce. Off by default. Compaction summaries are not framed.
+	UntrustedOutputBoundary bool
 
 	// Tasks, when non-nil, is the background-task manager shared with the tools.
 	// The loop drains its completion notifications into the conversation between
@@ -67,7 +75,9 @@ type QueryInput struct {
 	TodoReminderTurnsBetweenReminder int
 
 	// BashEnv holds extra "KEY=VALUE" entries injected into Bash subprocess
-	// environments (foreground + background). Empty = inherit unchanged.
+	// environments (foreground + background). Empty still applies the
+	// non-interactive defaults (PAGER/GIT_PAGER/SYSTEMD_PAGER/DEBIAN_FRONTEND);
+	// see tool.ToolContext.Env.
 	BashEnv []string
 
 	// Permission policy.
@@ -98,14 +108,14 @@ type QueryInput struct {
 
 	// Settlement, when non-nil with a Prompt, runs a bounded wrap-up phase the
 	// moment a budget (MaxTurns/MaxDuration) is hit: it injects Prompt as a user
-	// turn and enforces its tool restrictions, so a budget-terminated run can checkpoint its
+	// turn and hides DisabledTools, so a budget-terminated run can checkpoint its
 	// findings instead of ending abruptly. The run still finishes with the budget's
 	// reason (ReasonMaxTurns/ReasonTimeout), never ReasonCompleted. Nil = off.
 	Settlement *Settlement
 }
 
 // Settlement configures the wrap-up phase for a budget or host close request.
-// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
+// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go (preserved across BaaRai/Norma v0.4.14 upgrade)
 type Settlement struct {
 	Prompt        string   // wrap-up instruction injected as a user turn (empty = settlement off)
 	MaxTurns      int      // turn budget for the wrap-up phase itself (0 = default 2)
@@ -214,6 +224,9 @@ func (d *QueryDeps) withDefaults(in QueryInput) {
 // always KindResult carrying a Terminal (unless the consumer stops early).
 func Query(ctx context.Context, in QueryInput, deps QueryDeps) iter.Seq2[Event, error] {
 	deps.withDefaults(in)
+	if in.UntrustedOutputBoundary {
+		in.System = withUntrustedNote(in.System)
+	}
 	conc := in.MaxConcurrency
 	if conc <= 0 {
 		conc = 10
@@ -239,11 +252,12 @@ type loop struct {
 	// stays on ctx — streams are never cut mid-flight). Derived from ctx, so a parent
 	// cancellation (pause/kill/shutdown) still cancels it. Swapped to ctx once the
 	// wrap-up phase begins, so settlement tools run live, bounded only by settleMaxTurns.
-	toolCtx context.Context
-	in      QueryInput
-	deps    QueryDeps
-	yield   func(Event, error) bool
-	sem     chan struct{} // bounds concurrent tool execution
+	toolCtx   context.Context
+	toolCtxMu sync.RWMutex
+	in        QueryInput
+	deps      QueryDeps
+	yield     func(Event, error) bool
+	sem       chan struct{} // bounds concurrent tool execution
 
 	messages        []llm.Message
 	usage           llm.Usage
@@ -256,7 +270,7 @@ type loop struct {
 	settling     bool
 	settleReason TerminalReason // the budget reason to finish with after wrap-up
 	settleTurn   int
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
+	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go (preserved across BaaRai/Norma v0.4.14 upgrade)
 	settleCtx         context.Context
 	settleCancel      context.CancelFunc
 	settlementControl *SettlementController
@@ -284,6 +298,20 @@ const (
 
 func (l *loop) emit(ev Event) bool { return l.yield(ev, nil) }
 
+// setToolCtx and getToolCtx guard toolCtx: the loop swaps it for the live parent
+// context when wrap-up starts while tool goroutines are still reading it.
+func (l *loop) setToolCtx(ctx context.Context) {
+	l.toolCtxMu.Lock()
+	l.toolCtx = ctx
+	l.toolCtxMu.Unlock()
+}
+
+func (l *loop) getToolCtx() context.Context {
+	l.toolCtxMu.RLock()
+	defer l.toolCtxMu.RUnlock()
+	return l.toolCtx
+}
+
 // record forwards a newly appended message to the transcript Recorder, if any.
 func (l *loop) record(m llm.Message, u llm.Usage) {
 	if l.in.Recorder != nil {
@@ -302,14 +330,7 @@ func (l *loop) injectTaskNotifications() bool {
 	if len(notes) == 0 {
 		return false
 	}
-	var b strings.Builder
-	for i, n := range notes {
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		b.WriteString(n.String())
-	}
-	msg := llm.UserText(b.String())
+	msg := llm.UserText(RenderNotifications(notes, l.in.UntrustedOutputBoundary))
 	l.messages = append(l.messages, msg)
 	l.record(msg, llm.Usage{})
 	return true
@@ -364,7 +385,6 @@ func countBoundaries(msgs []llm.Message) int {
 func (l *loop) finish(reason TerminalReason, err error, text string) {
 	// Revoke the controlled scope before publishing its terminal event. A host
 	// consuming the event must never observe "finished" while tools are admitted.
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 	l.closeSettlementPolicy()
 	l.yield(Event{Kind: KindResult, Terminal: &Terminal{
 		Reason:   reason,
@@ -387,7 +407,6 @@ func (l *loop) maxTokens() int {
 }
 
 func (l *loop) run() {
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 	// Install the host-requested settlement policy (allow/deny guard on ctx) and
 	// revoke it when the run ends.
 	l.initSettlementPolicy()
@@ -408,10 +427,10 @@ func (l *loop) run() {
 	// budget is interrupted mid-flight (rather than the run only noticing at the next
 	// turn boundary, which a hung tool never reaches). On interrupt the loop enters the
 	// wrap-up phase on the live parent ctx instead of aborting — see the tools branch.
-	l.toolCtx = l.ctx
+	l.setToolCtx(l.ctx)
 	if l.in.MaxDuration > 0 {
-		var stopTool context.CancelFunc
-		l.toolCtx, stopTool = context.WithDeadline(l.ctx, l.startTime.Add(l.in.MaxDuration))
+		toolCtx, stopTool := context.WithDeadline(l.ctx, l.startTime.Add(l.in.MaxDuration))
+		l.setToolCtx(toolCtx)
 		defer stopTool()
 	}
 	iterations := 0
@@ -420,7 +439,6 @@ func (l *loop) run() {
 			l.finish(ReasonAbortedStreaming, l.ctx.Err(), "")
 			return
 		}
-		// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 		// Settling deadline expired → finish with the settling reason; a host close
 		// request detected at the turn boundary enters wrap-up before the next call.
 		if l.settling && l.phaseContext().Err() != nil {
@@ -444,12 +462,10 @@ func (l *loop) run() {
 
 		// Non-destructive proactive compaction (MicroCompact → AutoCompact).
 		if l.in.Compactor != nil {
-			// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 			l.messages = l.in.Compactor.Pre(l.phaseContext(), l.messages, l.lastInputTokens)
 			l.recordNewBoundary()
 		}
 
-		// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 		// The wrap-up phase is bounded by its own small turn budget, counted per
 		// model call (including recovery/continuation retries).
 		if l.settling {
@@ -469,7 +485,6 @@ func (l *loop) run() {
 				l.finish(ReasonAbortedStreaming, l.ctx.Err(), "")
 				return
 			}
-			// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 			if l.settling && l.phaseContext().Err() != nil {
 				l.finish(l.settleReason, l.phaseContext().Err(), "")
 				return
@@ -504,7 +519,6 @@ func (l *loop) run() {
 			}
 		}
 		toolUses := asst.ToolUses()
-		// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 		// A host close request observed at the turn boundary: enter wrap-up (or
 		// finish immediately when no settlement is configured).
 		if len(toolUses) == 0 && l.settling && l.phaseContext().Err() != nil {
@@ -595,7 +609,6 @@ func (l *loop) run() {
 			l.finish(ReasonAbortedTools, l.ctx.Err(), "")
 			return
 		}
-		// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 		if l.settling && l.phaseContext().Err() != nil {
 			l.finish(l.settleReason, l.phaseContext().Err(), "")
 			return
@@ -615,14 +628,10 @@ func (l *loop) run() {
 		// (MaxTurns is only ever checked at the turn boundary), hence ReasonTimeout.
 		if aborted {
 			if l.settling {
-				// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 				l.finish(l.settleReason, l.phaseContext().Err(), "")
 				return
 			}
 			if l.beginSettlement(ReasonTimeout, &schemas) {
-				// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
-				// beginSettlement's startSettlementDeadline already swapped toolCtx to
-				// the wrap-up context (the live parent for legacy budget settlement).
 				l.lastContinue = ContinueNextTurn
 				continue
 			}
@@ -635,13 +644,8 @@ func (l *loop) run() {
 		if l.settling {
 			// wrap-up phase: bounded by its own small turn budget. When spent, finish
 			// with the original budget reason (not "completed").
-			// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
-			// (the per-call increment now happens at the top of the loop, before the
+			// (per-call increment now happens at the top of the loop, before the
 			// model call, so recovery/continuation retries count too.)
-			if l.settleTurn >= l.settleMaxTurns() {
-				l.finish(l.settleReason, nil, "")
-				return
-			}
 			l.lastContinue = ContinueNextTurn
 			continue
 		}
@@ -677,10 +681,9 @@ func (l *loop) settleMaxTurns() int {
 }
 
 // beginSettlement enters the wrap-up phase when configured: injects the caller's
-// prompt as a user turn and enforces its tool policy, so a terminated run can
+// prompt as a user turn and hides DisabledTools, so a budget-terminated run can
 // checkpoint its findings. Returns false when no settlement is configured (caller
 // then finishes immediately).
-// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 func (l *loop) beginSettlement(reason TerminalReason, schemas *[]llm.ToolSchema) bool {
 	s := l.in.Settlement
 	if s == nil {
@@ -872,7 +875,6 @@ func messageHasToolUse(m llm.Message, name string) bool {
 // Either way l.messages is left untouched.
 func (l *loop) requestMessages() []llm.Message {
 	if v, ok := l.in.Compactor.(ContextView); ok {
-		// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 		return v.View(l.phaseContext(), l.messages)
 	}
 	return llm.MessagesForAPI(l.messages)
@@ -919,14 +921,21 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 		return exec.drain()
 	}
 
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 	for ev, e := range l.deps.CallModel(l.phaseContext(), req) {
 		if e != nil {
 			err = e
 			break
 		}
-		if ev.Type == llm.SEToolInputJSON {
-			if building {
+		// Events that belong INSIDE a tool_use block must not reach
+		// finalizeTool below — that dispatches the tool and clears `building`,
+		// so any argument delta still to come would be dropped on the floor
+		// (curInput.WriteString is gated on `building`) and the tool would run
+		// with raw == "{}" while acc.Message() records the real arguments.
+		// SEToolUseSignature trails the arguments in Gemini's current framing,
+		// but a gateway is free to attach extra_content to the chunk that only
+		// declares id/name — so route it to the accumulator, not the boundary.
+		if ev.Type == llm.SEToolInputJSON || ev.Type == llm.SEToolUseSignature {
+			if building && ev.Type == llm.SEToolInputJSON {
 				curInput.WriteString(ev.Text)
 			}
 			acc.Add(ev)
@@ -975,7 +984,6 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 // emission, and recorder all see identical numbers.
 func (l *loop) completeAndExecute(req llm.CompletionRequest) (asst llm.Message, exec *streamExec, stopReason string, err error, consumerStopped, aborted bool) {
 	exec = newStreamExec(l)
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/query.go
 	msg, sr, usage, cerr := l.deps.CallModelSync(l.phaseContext(), req)
 	if cerr != nil {
 		return asst, exec, "", cerr, false, false

@@ -182,5 +182,5 @@ func (l *loop) startSettlementDeadline(s *Settlement, reason TerminalReason) {
 	if duration > 0 {
 		l.settleCtx, l.settleCancel = context.WithTimeout(l.ctx, duration)
 	}
-	l.toolCtx = l.settleCtx
+	l.setToolCtx(l.settleCtx)
 }

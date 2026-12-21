@@ -57,7 +57,7 @@ func (p *anthropicProvider) buildBody(req CompletionRequest, stream bool) ([]byt
 	// only when thinking is actively "enabled"; any other mode (incl. "disabled")
 	// strips them so Anthropic does not reject the request.
 	thinkingType := p.cfg.ThinkingType
-	thinkingEnabled := thinkingType != ""
+	thinkingEnabled := thinkingType == "enabled"
 	if req.Thinking != "" {
 		thinkingType = req.Thinking
 		thinkingEnabled = req.Thinking == "enabled"
@@ -169,7 +169,7 @@ func (p *anthropicProvider) Complete(ctx context.Context, req CompletionRequest)
 		return Message{}, "", Usage{}, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readBody(resp.Body, maxResponseBytes)
 	if err != nil {
 		return Message{}, "", Usage{}, err
 	}
@@ -187,6 +187,7 @@ func parseAnthropicResponse(raw []byte) (Message, string, Usage, error) {
 			Text      string          `json:"text"`
 			Thinking  string          `json:"thinking"`
 			Signature string          `json:"signature"`
+			Data      string          `json:"data"`
 			ID        string          `json:"id"`
 			Name      string          `json:"name"`
 			Input     json.RawMessage `json:"input"`
@@ -221,6 +222,8 @@ func parseAnthropicResponse(raw []byte) (Message, string, Usage, error) {
 			}
 		case "thinking":
 			blocks = append(blocks, ContentBlock{Type: BlockThinking, Thinking: b.Thinking, Signature: b.Signature})
+		case "redacted_thinking":
+			blocks = append(blocks, ContentBlock{Type: BlockRedactedThinking, Data: b.Data})
 		case "tool_use":
 			in := b.Input
 			if len(in) == 0 {
@@ -239,6 +242,7 @@ func parseAnthropicFrame(data string) (StreamEvent, bool, error) {
 			Type string `json:"type"`
 			ID   string `json:"id"`
 			Name string `json:"name"`
+			Data string `json:"data"`
 		} `json:"content_block"`
 		Delta struct {
 			Type        string `json:"type"`
@@ -263,10 +267,16 @@ func parseAnthropicFrame(data string) (StreamEvent, bool, error) {
 	case "message_start":
 		if f.Message.Usage != nil {
 			// Anthropic reports the full input side (input + cache read/creation) in
-			// BOTH message_start and message_delta. To avoid double-counting when the
-			// accumulator folds both events, message_start carries ONLY the input side
-			// and message_delta carries ONLY output. The initial output_tokens here is
-			// a placeholder (≈1), so drop it — the real output comes from message_delta.
+			// BOTH message_start and message_delta — the two ECHO it rather than
+			// partition it. Both events therefore carry the input side, and
+			// Usage.MergeEcho (not Add) is what keeps it from doubling: it takes the
+			// max per echoed field and accumulates only output. Do NOT "fix" this by
+			// making message_delta output-only again — Anthropic-compatible
+			// emulations report zeros here and the real input counts only in
+			// message_delta, and dropping the delta's input side meters them at 0.
+			//
+			// The initial output_tokens here is a placeholder (≈1), so drop it: it is
+			// not an echo of anything and MergeEcho would add it to the real count.
 			u := f.Message.Usage.norm()
 			u.OutputTokens = 0
 			return StreamEvent{Type: SEMessageStart, Usage: u}, true, nil
@@ -274,6 +284,9 @@ func parseAnthropicFrame(data string) (StreamEvent, bool, error) {
 	case "content_block_start":
 		if f.ContentBlock.Type == "tool_use" {
 			return StreamEvent{Type: SEToolUseStart, ToolID: f.ContentBlock.ID, ToolName: f.ContentBlock.Name}, true, nil
+		}
+		if f.ContentBlock.Type == "redacted_thinking" {
+			return StreamEvent{Type: SERedactedThinking, Text: f.ContentBlock.Data}, true, nil
 		}
 	case "content_block_delta":
 		switch f.Delta.Type {
@@ -289,10 +302,11 @@ func parseAnthropicFrame(data string) (StreamEvent, bool, error) {
 	case "message_delta":
 		ev := StreamEvent{Type: SEMessageDelta, StopReason: f.Delta.StopReason}
 		if f.Usage != nil {
-			// Only output here — the input side (input/cache) was already counted at
-			// message_start; message_delta re-echoes it, so counting it again would
-			// double the input/cache totals.
-			ev.Usage = Usage{OutputTokens: f.Usage.OutputTokens}
+			// Output plus the input side. Real Anthropic re-echoes the input counts
+			// from message_start (the accumulator deduplicates echoed fields with
+			// max, so nothing doubles); Anthropic-compatible emulations that report
+			// zeros in message_start get their real input counts recovered here.
+			ev.Usage = f.Usage.norm()
 		}
 		return ev, true, nil
 	case "message_stop":
@@ -337,6 +351,15 @@ func (u anthropicUsage) norm() Usage {
 // recorded with no text or tool_use. (A thinking-only turn WITH thinking
 // enabled keeps its thinking block — that is valid content and must be
 // replayed.)
+//
+// It also clears ContentBlock.ThoughtSignature, which belongs to Gemini's
+// OpenAI-compatible endpoint. anthropicReq.Messages is []Message, so
+// ContentBlock is marshaled straight onto the Anthropic wire and any populated
+// field becomes a key inside a tool_use block — Anthropic answers an unknown key
+// with "Extra inputs are not permitted". That history is reachable: transcripts
+// persist llm.Message verbatim, so a session recorded against Gemini and then
+// resumed (or summarized, or handed to a subagent) with an Anthropic provider
+// would fail on every turn.
 func filterThinkingBlocks(msgs []Message, thinkingEnabled bool) []Message {
 	out := make([]Message, 0, len(msgs))
 	for _, m := range msgs {
@@ -344,22 +367,70 @@ func filterThinkingBlocks(msgs []Message, thinkingEnabled bool) []Message {
 		if !thinkingEnabled {
 			filtered := make([]ContentBlock, 0, len(content))
 			for _, b := range content {
-				if b.Type != BlockThinking {
+				if b.Type != BlockThinking && b.Type != BlockRedactedThinking {
 					filtered = append(filtered, b)
 				}
 			}
 			content = filtered
+		} else {
+			// Keep thinking/redacted_thinking blocks ordered before text/tool_use
+			// blocks as required by Anthropic.
+			var thinkingBlocks []ContentBlock
+			var otherBlocks []ContentBlock
+			for _, b := range content {
+				if b.Type == BlockThinking || b.Type == BlockRedactedThinking {
+					thinkingBlocks = append(thinkingBlocks, b)
+				} else {
+					otherBlocks = append(otherBlocks, b)
+				}
+			}
+			if len(thinkingBlocks) > 0 && len(otherBlocks) > 0 {
+				reordered := make([]ContentBlock, 0, len(content))
+				reordered = append(reordered, thinkingBlocks...)
+				reordered = append(reordered, otherBlocks...)
+				content = reordered
+			}
 		}
 		if len(content) == 0 {
 			continue // empty content array is rejected by Anthropic — drop it
 		}
-		if len(content) == len(m.Content) {
+		content = stripThoughtSignatures(content)
+		if len(content) == len(m.Content) && sameBacking(content, m.Content) {
 			out = append(out, m)
 		} else {
 			out = append(out, Message{Role: m.Role, Content: content})
 		}
 	}
 	return out
+}
+
+// stripThoughtSignatures clears ThoughtSignature on every block, copying only
+// when at least one is set so untouched history keeps sharing its backing array.
+// Callers own the returned slice; the input is never mutated — it belongs to the
+// caller's conversation state and must survive the request unchanged.
+func stripThoughtSignatures(content []ContentBlock) []ContentBlock {
+	idx := -1
+	for i, b := range content {
+		if b.ThoughtSignature != "" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return content
+	}
+	out := make([]ContentBlock, len(content))
+	copy(out, content)
+	for i := idx; i < len(out); i++ {
+		out[i].ThoughtSignature = ""
+	}
+	return out
+}
+
+// sameBacking reports whether two slices share their first element's address,
+// i.e. whether a normalization step above returned the input untouched.
+func sameBacking(a, b []ContentBlock) bool {
+	return len(a) == 0 || len(b) == 0 || &a[0] == &b[0]
 }
 
 // mergeAdjacentSameRole coalesces consecutive same-role messages into one by
