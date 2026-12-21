@@ -46,7 +46,7 @@ const (
 	ReasonHookStopped       TerminalReason = "hook_stopped"        // a tool/hook stopped continuation
 	ReasonMaxTurns          TerminalReason = "max_turns"           // hit MaxTurns
 	ReasonTimeout           TerminalReason = "timeout"             // hit a wall-clock run budget (host-imposed)
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/event.go
+	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/event.go (preserved across BaaRai/Norma v0.4.14 upgrade)
 	ReasonSettlementRequested TerminalReason = "settlement_requested" // host requested checkpointing; not goal completion
 )
 

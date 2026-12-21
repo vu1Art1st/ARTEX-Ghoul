@@ -20,15 +20,25 @@ func acceptsRawInput(t tool.CoreTool) bool {
 	return ok && r.AcceptsRawInput()
 }
 
-// execOne resolves, permission-checks, and runs a single tool call, returning a
+// validateToolInput applies the schema gate (FR-04.5) unless the tool opted out of it
+// (see rawInputTool). It is shared by the first validation and by the re-validation of
+// a rewritten input.
+func validateToolInput(t tool.CoreTool, input json.RawMessage) error {
+	if acceptsRawInput(t) {
+		return nil
+	}
+	return tool.ValidateInput(t.InputSchema(), input)
+}
+
+// execOne resolves a single tool call (pre-tool hook first, then schema validation
+// and the permission check on the resulting input) and runs it, returning a
 // tool_result block and any extra messages the tool injects after its result
 // (Result.Extra — e.g. the Skill tool's instructions message). It never panics;
 // failures become error results. It is safe to call from the streaming
 // executor's goroutines (read-only access to loop config; permission/hook
 // callbacks are the host's responsibility to make safe).
 func (l *loop) execOne(use llm.ContentBlock, emitProgress func(tool.ProgressInfo)) (llm.ContentBlock, []llm.Message) {
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/tools.go
-	ctx := l.toolCtx
+	ctx := l.getToolCtx()
 	if ctx == nil {
 		ctx = l.ctx
 	}
@@ -39,7 +49,7 @@ func (l *loop) execOne(use llm.ContentBlock, emitProgress func(tool.ProgressInfo
 // re-checks the host execution guard immediately before the tool callback, so a
 // settlement request that lands mid-turn rejects tools (including deferred tools
 // invoked through the always-loaded dispatcher and subagents).
-// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/tools.go
+// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/tools.go (preserved across BaaRai/Norma v0.4.14 upgrade)
 func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, emitProgress func(tool.ProgressInfo)) (llm.ContentBlock, []llm.Message) {
 	if err := tool.CheckExecution(ctx, use.Name); err != nil {
 		return llm.ToolResultText(use.ID, err.Error(), true), nil
@@ -50,16 +60,26 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, emitPro
 	}
 	input := use.Input
 
+	// Pre-tool hook. It runs first, so that the schema gate and the permission
+	// pipeline below judge the input that will actually execute: a rewrite applied
+	// after approval would let a hook swap an approved call for another one, past
+	// the tool's own hard-deny rules. Hooks see the model's input unvalidated.
+	if l.in.Hooks != nil {
+		if block, msg, updated := l.in.Hooks.PreToolUse(ctx, use.Name, input); block {
+			return llm.ToolResultText(use.ID, "Blocked by hook: "+msg, true), nil
+		} else if len(updated) > 0 {
+			input = updated
+		}
+	}
+
 	// Schema validation (FR-04.5).
 	//
 	// A tool may opt out by reporting AcceptsRawInput: it parses its own
 	// arguments and would rather repair a malformed call than have it rejected
 	// here, where the only possible answer is a generic error. The schema is
 	// still advertised to the model either way — see tool.Spec.RawInput.
-	if !acceptsRawInput(t) {
-		if err := tool.ValidateInput(t.InputSchema(), input); err != nil {
-			return llm.ToolResultText(use.ID, "Error: invalid tool input: "+err.Error(), true), nil
-		}
+	if err := validateToolInput(t, input); err != nil {
+		return llm.ToolResultText(use.ID, "Error: invalid tool input: "+err.Error(), true), nil
 	}
 
 	mode := l.in.PermissionMode
@@ -87,17 +107,23 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, emitPro
 		}
 		return llm.ToolResultText(use.ID, "Tool call was not permitted: "+msg, true), nil
 	}
+	// A decision can carry a rewritten input: the host's approval callback (the user
+	// edited the call) or the tool's own CheckPermissions (pipeline stage 3). The
+	// pipeline above never judged it, so judge it here: it must satisfy the schema, and
+	// the tool's own hard-deny rules must hold. Only Deny counts on this re-check: an
+	// Ask would re-prompt for a call that was already approved.
 	if len(dec.UpdatedInput) > 0 {
-		input = dec.UpdatedInput
-	}
-
-	// Pre-tool hook.
-	if l.in.Hooks != nil {
-		if block, msg, updated := l.in.Hooks.PreToolUse(ctx, use.Name, input); block {
-			return llm.ToolResultText(use.ID, "Blocked by hook: "+msg, true), nil
-		} else if len(updated) > 0 {
-			input = updated
+		if err := validateToolInput(t, dec.UpdatedInput); err != nil {
+			return llm.ToolResultText(use.ID, "Error: invalid tool input: "+err.Error(), true), nil
 		}
+		if re := t.CheckPermissions(ctx, dec.UpdatedInput, pc); re.Behavior == permission.Deny {
+			msg := re.Message
+			if msg == "" {
+				msg = "denied"
+			}
+			return llm.ToolResultText(use.ID, "Tool call was not permitted: "+msg, true), nil
+		}
+		input = dec.UpdatedInput
 	}
 
 	tc := &tool.ToolContext{
@@ -110,10 +136,14 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, emitPro
 		Tasks:          l.in.Tasks,
 		Env:            l.in.BashEnv,
 	}
+	// Framing adds bytes after the cap; hold them back from the head budget
+	// (tools that Capture themselves see the same reduced cap).
+	if l.in.UntrustedOutputBoundary {
+		tc.MaxOutputChars = boundaryCap(tool.MaxOutput(tc), boundaryReserve(l.in.ToolOutputDir))
+	}
 	// toolCtx carries the run's MaxDuration deadline, so a tool that overruns the
 	// wall-clock budget is interrupted here (the turn loop then enters wrap-up). During
 	// the wrap-up phase toolCtx is the live parent ctx, so settlement tools run freely.
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/tools.go
 	res, err := tool.Invoke(ctx, t, input, tc)
 	if err != nil {
 		res = tool.Errorf("Error: " + err.Error())
@@ -124,7 +154,7 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, emitPro
 	// (the failure mode that motivated this net). CaptureOnce is idempotent:
 	// output a tool already spilled/truncated carries a marker and is left
 	// untouched, so this never double-truncates or double-spills.
-	res = capOutput(tc, res)
+	res = capOutput(tc, res, l.in.UntrustedOutputBoundary)
 
 	if l.in.Hooks != nil {
 		raw, _ := json.Marshal(res.Flatten())
@@ -141,11 +171,24 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, emitPro
 // capOutput runs every text block of a tool result through the idempotent
 // output cap (tool.CaptureOnce). Non-text blocks pass through untouched. It is
 // the one place that guarantees no tool's output — however constructed — can
-// blow past the context budget.
-func capOutput(tc *tool.ToolContext, res tool.Result) tool.Result {
+// blow past the context budget. When boundary is set, each text block is then
+// framed as untrusted data (see wrapUntrusted) under one fresh nonce per call.
+func capOutput(tc *tool.ToolContext, res tool.Result, boundary bool) tool.Result {
 	for i, b := range res.Content {
 		if b.Type == llm.BlockText {
 			res.Content[i].Text = tool.CaptureOnce(tc, b.Text)
+		}
+	}
+	if !boundary {
+		return res
+	}
+	nonce, err := newBoundaryNonce()
+	if err != nil {
+		return tool.Errorf("Error: cannot frame tool output as untrusted: " + err.Error())
+	}
+	for i, b := range res.Content {
+		if b.Type == llm.BlockText {
+			res.Content[i].Text = wrapUntrusted(nonce, b.Text)
 		}
 	}
 	return res

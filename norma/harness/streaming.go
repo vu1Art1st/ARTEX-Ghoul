@@ -36,7 +36,7 @@ type tracked struct {
 	result llm.ContentBlock
 	extra  []llm.Message // messages the tool injects after its result (Result.Extra)
 	prog   []string
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/streaming.go
+	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/streaming.go (preserved across BaaRai/Norma v0.4.14 upgrade)
 	release func() // actual goroutine completion, distinct from a synthetic result
 }
 
@@ -84,7 +84,6 @@ func (e *streamExec) processQueue() {
 		}
 		if e.canStartLocked(t.safe) {
 			t.status = stExecuting
-			// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/streaming.go
 			// Register this dispatch with the settlement controller so a host-requested
 			// settlement can wait for actually-running tools to exit.
 			t.release = e.l.settlementControl.trackTool()
@@ -100,7 +99,6 @@ func (e *streamExec) processQueue() {
 }
 
 func (e *streamExec) run(t *tracked) {
-	// Ported from sharenjun/ARTEX-main@cf084b8 norma/harness/streaming.go
 	defer t.release()
 	e.l.sem <- struct{}{} // bound concurrent tool execution
 	defer func() { <-e.l.sem }()
@@ -175,7 +173,8 @@ func (e *streamExec) finish() (consumerStopped, aborted bool) {
 		// run's own MaxDuration deadline firing on an in-flight tool. Either way we
 		// synthesize interrupted results and report aborted; the turn loop then decides
 		// (parent-cancel → abort, budget-only → wrap-up) via ctx vs toolCtx.
-		if e.l.toolCtx.Err() != nil {
+		toolCtx := e.l.getToolCtx()
+		if toolCtx.Err() != nil {
 			return !e.drainSynthetic("tool execution interrupted"), true
 		}
 		if !e.pending() {
@@ -186,7 +185,7 @@ func (e *streamExec) finish() (consumerStopped, aborted bool) {
 		}
 		select {
 		case <-e.notify:
-		case <-e.l.toolCtx.Done():
+		case <-toolCtx.Done():
 		}
 	}
 }

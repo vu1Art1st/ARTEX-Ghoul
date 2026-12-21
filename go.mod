@@ -1,14 +1,15 @@
 module github.com/Autumn-27/artex
 
 // Upstream github.com/Autumn-27/norma went closed-source and is no
-// longer publicly accessible; v0.4.3 was restored from the Go module
-// proxy into ./norma.
+// longer publicly accessible. ./norma is the BaaRai/Norma v0.4.14
+// snapshot (Apache-2.0), upgraded from v0.4.3 with this repository's
+// ARTEX-main settlement/execution-guard and planner-todo patches preserved.
 replace github.com/Autumn-27/norma => ./norma
 
 go 1.26.3
 
 require (
-	github.com/Autumn-27/norma v0.4.3
+	github.com/Autumn-27/norma v0.4.14
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.10.0
