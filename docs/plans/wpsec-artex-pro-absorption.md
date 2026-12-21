@@ -112,7 +112,7 @@
 | --- | --- | --- | --- |
 | **B1 ✅** | 交付报告后端层（新表/CRUD/生成/恢复）、CVSS 4.0 纯函数、提示词 v22 迁移（A1/A2/A4/A5） | `go build ./db ./server ./agent`；`go vet`；`db`/`server` 模板/事实字段/CVSS/恢复/迁移单测；隔离库 `ghoul_test_*` API 冒烟；旧 8 章节报告回归 | `GHOUL_DELIVERY_REPORT_V2=off`；停用新路由/调度恢复；新表保留；旧 `findings.report` 不受影响 |
 | **B2 ✅** | Burp 复现包 zip + Python 重放脚本 + 交付报告前端（Report Tab/发现详情/Burp 下载/CVSS 展示）（A3/A6） | `go build ./server`；`server` burp 包测试；`pnpm exec tsc --noEmit && pnpm build:static`；前端 `delivery-report.test.ts`；隔离库导出冒烟（404/200/内容清单） | 关闭前端入口与路由；`delivery-report.ts` 新文件可移除；后端保留 B1 不依赖 |
-| **B3** | 固定样本报告评测工具 + 受控 live 接口（默认关闭）（A7） | `python3 -m unittest`（tools/report-eval）；`go test ./server -run TestReportEval`；`go build ./server`；默认关闭路由 404；不真实调模型在冒烟中只测 info/404 | 移除 `tools/report-eval` 与 `server/report_eval.go`/路由；环境变量无副作用 |
+| **B3 ✅** | 固定样本报告评测工具 + 受控 live 接口（默认关闭）（A7） | `python3 -m unittest`（tools/report-eval）；`go test ./server -run TestReportEval`；`go build ./server`；默认关闭路由 404；不真实调模型在冒烟中只测 info/404 | 移除 `tools/report-eval` 与 `server/report_eval.go`/路由；环境变量无副作用 |
 | **B4** | 任务运行时间窗口（新表/守卫/UI，未设置即现状）（A8） | `go test ./db ./server` 窗口测试；`go build ./server`；`tsc`/`build:static`；隔离库 API 冒烟（不设窗口/设一次/到期暂停/审计） | 新列/新表保留但停用路由/守卫；未设置窗口任务行为不变 |
 | **B5** | sidequestion 摘要分块修复（A9） | `go test ./sidequestion -count=1`；`go vet ./sidequestion` | 只回退该函数常量/错误分支；当前测试保持 |
 
@@ -286,3 +286,29 @@
 - `BurpPackageDownloadButton` 在源详情页未见引用，本次按计划接入发现详情头部（有绑定流量且非继承时显示）。
 - 源 ReportTab 无 DOCX 导出按钮；本次保留当前仓库原有的 `api.exportTaskDocx` 能力。
 - 交付报告后端/前端均沿用 B1 的 `GHOUL_DELIVERY_REPORT_V2` 默认开启语义（Burp 路由随该开关注册）；其余选项仍默认关闭/未配置=现状。
+
+### B3 — 固定样本报告评测工具 + 受控 live 接口（A7）✅ 已完成
+
+**改了什么**
+
+- 新增 `tools/report-eval/`（固定 6 个样本、`corpus.go`、`policies/before.go`、`evaluate.py`、`test_evaluate.py`、`README.md`）；服务端评测数据随二进制嵌入。
+- 新增 `server/report_eval.go`（`GET /api/report-eval`、`POST /api/report-eval/{case_id}`；一次模型调用、固定输入、拒绝自定义内容）；环境变量 `GHOUL_REPORT_EVAL_ENABLED` 优先、兼容 `ARTEX_REPORT_EVAL_ENABLED`，默认关闭且 handler 内 404 门禁；`server/server.go` 追加路由；`server/report_eval_b3_test.go` 移植源测试。
+- **B2 偏差自动修正**：新增 `web/src/lib/delivery-report.test.ts` 与 `web/package.json` 的 `test:delivery`（利用现有 ts-node 以 CommonJS 转译运行，不改依赖锁文件）；`pnpm run test:delivery` 27/27 通过，补齐 B2 前端测试缺口。
+- `tools/report-eval/README.md` 环境变量示例更新为 `GHOUL_REPORT_EVAL_ENABLED`（legacy 回退在服务端代码保留）。
+
+**证据**
+
+| 命令/检查 | 结果 |
+| --- | --- |
+| `cd tools/report-eval && python3 -m unittest -v` | 18 tests OK |
+| `go test ./tools/report-eval -count=1` | `ok` |
+| `go test ./server -run 'TestReportEval|TestDeliveryReportTimeHints' -count=1`（隔离库 `ghoul_test_b3`） | `ok` |
+| 全量 `go test ./db ./agent ./traffic ./tools/report-eval ./server -count=1`（`ghoul_test_b3_final`） | 全部 `ok`（server 103.131s） |
+| `cd web && pnpm exec tsc --noEmit && pnpm run test:delivery && pnpm build:static` | 通过；delivery-report 27/27 通过 |
+| 冒烟：`.cache/smoke-b3/ghoul ...` | health/auth=200、未认证 `/api/report-eval`=401、无 panic/fatal |
+
+**偏差/说明**
+
+- 评测接口默认关闭（未设置 `GHOUL_REPORT_EVAL_ENABLED` 时返回 404）；测试通过注入 `reportEvalProvider` 验证请求不含工具且不暴露密钥，冒烟未调用真实模型。
+- 源 `RotateSecretKey` 等 secrets 基础设施不在本仓库，评测接口与交付报告均沿用当前凭据/JWT 体系。
+- B3 未启动靶场（评测接口默认关闭且不调用真实模型；按用户“靶场按需启动”执行）。
