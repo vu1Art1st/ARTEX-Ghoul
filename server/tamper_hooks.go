@@ -56,6 +56,7 @@ func (s *Server) tamperCreateHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.reloadRewriteRules()
 	writeJSON(w, 200, out)
 }
 
@@ -76,6 +77,7 @@ func (s *Server) tamperUpdateHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	s.reloadRewriteRules()
 	writeJSON(w, 200, out)
 }
 
@@ -89,6 +91,7 @@ func (s *Server) tamperDeleteHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	s.reloadRewriteRules()
 	writeJSON(w, 200, map[string]any{"deleted": true})
 }
 
@@ -109,6 +112,7 @@ func (s *Server) tamperToggleHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.reloadRewriteRules()
 	writeJSON(w, 200, map[string]any{"id": id, "enabled": req.Enabled})
 }
 
@@ -157,4 +161,45 @@ func parseRequestURL(raw string) (*url.URL, error) {
 		raw = "http://example.invalid/"
 	}
 	return url.Parse(raw)
+}
+
+func (s *Server) tamperListHookVersions(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, 400, "bad hook id")
+		return
+	}
+	if _, err := s.m.pg.GetTrafficTamperHook(id); err != nil {
+		writeErr(w, 404, err.Error())
+		return
+	}
+	list, err := s.m.pg.ListTrafficTamperHookVersions(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"versions": list})
+}
+
+func (s *Server) tamperRollbackHook(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, 400, "bad hook id")
+		return
+	}
+	var req struct {
+		Version int `json:"version"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	out, err := s.m.pg.RollbackTrafficTamperHook(id, req.Version)
+	if err != nil {
+		writeErr(w, 404, err.Error())
+		return
+	}
+	s.reloadRewriteRules()
+	s.reloadRewriteRules()
+	writeJSON(w, 200, out)
 }

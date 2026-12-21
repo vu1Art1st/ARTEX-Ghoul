@@ -1277,6 +1277,8 @@ export const api = {
   deleteTrafficHook: (id: number) => del<{ deleted: boolean }>(`/traffic/hooks/${id}`),
   toggleTrafficHook: (id: number, enabled: boolean) => post<{ id: number; enabled: boolean }>(`/traffic/hooks/${id}/toggle`, { enabled }),
   dryRunTrafficHook: (body: { phase?: string; actions: unknown[]; method?: string; url?: string; headers?: Record<string, string>; body?: string }) => post<{ ok: boolean; changed?: boolean; lines?: unknown[]; errors?: Record<string, string> }>(`/traffic/hooks/dry-run`, body),
+  trafficHookVersions: (id: number) => get<{ versions: (TamperHook & { created_at: string })[] }>(`/traffic/hooks/${id}/versions`),
+  rollbackTrafficHook: (id: number, version: number) => post<TamperHook>(`/traffic/hooks/${id}/rollback`, { version }),
 
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),

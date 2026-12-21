@@ -2743,3 +2743,30 @@ CREATE TABLE IF NOT EXISTS traffic_tamper_hooks (
 DROP TRIGGER IF EXISTS trg_traffic_tamper_hooks_upd ON traffic_tamper_hooks;
 CREATE TRIGGER trg_traffic_tamper_hooks_upd BEFORE UPDATE ON traffic_tamper_hooks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ═══ BaaRai B4 补齐：覆盖前沿（精简版）═══
+CREATE TABLE IF NOT EXISTS coverage_frontier (
+    task_id         BIGINT NOT NULL,
+    surface         TEXT NOT NULL,
+    risk_area       TEXT NOT NULL,
+    vector          TEXT NOT NULL DEFAULT '',
+    actor           TEXT NOT NULL DEFAULT '',
+    state           TEXT NOT NULL DEFAULT 'untested',
+    requires_device BOOLEAN NOT NULL DEFAULT false,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, surface, risk_area, vector, actor)
+);
+
+ALTER TABLE traffic_tamper_hooks ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS traffic_tamper_hook_versions (
+    id         BIGSERIAL PRIMARY KEY,
+    hook_id    BIGINT NOT NULL REFERENCES traffic_tamper_hooks(id) ON DELETE CASCADE,
+    version    INT NOT NULL,
+    name       TEXT NOT NULL,
+    phase      TEXT NOT NULL,
+    enabled    BOOLEAN NOT NULL,
+    actions    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    matchers   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(hook_id, version)
+);

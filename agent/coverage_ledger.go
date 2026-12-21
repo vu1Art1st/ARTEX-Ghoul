@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -62,6 +63,33 @@ func CoverageLedgerBlock(entries []db.CoverageEntry) string {
 		b.WriteString(fmt.Sprintf("\n- %s：%s", e.RiskClass, e.Outcome))
 		if strings.TrimSpace(e.Note) != "" {
 			b.WriteString("（" + e.Note + "）")
+		}
+	}
+	return b.String()
+}
+
+// CoverageFrontierLister is injected by the server.
+var CoverageFrontierLister func(taskID int64) ([]db.CoverageFrontierCell, error)
+
+func CoverageFrontierBlock(cells []db.CoverageFrontierCell) string {
+	if len(cells) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n━━ 覆盖前沿（未覆盖优先）━━")
+	sort.Slice(cells, func(i, j int) bool {
+		if cells[i].State != cells[j].State {
+			return cells[i].State == "untested"
+		}
+		return cells[i].RiskArea < cells[j].RiskArea
+	})
+	for i, c := range cells {
+		if i >= 25 {
+			break
+		}
+		b.WriteString("\n- " + c.Surface + " / " + c.RiskArea + "：" + c.State)
+		if c.Vector != "" {
+			b.WriteString("（vector=" + c.Vector + "）")
 		}
 	}
 	return b.String()

@@ -28,6 +28,22 @@ func (s *Server) reloadRewriteRules() {
 		s.m.traffic.SetRewriteRules(nil)
 		return
 	}
+	if hooks, herr := s.m.pg.ListTrafficTamperHooks(); herr == nil {
+		for _, h := range hooks {
+			if !h.Enabled {
+				continue
+			}
+			var acts []rewrite.Action
+			var ms rewrite.Matchers
+			_ = json.Unmarshal(h.Actions, &acts)
+			_ = json.Unmarshal(h.Matchers, &ms)
+			phase := rewrite.Phase(h.Phase)
+			if phase == "" {
+				phase = rewrite.PhaseRequest
+			}
+			rules = append(rules, rewrite.Rule{ID: h.ID, Name: h.Name, Enabled: true, Phase: phase, Matchers: ms, Actions: acts})
+		}
+	}
 	s.m.traffic.SetRewriteRules(rewrite.Compile(rules, rewrite.Options{}))
 }
 

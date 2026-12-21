@@ -222,6 +222,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		return pg.RecordCoverage(taskID, riskClass, outcome, note, actor)
 	}
 	agent.CoverageLister = func(taskID int64) ([]db.CoverageEntry, error) { return pg.ListCoverage(taskID) }
+	agent.CoverageFrontierLister = func(taskID int64) ([]db.CoverageFrontierCell, error) { return pg.ListCoverageFrontier(taskID) }
 	agent.ListTaskArtifacts = func(taskID string) ([]db.TaskArtifact, error) { return pg.ListTaskArtifacts(taskID) }
 	agent.TaskArtifactQuota = func(taskID string) (count int, bytes int64, maxCount int, maxBytes int64) {
 		count, bytes, _ = pg.CountTaskArtifacts(taskID)
