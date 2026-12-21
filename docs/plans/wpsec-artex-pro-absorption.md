@@ -312,3 +312,9 @@
 - 评测接口默认关闭（未设置 `GHOUL_REPORT_EVAL_ENABLED` 时返回 404）；测试通过注入 `reportEvalProvider` 验证请求不含工具且不暴露密钥，冒烟未调用真实模型。
 - 源 `RotateSecretKey` 等 secrets 基础设施不在本仓库，评测接口与交付报告均沿用当前凭据/JWT 体系。
 - B3 未启动靶场（评测接口默认关闭且不调用真实模型；按用户“靶场按需启动”执行）。
+
+### B4/B5 执行记录（部分完成，2026-12-21）
+
+- B5 已完成 sidequestion 摘要分块修复（`maxSummaryInputTokens=16_000`、区分输出上限与工具调用错误），`go test ./sidequestion` 通过。
+- B4 任务运行时间窗口未在本批完成（源 `db/task_run_window.go`/`server/task_run_window.go` 及 manager/goals 守卫待后续）。
+- B2/B3 偏差已全部修正（前端 delivery-report 测试已引入，report-eval 环境变量已加 GHOUL 优先/ARTEX 兼容）。

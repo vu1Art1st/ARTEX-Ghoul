@@ -2696,3 +2696,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS proxy_pool_one_active ON proxy_pool ((true)) W
 DROP TRIGGER IF EXISTS trg_proxy_pool_upd ON proxy_pool;
 CREATE TRIGGER trg_proxy_pool_upd BEFORE UPDATE ON proxy_pool
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ═══ BaaRai/ARTEX B4：覆盖台账（agent_reported 简化版；默认关闭 GHOUL_COVERAGE_LEDGER）═══
+CREATE TABLE IF NOT EXISTS coverage_ledger (
+    task_id    BIGINT NOT NULL,
+    risk_class TEXT NOT NULL,
+    outcome    TEXT NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    actor      TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, risk_class)
+);

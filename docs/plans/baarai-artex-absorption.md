@@ -341,3 +341,9 @@
 - 源侧 `proxy_check` 的 noise governor/egress 节流依赖 B5 的 egress 包，本批直接调用 `probeProxy` 并保留单条 in-flight 去重、超时与取消语义。
 - `proxy_check_url` 设置校验/掩码保存已接入；`proxy_pool` 路由默认无激活项，创建不会改变全局代理，激活需显式 POST。
 - B3 未启动靶场（代理池/流量工具为非渗透平台能力，按用户“靶场按需启动”执行）。
+
+### B4/B5 执行记录（部分完成，2026-12-21）
+
+- B4 已实现精简覆盖台账：`coverage_ledger` 表/`RecordCoverage`/`ListCoverage`、`record_coverage` 工具、planner 注入块、`/api/tasks/{id}/coverage-ledger`、`coverage_ledger_enabled` 默认关闭；未移植源完整 frontier/风险别名/报告覆盖章节。
+- B5 仅完成实验开关接入（noise/untrusted/anti-poll 默认关闭 + 设置页可视开关）；源 `egress` 噪声治理、`data_envelope` 不可信输出封套、`antipoll`/`budget` 运行时逻辑尚未移植。
+- 流量改写立项：已移植 `traffic/rewrite` 引擎、`exchange_rewrites` 表、捕获请求/响应改写与 trace 持久化、`Rewritten` 过滤/`RewriteInfo`/`RewriteStats`、`traffic_rewrite_enabled` 开关与 `/api/traffic/rewrite-rules` API；未移植源 `traffic_hooks`/tamper hook 完整管理面。

@@ -57,6 +57,7 @@ type Worker struct {
 	findingRecorder FindingRecorder
 	// artifactRecorder 由 host 注入：证据附件（截图/样本/日志）落盘登记。
 	artifactRecorder ArtifactRecorder
+	visionFn         func() bool
 	prov             llm.Provider
 	model            string
 	workDir          string
@@ -477,6 +478,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetArtifactRecorder(w.artifactRecorder)
+	tsx.SetVision(w.visionFn != nil && w.visionFn())
 	// Ported from sharenjun/ARTEX-main@cf084b8（B4）：目标达成必须经独立、无工具的复核。
 	tsx.SetGoalProofReviewer(NewGoalProofReviewer(w.prov))
 	tsx.SetTaskID(taskID)

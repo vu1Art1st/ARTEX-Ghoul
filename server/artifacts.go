@@ -27,7 +27,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/docpreview"
 )
 
 // 证据附件限额（v0.5.0）。默认"样本策略"：worker 只保存证明性样本，全量
@@ -171,8 +173,55 @@ func (s *Server) RecordArtifact(taskID, findingID int64, runDir, relPath, name, 
 	return s.recordArtifactAbs(abs, taskKey, findingID, name, kind, sourceURL, note, info.Size())
 }
 
+func taskArtifactsGate(w http.ResponseWriter) bool {
+	if agent.TaskArtifactsEnabled() {
+		return true
+	}
+	http.NotFound(w, nil)
+	return false
+}
+
+func (s *Server) previewGate(w http.ResponseWriter) bool {
+	if !agent.TaskArtifactsEnabled() || !s.artifactPreviewSettingEnabled() {
+		http.NotFound(w, nil)
+		return false
+	}
+	return true
+}
+
+func (s *Server) serveArtifactPreviewHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.previewGate(w) {
+		return
+	}
+	s.serveArtifactPreview(w, r)
+}
+
+func (s *Server) serveArtifactDataPreviewHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.previewGate(w) {
+		return
+	}
+	s.serveArtifactDataPreview(w, r)
+}
+
+func (s *Server) regenerateArtifactPreviewHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.previewGate(w) {
+		return
+	}
+	s.regenerateArtifactPreview(w, r)
+}
+
+func (s *Server) autoBindArtifactsHandler(w http.ResponseWriter, r *http.Request) {
+	if !taskArtifactsGate(w) {
+		return
+	}
+	s.autoBindArtifacts(w, r)
+}
+
 // listTaskArtifacts 任务附件列表（不含存储路径）。
 func (s *Server) listTaskArtifacts(w http.ResponseWriter, r *http.Request) {
+	if !taskArtifactsGate(w) {
+		return
+	}
 	taskID := r.PathValue("id")
 	pg := s.m.PG()
 	if pg == nil {
@@ -202,6 +251,9 @@ func (s *Server) listTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 // deleteTaskArtifact 删除一条任务附件（#50：此前报错说「请删除」却没有删除能力）。
 // 先删 DB 行（限 task_id）再删文件；文件删除失败仅记日志——配额已释放，不回滚。
 func (s *Server) deleteTaskArtifact(w http.ResponseWriter, r *http.Request) {
+	if !taskArtifactsGate(w) {
+		return
+	}
 	taskID := r.PathValue("id")
 	aid, err := strconv.ParseInt(r.PathValue("aid"), 10, 64)
 	if err != nil || aid <= 0 {
@@ -242,11 +294,19 @@ func (s *Server) removeTaskArtifactFiles(taskID string, aid int64, storage strin
 			log.Printf("[artifacts] 附件文件删除失败（DB 已删）path=%s: %v", path, err)
 		}
 	}
+	if s.artifactPreviewSettingEnabled() {
+		if err := os.RemoveAll(s.previewDir(taskID, aid)); err != nil {
+			log.Printf("[artifacts] 附件预览目录删除失败（DB 已删）task=%s id=%d: %v", taskID, aid, err)
+		}
+	}
 }
 
 // patchTaskArtifact 修改附件归属（v0.4.20）。body {finding_id}：
 // 0 = 改回任务级；非 0 必须是本任务下的漏洞。
 func (s *Server) patchTaskArtifact(w http.ResponseWriter, r *http.Request) {
+	if !taskArtifactsGate(w) {
+		return
+	}
 	taskID := r.PathValue("id")
 	aid, err := strconv.ParseInt(r.PathValue("aid"), 10, 64)
 	if err != nil || aid <= 0 {
@@ -295,6 +355,9 @@ func (s *Server) patchTaskArtifact(w http.ResponseWriter, r *http.Request) {
 //     用缩略图，避免一次加载几十张 3MB 原图导致部分加载失败；
 //   - 非图片一律 attachment 下载。
 func (s *Server) serveTaskArtifact(w http.ResponseWriter, r *http.Request) {
+	if !taskArtifactsGate(w) {
+		return
+	}
 	pg := s.m.PG()
 	if pg == nil {
 		writeErr(w, 500, "PG 不可用")
@@ -467,6 +530,9 @@ func writeThumbnailGo(src, dst string, maxEdge int) error {
 // exportTaskArtifacts 把任务全部附件打成 zip：artifacts/<name> + manifest.json。
 // manifest 记录来源 URL、采集时间、sha256 与说明——SRC 取证提交需要这些。
 func (s *Server) exportTaskArtifacts(w http.ResponseWriter, r *http.Request) {
+	if !taskArtifactsGate(w) {
+		return
+	}
 	taskID := r.PathValue("id")
 	pg := s.m.PG()
 	if pg == nil {
@@ -571,6 +637,7 @@ func (s *Server) recordArtifactAbs(abs, taskKey string, findingID int64, name, k
 				existing = updated
 			}
 		}
+		s.enqueueArtifactPreview(existing, false)
 		return existing
 	}
 	existing, err := pg.FindTaskArtifactBySHA(context.Background(), taskKey, sha, size)
@@ -605,6 +672,9 @@ func (s *Server) recordArtifactAbs(abs, taskKey string, findingID int64, name, k
 		SizeBytes: size, SHA256: sha, SourceURL: sourceURL,
 		Note: note, Storage: storage,
 	}
+	if s.artifactPreviewSettingEnabled() && docpreview.Supports(name) {
+		a.PreviewState = "pending"
+	}
 	maxCount, maxBytes := pg.ArtifactQuota()
 	saved, duplicate, err := pg.InsertTaskArtifactWithinQuota(context.Background(), a, maxCount, maxBytes)
 	if err != nil {
@@ -616,6 +686,7 @@ func (s *Server) recordArtifactAbs(abs, taskKey string, findingID int64, name, k
 		_ = os.Remove(dst)
 		return reuse(saved), nil
 	}
+	s.enqueueArtifactPreview(saved, false)
 	return saved, nil
 }
 
@@ -706,6 +777,9 @@ func (s *Server) scanTaskArtifactDir(taskID string) (added, skipped, truncated i
 // scanTaskArtifacts 扫描任务工作目录里的历史图片并补登记（v0.4.10）。
 // POST /api/tasks/{id}/artifacts/scan
 func (s *Server) scanTaskArtifacts(w http.ResponseWriter, r *http.Request) {
+	if !taskArtifactsGate(w) {
+		return
+	}
 	taskID := r.PathValue("id")
 	added, skipped, truncated, err := s.scanTaskArtifactDir(taskID)
 	if err != nil {

@@ -682,12 +682,18 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	if TaskArtifactsEnabled() {
 		tools = append(tools, t.saveEvidence(), t.listArtifacts())
 	}
+	if VisionEnabled() {
+		tools = append(tools, t.viewImage())
+	}
+	if CoverageLedgerEnabled() {
+		tools = append(tools, t.recordCoverage())
+	}
 	return tools
 }
 
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.graphOverview(), t.listFindings(), t.searchVulns(), t.getVuln(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
@@ -707,6 +713,10 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
 	}
+	if VisionEnabled() {
+		tools = append(tools, t.viewImage())
+	}
+	return tools
 }
 
 // AllDomainTools returns the union of all domain tools across all agent types,

@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
-
-	"github.com/Autumn-27/artex/internal/envcompat"
 
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
@@ -160,17 +157,5 @@ func (t *ToolSet) listArtifacts() actool.CoreTool {
 // (approved decision): when off the worker tool list and report embedding stay
 // exactly as before. GHOUL_TASK_ARTIFACTS wins over legacy ARTEX_TASK_ARTIFACTS.
 func TaskArtifactsEnabled() bool {
-	v := strings.TrimSpace(envcompat.Get("GHOUL_TASK_ARTIFACTS", "ARTEX_TASK_ARTIFACTS"))
-	if v == "" {
-		return false
-	}
-	if b, err := strconv.ParseBool(v); err == nil {
-		return b
-	}
-	switch strings.ToLower(v) {
-	case "on", "yes":
-		return true
-	default:
-		return false
-	}
+	return featureFlag("TASK_ARTIFACTS", TaskArtifactsEnabledFn)
 }

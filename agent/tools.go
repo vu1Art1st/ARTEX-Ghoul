@@ -58,6 +58,8 @@ type ToolSet struct {
 	artifactRecorder ArtifactRecorder
 	// runDir 是本次运行的专属工作目录（save_evidence 的相对路径基准）。
 	runDir string
+	// vision 是本次 run 的模型是否支持图片输入（Pojun B5 view_image 门禁）。
+	vision bool
 	// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go（B4）：目标证据独立复核
 	// 与完成结论的并发保护。
 	goalReviewer       GoalProofReviewer

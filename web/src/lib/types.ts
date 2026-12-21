@@ -1356,6 +1356,14 @@ export interface Settings {
   proxy_check_url?: string;
   proxy_check_url_set?: boolean;
   traffic_retention_days?: number;
+  task_artifacts_enabled?: boolean;
+  artifact_preview_enabled?: boolean;
+  vision_enabled?: boolean;
+  coverage_ledger_enabled?: boolean;
+  noise_governor_enabled?: boolean;
+  untrusted_boundary_enabled?: boolean;
+  antipoll_enabled?: boolean;
+  traffic_rewrite_enabled?: boolean;
   egress_proxy_pool?: string[];
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
   workers?: number; // 并发工作 agent 数(默认3)；对之后启动的任务生效

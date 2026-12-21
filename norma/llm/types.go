@@ -7,7 +7,10 @@
 // any model reachable through either wire format.
 package llm
 
-import "encoding/json"
+import (
+	"encoding/base64"
+	"encoding/json"
+)
 
 // Role identifies the author of a message.
 type Role string
@@ -28,7 +31,21 @@ const (
 	// BlockRedactedThinking is Anthropic's encrypted thinking block. Its opaque
 	// Data must be replayed verbatim, like a thinking block's signature.
 	BlockRedactedThinking BlockType = "redacted_thinking"
+	// BlockImage is a provider-neutral image content block (base64 source).
+	BlockImage BlockType = "image"
 )
+
+// ImageSource is the base64 image payload of an image content block.
+type ImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
+// ImageBlock builds a base64 image content block.
+func ImageBlock(mediaType string, data []byte) ContentBlock {
+	return ContentBlock{Type: BlockImage, Source: &ImageSource{Type: "base64", MediaType: mediaType, Data: base64.StdEncoding.EncodeToString(data)}}
+}
 
 // ContentBlock is one piece of message content. Which fields are populated
 // depends on Type. This is the Anthropic content-block union.
@@ -44,6 +61,9 @@ type ContentBlock struct {
 	// (display-omitted thinking), so MarshalJSON always emits it for this type.
 	Thinking  string `json:"thinking,omitempty"`
 	Signature string `json:"signature,omitempty"`
+
+	// Image block (base64 source).
+	Source *ImageSource `json:"source,omitempty"`
 
 	// RedactedThinking block: the encrypted payload, replayed unchanged.
 	Data string `json:"data,omitempty"`

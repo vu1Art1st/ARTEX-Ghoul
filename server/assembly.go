@@ -213,6 +213,15 @@ func seedPrompts(pg *db.DB) {
 // and缺省入参 get injected. MCP/skill/host tools have no row and pass through.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
+	agent.TaskArtifactsEnabledFn = func() bool { return pg.GetBool(settingTaskArtifactsEnabled, false) }
+	agent.VisionEnabledFn = func() bool { return pg.GetBool(settingVisionEnabled, false) }
+	agent.CoverageLedgerEnabledFn = func() bool { return pg.GetBool(settingCoverageLedgerEnabled, false) }
+	agent.UntrustedBoundaryEnabledFn = func() bool { return pg.GetBool(settingUntrustedBoundaryEnabled, false) }
+	agent.AntipollEnabledFn = func() bool { return pg.GetBool(settingAntipollEnabled, false) }
+	agent.CoverageRecorder = func(taskID int64, riskClass, outcome, note, actor string) error {
+		return pg.RecordCoverage(taskID, riskClass, outcome, note, actor)
+	}
+	agent.CoverageLister = func(taskID int64) ([]db.CoverageEntry, error) { return pg.ListCoverage(taskID) }
 	agent.ListTaskArtifacts = func(taskID string) ([]db.TaskArtifact, error) { return pg.ListTaskArtifacts(taskID) }
 	agent.TaskArtifactQuota = func(taskID string) (count int, bytes int64, maxCount int, maxBytes int64) {
 		count, bytes, _ = pg.CountTaskArtifacts(taskID)
