@@ -21,6 +21,7 @@ import { toast } from "sonner";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
+import { TamperHooksPanel } from "@/components/tamper-hooks-panel";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -787,8 +788,9 @@ export default function TrafficPage() {
         </Card>
       </div>
 
+      <TamperHooksPanel />
       {linking ? (
-        <LinkTrafficDialog
+      <LinkTrafficDialog
           trafficIds={[...selectedFlows]}
           onClose={() => setLinking(false)}
           onBound={() => setSelectedFlows(new Set())}

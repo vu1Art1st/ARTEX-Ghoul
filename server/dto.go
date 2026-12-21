@@ -64,6 +64,10 @@ type TaskDTO struct {
 	ArchiveBlockedBy   string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs         []int64            `json:"company_ids"`
 	CoverageEnabled    bool               `json:"coverage_enabled"` // 资产覆盖度功能开关(创建时定)
+	RunWindow          *db.TaskRunWindow  `json:"run_window,omitempty"`
+	RunWindowRevision  int64              `json:"run_window_revision"`
+	RunWindowStatus    string             `json:"run_window_status,omitempty"`
+	RunWindowNextAt    string             `json:"run_window_next_at,omitempty"`
 	// P10（RuoJi6/ARTEX@c556195）：无成果止损配置与结果；stop_reason=no_result 时前端
 	// 把 timeout 终态显示为「无成果止损」。
 	ActiveRunSeconds    int64  `json:"active_run_seconds"`
@@ -126,6 +130,23 @@ func taskDTO(t *Task, status string) TaskDTO {
 		sourceIDs = append(sourceIDs, i64s(id))
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
+	window := t.windowSnapshot()
+	var windowStatus, nextAt string
+	if window.policy != nil && !isTerminalStatus(lifecycle.Status) {
+		now := time.Now()
+		switch {
+		case window.waitingToStart(now):
+			windowStatus = "scheduled"
+			nextAt = rfc3339(window.startsAt)
+		case window.allowed(now):
+			windowStatus = "approved"
+			if next := window.nextEvent(now); !next.IsZero() {
+				nextAt = rfc3339(next)
+			}
+		default:
+			windowStatus = "closed"
+		}
+	}
 	return TaskDTO{
 		ID:                  t.ID,
 		ExplorationID:       t.ExpID,
@@ -151,6 +172,10 @@ func taskDTO(t *Task, status string) TaskDTO {
 		SourceTaskIDs:       sourceIDs,
 		CompanyIDs:          lifecycle.CompanyIDs,
 		CoverageEnabled:     t.CoverageEnabled,
+		RunWindow:           window.policy,
+		RunWindowRevision:   window.revision,
+		RunWindowStatus:     windowStatus,
+		RunWindowNextAt:     nextAt,
 		WorkerTargetCount:   lifecycle.WorkerCount,
 		ActiveRunSeconds:    lifecycle.ActiveRunSeconds,
 		NoResultSeconds:     lifecycle.NoResultSeconds,
@@ -363,20 +388,20 @@ type FindingDTO struct {
 	// C5：证据等级（平台分级 unverified/version_only/behavior/replay，或自述/远端实证词表）。
 	EvidenceGrade string `json:"evidence_grade,omitempty"`
 	// BaaRai/ARTEX B1：证明强度与核验元数据（与 EvidenceGrade 并存）。
-	PoELevel              int    `json:"poe_level"`
-	VerificationStatus    string `json:"verification_status,omitempty"`
-	VerificationNote      string `json:"verification_note,omitempty"`
-	ReportState           string `json:"report_state,omitempty"`
-	Counterevidence       string `json:"counterevidence,omitempty"`
-	ConfidenceRationale   string `json:"confidence_rationale,omitempty"`
-	Report        string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
+	PoELevel            int    `json:"poe_level"`
+	VerificationStatus  string `json:"verification_status,omitempty"`
+	VerificationNote    string `json:"verification_note,omitempty"`
+	ReportState         string `json:"report_state,omitempty"`
+	Counterevidence     string `json:"counterevidence,omitempty"`
+	ConfidenceRationale string `json:"confidence_rationale,omitempty"`
+	Report              string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
 	// ARTEX-Pro B2：单漏洞交付报告（独立于 report 详细报告）。
 	DeliveryReport                       string `json:"delivery_report,omitempty"`
 	DeliveryReportCVSSVector             string `json:"delivery_report_cvss_vector,omitempty"`
 	DeliveryReportEvidenceVersion        *int64 `json:"delivery_report_evidence_version,omitempty"`
 	DeliveryReportCurrentEvidenceVersion *int64 `json:"delivery_report_current_evidence_version,omitempty"`
 	DeliveryReportStale                  bool   `json:"delivery_report_stale,omitempty"`
-	Remark    string `json:"remark,omitempty"` // 人工备注(P14);仅详情/编辑接口返回
+	Remark                               string `json:"remark,omitempty"` // 人工备注(P14);仅详情/编辑接口返回
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -519,22 +544,22 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		FindingID:    i64s(f.ID),
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
-		VulnClass: f.VulnClass,
-		Name:      f.Name,
-		Severity:  f.Severity,
-		Status:    status,
-		Summary:   f.Summary,
-		Evidence:  f.Evidence,
-		EvidenceGrade: f.EvidenceGrade,
-		PoELevel:      f.PoELevel,
-		VerificationStatus: f.VerificationStatus,
-		VerificationNote:   f.VerificationNote,
-		ReportState:        f.ReportState,
-		Counterevidence:    f.Counterevidence,
+		VulnClass:           f.VulnClass,
+		Name:                f.Name,
+		Severity:            f.Severity,
+		Status:              status,
+		Summary:             f.Summary,
+		Evidence:            f.Evidence,
+		EvidenceGrade:       f.EvidenceGrade,
+		PoELevel:            f.PoELevel,
+		VerificationStatus:  f.VerificationStatus,
+		VerificationNote:    f.VerificationNote,
+		ReportState:         f.ReportState,
+		Counterevidence:     f.Counterevidence,
 		ConfidenceRationale: f.ConfidenceRationale,
-		Report:    f.Report,
-		Remark:    f.Remark,
-		TS:        rfc3339(f.CreatedAt),
+		Report:              f.Report,
+		Remark:              f.Remark,
+		TS:                  rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.CaseID > 0 {
@@ -703,6 +728,8 @@ type LLMProfileDTO struct {
 	// 0=继承全局策略 | -1=关闭该层重试 | >0=次数；interval_ms: 0=用默认指数退避 |
 	// >0=改用该固定毫秒间隔。全 0 = 完全跟随全局，即历史行为。
 	Retry db.RetryOverride `json:"retry"`
+	// 原生视觉三态：''=自动（跟随全局 vision_enabled）| 'on'=强制支持 | 'off'=强制不支持。
+	Vision string `json:"vision"`
 }
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
@@ -727,6 +754,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		MaxTokensField:   p.MaxTokensField,
 		SessionHeaderKey: p.SessionHeaderKey,
 		Retry:            p.Retry,
+		Vision:           p.Vision,
 	}
 }
 

@@ -12,6 +12,7 @@ const (
 	settingVisionEnabled            = "vision_enabled"
 	settingCoverageLedgerEnabled    = "coverage_ledger_enabled"
 	settingNoiseGovernorEnabled     = "noise_governor_enabled"
+	settingNoiseProfile             = "noise_profile"
 	settingUntrustedBoundaryEnabled = "untrusted_boundary_enabled"
 	settingAntipollEnabled          = "antipoll_enabled"
 	settingTrafficRewriteEnabled    = "traffic_rewrite_enabled"

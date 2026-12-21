@@ -24,6 +24,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/hosttools"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/httpidentity"
@@ -400,6 +401,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
 		s.reloadRewriteRules()
+		egress.SetProfile(startupNoiseProfile(m.pg))
 		s.seedPythonInterpreter()     // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
 		go newScheduler(s).Run(s.ctx) // P3 触发器调度(定时/finding/目标事件),仅自定义 agent
 		// 漏洞 IM 推送投递引擎。与 Scheduler 并列但独立：推送的实时性要求(3s)
@@ -427,6 +429,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
 	s.restoreTaskRuntimes()
+	if m.pg != nil {
+		go s.runWindowGuard(s.ctx)
+	}
 	// 批 5 B2 出口审查:启动时向进程级共享 EgressGuard 注册平台敏感指纹。
 	s.registerEgressFingerprints()
 	go s.reconcileConcurrency()
@@ -459,13 +464,15 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
+	s.pauseOutsideRunWindows()
 	// Restore every task that had already been admitted before shutdown. Starting
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		window := t.windowSnapshot()
+		if !(lifecycle.Status == "created" && !window.startsAt.IsZero()) && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) && window.allowed(time.Now()) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -511,6 +518,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
+	cfg.Vision = s.profileVisionEnabled(p)
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" {
 		return cfg, false
@@ -537,6 +545,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 	var maxTokensField string
 	var sessionHeaderKey string
 	var retry db.RetryOverride
+	var vision string
 	if profs, _ := s.m.pg.ListProfiles(); profs != nil {
 		for _, p := range profs {
 			if p.Name == "default" {
@@ -544,6 +553,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 				maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
 				sessionHeaderKey = p.SessionHeaderKey
 				retry = p.Retry
+				vision = p.Vision
 				break
 			}
 		}
@@ -554,7 +564,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey,
-		Retry: retry,
+		Retry: retry, Vision: vision,
 	})
 	if err != nil {
 		return err
@@ -698,11 +708,28 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
+	cfg.Vision = s.profileVisionEnabled(p)
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" {
 		return cfg, false
 	}
 	return cfg, true
+}
+
+// profileVisionEnabled resolves a profile's three-state vision setting:
+// "" follows the global vision_enabled switch (off by default), "on" forces
+// native image input on, and "off" forces it off. This value feeds
+// agent.Config.Vision, which gates VisionGuard's image passthrough.
+func (s *Server) profileVisionEnabled(p *db.LLMProfile) bool {
+	if p != nil {
+		switch p.Vision {
+		case "on":
+			return true
+		case "off":
+			return false
+		}
+	}
+	return s.m != nil && s.m.pg != nil && s.m.pg.GetBool(settingVisionEnabled, false)
 }
 
 // effectiveProfileForAgent resolves the LLM profile id an agent should run on, by
@@ -1003,6 +1030,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
 	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
+	mux.HandleFunc("PUT /api/tasks/{id}/run-window", s.updateTaskRunWindow)
 	// P9（RuoJi6/ARTEX@c556195）：原地恢复/重开——暂停任务恢复，或终态任务在仍有
 	// 未完成目标/待执行意图时重新打开，保留探索图与发现，不新建重复任务。
 	mux.HandleFunc("POST /api/tasks/{id}/resume", s.resumeTaskHTTP)
@@ -1102,6 +1130,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/traffic/retention/run", s.pruneTrafficRetention)
 	mux.HandleFunc("GET /api/traffic/rewrite-rules", s.rewriteListRules)
 	mux.HandleFunc("PUT /api/traffic/rewrite-rules", s.rewriteSaveRules)
+	mux.HandleFunc("GET /api/traffic/hooks", s.tamperListHooks)
+	mux.HandleFunc("POST /api/traffic/hooks", s.tamperCreateHook)
+	mux.HandleFunc("PUT /api/traffic/hooks/{id}", s.tamperUpdateHook)
+	mux.HandleFunc("DELETE /api/traffic/hooks/{id}", s.tamperDeleteHook)
+	mux.HandleFunc("POST /api/traffic/hooks/{id}/toggle", s.tamperToggleHook)
+	mux.HandleFunc("POST /api/traffic/hooks/dry-run", s.tamperDryRunHook)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
 	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
 	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
@@ -1648,6 +1682,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	for _, item := range pageItems {
 		t := item.task
 		dto := taskDTO(t, item.status)
+		s.fillWindowDrainState(&dto, t)
 		if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
 			dto.Completion = completionDTO(completions[id])
 		}
@@ -1847,6 +1882,14 @@ func restoreRerunIntent(t *Task, before *db.Node) error {
 	return t.Store.SetIntentState(before.ID, before.State)
 }
 
+func writeRerunAdmissionError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errRunWindowClosed) {
+		writeErr(w, http.StatusConflict, errRunWindowClosed.Error())
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, err.Error())
+}
+
 func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -1863,6 +1906,10 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if t.windowSnapshot().blocksAdmission(t.lifecycleSnapshot(), time.Now()) {
+		writeRerunAdmissionError(w, errRunWindowClosed)
+		return
+	}
 	before, err := t.Store.GetNode(iid)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1882,7 +1929,7 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		if rollbackErr := restoreRerunIntent(t, before); rollbackErr != nil {
 			err = fmt.Errorf("%w; restore intent %d after admission failure: %v", err, iid, rollbackErr)
 		}
-		writeErr(w, 500, err.Error())
+		writeRerunAdmissionError(w, err)
 		return
 	}
 	log.Printf("[task] #%s 意图 #%d 已重开(重跑)", t.ID, iid)
@@ -1902,6 +1949,10 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if t.windowSnapshot().blocksAdmission(t.lifecycleSnapshot(), time.Now()) {
+		writeRerunAdmissionError(w, errRunWindowClosed)
+		return
+	}
 	intents, err := t.Store.ListByKind(db.KindIntent, 1000000)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1932,7 +1983,7 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 			if len(rollbackErrors) > 0 {
 				err = fmt.Errorf("%w; restore blocked intents after admission failure: %s", err, strings.Join(rollbackErrors, "; "))
 			}
-			writeErr(w, 500, err.Error())
+			writeRerunAdmissionError(w, err)
 			return
 		}
 		log.Printf("[task] #%s 批量重开 %d 条 blocked 意图", t.ID, n)
@@ -2113,6 +2164,7 @@ type createTaskReq struct {
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
+	RunWindow      *db.TaskRunWindow      `json:"run_window,omitempty"`
 	// P10（RuoJi6/ARTEX@c556195）：无成果止损。no_result_seconds=0 关闭，正数最低 60 秒。
 	NoResultSeconds     int    `json:"no_result_seconds"`
 	NoResultMinFindings int    `json:"no_result_min_findings"`
@@ -2137,6 +2189,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// Ported from IcebergN2026/artex-ld@f89a374 server/jsonbody.go（B2）：建任务请求体 1MiB 上限，
 	// 空 body 400 / 超限 413，避免无界读取。
 	if !decodeJSON(w, r, &req, maxCreateTaskBodyBytes) {
+		return
+	}
+	window, err := db.ValidateTaskRunWindow(req.RunWindow)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if window != nil && !window.IsDailyPause() && !window.PauseTime(time.Now()).After(time.Now()) {
+		writeErr(w, http.StatusBadRequest, "自动暂停时间必须晚于当前时间")
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
@@ -2301,6 +2362,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
+		RunWindow:       window,
 		NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity,
 		ReviewEnabled: reviewEnabled,
 		PlannerPrompt: plannerPrompt,
@@ -2555,6 +2617,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
+	s.fillWindowDrainState(&dto, t)
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_api.go（B3）：单任务详情同样
 	// 带上收官终验状态。
 	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
@@ -4326,6 +4389,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"vision_enabled":             s.m.pg.GetBool(settingVisionEnabled, false),
 		"coverage_ledger_enabled":    s.m.pg.GetBool(settingCoverageLedgerEnabled, false),
 		"noise_governor_enabled":     s.m.pg.GetBool(settingNoiseGovernorEnabled, false),
+		"noise_profile":              egress.CurrentProfile().Name,
 		"untrusted_boundary_enabled": s.m.pg.GetBool(settingUntrustedBoundaryEnabled, false),
 		"antipoll_enabled":           s.m.pg.GetBool(settingAntipollEnabled, false),
 		"traffic_rewrite_enabled":    s.m.pg.GetBool(settingTrafficRewriteEnabled, false),
@@ -4468,6 +4532,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		VisionEnabled            *bool   `json:"vision_enabled"`
 		CoverageLedgerEnabled    *bool   `json:"coverage_ledger_enabled"`
 		NoiseGovernorEnabled     *bool   `json:"noise_governor_enabled"`
+		NoiseProfile             *string `json:"noise_profile"`
 		UntrustedBoundaryEnabled *bool   `json:"untrusted_boundary_enabled"`
 		AntipollEnabled          *bool   `json:"antipoll_enabled"`
 		TrafficRewriteEnabled    *bool   `json:"traffic_rewrite_enabled"`
@@ -4668,8 +4733,29 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if req.NoiseGovernorEnabled != nil {
+		name := "off"
+		if *req.NoiseGovernorEnabled {
+			name = "balanced"
+		}
+		_ = s.m.pg.SetSetting(settingNoiseProfile, name)
+		egress.SetProfile(egress.ProfileByNameOrOff(name))
+	}
 	if req.TrafficRewriteEnabled != nil {
 		s.reloadRewriteRules()
+	}
+	if req.NoiseProfile != nil {
+		name := strings.ToLower(strings.TrimSpace(*req.NoiseProfile))
+		p, ok := egress.ProfileByName(name)
+		if !ok {
+			writeErr(w, 400, "noise_profile must be off, quiet, balanced or aggressive")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingNoiseProfile, name); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		egress.SetProfile(p)
 	}
 	changed := false
 	if req.LLMPoolEnabled != nil {
@@ -4917,13 +5003,26 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "主 Agent 正在处理上一条消息，请稍候")
 		return
 	}
+	window := t.windowSnapshot()
+	now := time.Now()
+	if !window.allowed(now) {
+		s.chatMu.Unlock()
+		if window.waitingToStart(now) {
+			writeErr(w, http.StatusConflict, "任务尚未到自动启动时间，请等待定时启动")
+		} else {
+			writeErr(w, http.StatusConflict, "渗透测试暂停时间已到，请先修改暂停时间")
+		}
+		return
+	}
+	parent, endWindow := window.context(s.ctx)
 	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B9）：主 Agent 单轮兜底超时
 	// （LLM 网关僵死时强制结束，避免 goroutine 悬挂 + chatBusy 永远占槽）。
-	deadlineCtx, stop := context.WithTimeoutCause(s.ctx, mainChatTurnTimeout, errMainChatTimeout)
+	deadlineCtx, stop := context.WithTimeoutCause(parent, mainChatTurnTimeout, errMainChatTimeout)
 	ctx, cancelCause := context.WithCancelCause(deadlineCtx)
 	cancel := context.CancelCauseFunc(func(cause error) {
 		cancelCause(cause)
 		stop()
+		endWindow()
 	})
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: req.Message})
 	s.chatBusy[t.ID] = true

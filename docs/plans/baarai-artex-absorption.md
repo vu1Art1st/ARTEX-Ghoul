@@ -349,3 +349,10 @@
 - 流量改写立项：已移植 `traffic/rewrite` 引擎、`exchange_rewrites` 表、捕获请求/响应改写与 trace 持久化、`Rewritten` 过滤/`RewriteInfo`/`RewriteStats`、`traffic_rewrite_enabled` 开关与 `/api/traffic/rewrite-rules` API；未移植源 `traffic_hooks`/tamper hook 完整管理面。
 
 - B4/B5 阶段靶场回归（Planner/工具变更）：`bench smoke --tag b4b5` **5/5 passed**（4 normal + 1 restart，run files `bench/runs/20261221-16*-b4b5-*.json`）。
+
+### B5/改写补齐记录（2026-12-21）
+
+- 移植 `egress/`（egress/pace/checkpoint）、`agent/{data_envelope,antipoll,budget,noise_profile}.go`、`server/noise.go`；噪声 profile 已接入 startup/设置/提示词（worker/planner/main），`UntrustedOutputBoundary` 选项已接入 agent run；`noise_profile` 默认 off（`GHOUL_NOISE_PROFILE` 兼容）。
+- 流量改写管理面新增 `traffic_tamper_hooks` 表、`db/traffic_tamper_hooks.go`、`server/tamper_hooks.go`（list/create/update/delete/toggle/dry-run）与前端 `tamper-hooks-panel.tsx`（traffic 页面入口）；未移植源版本历史/rollback 与 hook 对自定义工具请求的执行接线。
+
+- 最终验证（2026-12-21）：全量后端测试 db/agent/server/traffic/sidequestion/docpreview 全部通过（server 67.910s、db 62.811s、agent 2.356s、traffic 63.743s）；`web tsc --noEmit`/delivery 27/27/`build:static` 通过；靶场 `bench smoke --tag b4b5-final` 首轮 4/5（webapp-sqli normal flag 探测波动），复跑 `webapp-sqli --tag b4b5-final-retry` 1/1 通过（6/6）。

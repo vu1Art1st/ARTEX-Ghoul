@@ -41,6 +41,7 @@ func newArtifactTestServer(t *testing.T) (*Server, *db.DB, string) {
 // #59：DELETE 必须删主文件、缩略图与预览目录；旧实现用相对路径，容器里永远删不到。
 func TestDeleteTaskArtifactRemovesFiles(t *testing.T) {
 	s, pg, base := newArtifactTestServer(t)
+	t.Setenv("GHOUL_TASK_ARTIFACTS", "on")
 	taskID := "artifact-test-delete"
 	artifactDir := filepath.Join(base, "tasks", taskID, "artifacts")
 	if err := os.MkdirAll(artifactDir, 0o700); err != nil {

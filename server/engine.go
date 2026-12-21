@@ -2,11 +2,11 @@ package server
 
 import (
 	"context"
-	"runtime/debug"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -383,7 +383,13 @@ func (e *Engine) execContextFor(parent context.Context, taskID string) context.C
 	if c := e.execCtx[taskID]; c != nil && c.Err() == nil {
 		return c
 	}
-	c, cancel := context.WithCancelCause(parent)
+	bounded, done := parent, func() {}
+	if e.m != nil {
+		if task, ok := e.m.Task(taskID); ok {
+			bounded, done = task.windowSnapshot().context(parent)
+		}
+	}
+	c, cancel := context.WithCancelCause(bounded)
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：每个执行批次登记
 	// 宿主结算控制器；任务已进入收官终验时立刻请求收尾。开关关闭时不登记，行为与移植前一致。
 	if completionReviewEnabled() {
@@ -402,14 +408,25 @@ func (e *Engine) execContextFor(parent context.Context, taskID string) context.C
 		c = harness.WithSettlementController(c, control)
 	}
 	e.execCtx[taskID] = c
-	e.execCancel[taskID] = cancel
+	e.execCancel[taskID] = func(cause error) {
+		cancel(cause)
+		done()
+	}
 	return c
 }
 
 // IsPaused reports whether a task is user-paused.
 func (e *Engine) IsPaused(taskID string) bool {
 	v, ok := e.paused.Load(taskID)
-	return ok && v.(bool)
+	if ok && v.(bool) {
+		return true
+	}
+	if e.m != nil {
+		if task, exists := e.m.Task(taskID); exists {
+			return !task.windowSnapshot().allowed(time.Now())
+		}
+	}
+	return false
 }
 
 // Started reports whether the engine loops are running for a task.

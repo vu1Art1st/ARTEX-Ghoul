@@ -9,6 +9,7 @@ import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, Paus
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
+import { ArtifactGallery } from "@/components/artifact-gallery";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskEngagementEditor } from "@/components/task-engagement-editor";
 import { TaskCompletionBadge, TaskCompletionPanel } from "@/components/task-completion";
@@ -68,6 +69,8 @@ const TABS = [
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
+  // Ported from chu0119/Pojun@53d480c（B4）：任务证据附件（图片/文档/数据）画廊。
+  { value: "artifacts", label: "证据" },
   { value: "retests", label: "复测" },
   { value: "assets", label: "测试资产" },
   { value: "coverage", label: "资产覆盖图" },
@@ -536,6 +539,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="findings" className="mt-0">
           <FindingsTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="artifacts" className="mt-0">
+          <ArtifactGallery taskId={id} active={tab === "artifacts"} />
         </TabsContent>
         <TabsContent value="retests" className="mt-0">
           <RetestsTab key={id} taskId={id} />

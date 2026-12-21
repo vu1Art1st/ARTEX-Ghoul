@@ -73,6 +73,9 @@ type Task struct {
 	// list_untested_assets、态势里不注入 coverage 块(scope 字段仍保留)。company 关联
 	// (task_scope kind=company)与此开关无关，永不受影响。见 db/task_scope.go。
 	CoverageEnabled bool `json:"coverage_enabled"`
+	// 任务运行时间窗口；nil=未设置，保持原有连续运行行为。
+	RunWindow         *TaskRunWindow `json:"run_window,omitempty"`
+	RunWindowRevision int64          `json:"run_window_revision"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -198,11 +201,17 @@ type TaskCreateOptions struct {
 	DispatchAssetKeys []string
 	DispatchFindingID int64
 	CopyFindingChain  bool
+	// 任务运行时间窗口；nil=未设置，保持原有连续运行行为。
+	RunWindow *TaskRunWindow
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
 // and the ordered task LLM chain in one transaction.
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
+	window, err := ValidateTaskRunWindow(opts.RunWindow)
+	if err != nil {
+		return nil, err
+	}
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
@@ -270,12 +279,27 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
 		CoverageEnabled: coverageEnabled,
 		NoResultSeconds: opts.NoResultSeconds, NoResultMinFindings: opts.NoResultMinFindings, NoResultMinSeverity: opts.NoResultMinSeverity,
+		RunWindow: window,
 	}
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, no_result_seconds, no_result_min_findings, no_result_min_severity, review_enabled, planner_prompt_override, worker_prompt_override, worker_count)
 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.NoResultSeconds, opts.NoResultMinFindings, opts.NoResultMinSeverity, opts.ReviewEnabled, opts.PlannerPrompt, opts.WorkerPrompt, opts.WorkerCount).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
+	}
+	if window != nil {
+		data, err := json.Marshal(window)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`UPDATE tasks SET run_window=$2::jsonb, run_window_revision=1 WHERE id=$1`, t.ID, string(data)); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`
+INSERT INTO task_run_window_audit(task_id,revision,actor,next_window) VALUES ($1,1,'ARTEX',$2::jsonb)`, t.ID, string(data)); err != nil {
+			return nil, err
+		}
+		t.RunWindowRevision = 1
 	}
 	// Ported from IcebergN2026/artex-ld@f89a374 db/tasks.go（B4 Finding 编排）：
 	// 派发目标（内网渗透分类才允许）与证据祖先链复制。
@@ -406,11 +430,17 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(worker_count,0), COALESCE(active_run_seconds,0), run_segment_started_at, COALESCE(no_result_seconds,0), COALESCE(no_result_min_findings,1), COALESCE(no_result_min_severity,''), COALESCE(no_result_base_seconds,0), no_result_checked_at, COALESCE(stop_reason,''), COALESCE(review_auto,false), COALESCE(review_enabled,false), COALESCE(planner_prompt_override,''), COALESCE(worker_prompt_override,'')`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(worker_count,0), COALESCE(active_run_seconds,0), run_segment_started_at, COALESCE(no_result_seconds,0), COALESCE(no_result_min_findings,1), COALESCE(no_result_min_severity,''), COALESCE(no_result_base_seconds,0), no_result_checked_at, COALESCE(stop_reason,''), COALESCE(review_auto,false), COALESCE(review_enabled,false), COALESCE(planner_prompt_override,''), COALESCE(worker_prompt_override,''), run_window, run_window_revision`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.WorkerCount, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.NoResultSeconds, &t.NoResultMinFindings, &t.NoResultMinSeverity, &t.NoResultBaseSeconds, &t.NoResultCheckedAt, &t.StopReason, &t.ReviewAuto, &t.ReviewEnabled, &t.PlannerPromptOverride, &t.WorkerPromptOverride); err != nil {
+	var window []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.WorkerCount, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.NoResultSeconds, &t.NoResultMinFindings, &t.NoResultMinSeverity, &t.NoResultBaseSeconds, &t.NoResultCheckedAt, &t.StopReason, &t.ReviewAuto, &t.ReviewEnabled, &t.PlannerPromptOverride, &t.WorkerPromptOverride, &window, &t.RunWindowRevision); err != nil {
+		return nil, err
+	}
+	var err error
+	t.RunWindow, err = decodeTaskRunWindow(window)
+	if err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil

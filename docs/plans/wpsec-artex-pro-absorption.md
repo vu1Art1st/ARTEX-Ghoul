@@ -318,3 +318,9 @@
 - B5 已完成 sidequestion 摘要分块修复（`maxSummaryInputTokens=16_000`、区分输出上限与工具调用错误），`go test ./sidequestion` 通过。
 - B4 任务运行时间窗口未在本批完成（源 `db/task_run_window.go`/`server/task_run_window.go` 及 manager/goals 守卫待后续）。
 - B2/B3 偏差已全部修正（前端 delivery-report 测试已引入，report-eval 环境变量已加 GHOUL 优先/ARTEX 兼容）。
+
+### B4 补齐记录（2026-12-21）
+
+- 任务运行时间窗口已实现：DB 校验/持久化/审计（`test_run_window` 隔离库 db 测试）、server 窗口状态/守卫/路由/DTO/调度暂停与恢复（server 测试 6 项通过）；未设置窗口任务保持现状。源 `ReportStatus` paused-report 字段当前 DTO 不存在，未移植。
+
+- 最终验证（2026-12-21）：全量后端测试 db/agent/server/traffic/sidequestion/docpreview 全部通过（server 67.910s、db 62.811s、agent 2.356s、traffic 63.743s）；`web tsc --noEmit`/delivery 27/27/`build:static` 通过；靶场 `bench smoke --tag b4b5-final` 首轮 4/5（webapp-sqli normal flag 探测波动），复跑 `webapp-sqli --tag b4b5-final-retry` 1/1 通过（6/6）。
