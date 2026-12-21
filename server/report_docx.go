@@ -470,6 +470,7 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	title := reportTaskTitle(task)
+	goals, _ := task.Store.ListByKind(db.KindGoal, 1000)
 	doc := report.BuildTaskDocx(report.TaskDocxInput{
 		TaskID:         taskID(task),
 		Title:          title,
@@ -477,6 +478,7 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		GeneratedAt:    time.Now(),
 		AssetCounts:    counts,
 		Findings:       findings,
+		Goals:          report.GoalLines(goals),
 		FindingCount:   len(rawFindings),
 		SeverityCounts: reportFindingSeverityCounts(rawFindings),
 		CaseCount:      len(caseViews),
@@ -491,7 +493,7 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 	})
 	name := fmt.Sprintf("ghoul-report-task%s-%s.docx", task.ID, time.Now().Format("20060102"))
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Content-Disposition", attachmentDisposition(name))
 	w.WriteHeader(http.StatusOK)
 	_ = doc.Encode(w)
 }
@@ -530,7 +532,7 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 	})
 	name := fmt.Sprintf("ghoul-finding-%d-%s.docx", finding.ID, time.Now().Format("20060102"))
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Content-Disposition", attachmentDisposition(name))
 	w.WriteHeader(http.StatusOK)
 	_ = doc.Encode(w)
 }
