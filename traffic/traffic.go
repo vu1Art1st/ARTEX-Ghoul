@@ -564,6 +564,36 @@ func (t *Traffic) CACertPath() string {
 }
 
 func hostScopeClause(hosts []string) (string, []any) {
+	// Large exact-host allowlists (e.g. a company with tens of thousands of
+	// assets) must not expand into one SQL predicate per host: SQLite caps the
+	// expression tree depth. Use json_each for plain hosts, preserving the
+	// host:port match semantics of the small-list path.
+	if len(hosts) > 1000 {
+		plain := make([]string, 0, len(hosts))
+		seenLarge := make(map[string]struct{}, len(hosts))
+		allPlain := true
+		for _, raw := range hosts {
+			host := strings.ToLower(strings.TrimSpace(raw))
+			if host == "" {
+				continue
+			}
+			if strings.HasPrefix(host, "*.") {
+				allPlain = false
+				break
+			}
+			if _, ok := seenLarge[host]; ok {
+				continue
+			}
+			seenLarge[host] = struct{}{}
+			plain = append(plain, host)
+		}
+		if allPlain && len(plain) > 0 {
+			raw, err := json.Marshal(plain)
+			if err == nil {
+				return "(host IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM json_each(?) j WHERE host LIKE j.value || ':%'))", []any{string(raw), string(raw)}
+			}
+		}
+	}
 	conditions := make([]string, 0, len(hosts))
 	args := make([]any, 0, len(hosts)*2)
 	seen := make(map[string]struct{}, len(hosts))
@@ -1192,6 +1222,9 @@ type PageQuery struct {
 	Status         string   // exact code ("404") or class bucket ("4xx")
 	RespMin        int64    // minimum resp_len, or -1 when unset
 	RespMax        int64    // maximum resp_len, or -1 when unset
+	Since          *int64   // inclusive minimum ts (Unix seconds), nil when unset
+	Until          *int64   // inclusive maximum ts (Unix seconds), nil when unset
+	MatchNone      bool     // force an empty result
 	Sort           string   // ts | status | resp_len (default ts)
 	Order          string   // asc | desc (default desc)
 }
@@ -1287,6 +1320,15 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	if f.RespMax >= 0 {
 		add("resp_len<=?", f.RespMax)
+	}
+	if f.MatchNone {
+		add("1=0")
+	}
+	if f.Since != nil {
+		add("ts>=?", *f.Since)
+	}
+	if f.Until != nil {
+		add("ts<=?", *f.Until)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
 		like := "%" + s + "%"
@@ -1460,6 +1502,130 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 		}
 	}
 	return n, nil
+}
+
+// DeleteOlderThan deletes recorded exchanges with ts < cutoffUnix (Ported from
+// BaaRai/ARTEX@95c5cea traffic/traffic.go). Only a host whose every exchange is
+// expired may have its legacy tree staged; evidence store copies are untouched.
+func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
+	if cutoffUnix <= 0 {
+		return 0, errors.New("traffic retention cutoff must be positive")
+	}
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	legacy, err := t.hostTrees(`ts < ? AND host NOT IN (SELECT host FROM exchanges WHERE ts >= ?)`, cutoffUnix, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := t.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	n, err := t.deleteWhere(tx, `ts < ?`, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	stageDir, moves, err := t.stageTrees(legacy)
+	if err != nil {
+		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), restoreTrees(stageDir, moves))
+	}
+	t.reapStage(stageDir)
+	if n > 0 {
+		t.reclaim()
+		if err := t.gcBlobs(); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// pageWhere builds the filter clause used by HAR export (and matches Page's
+// filters plus Since/Until/MatchNone). Ported from BaaRai/ARTEX@95c5cea
+// traffic/traffic.go pageWhere, adapted to this repository's sandbox attribution
+// columns (no removed rewrite/task_id schema).
+func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
+	add := func(cond string, vs ...any) {
+		if where == "" {
+			where = " WHERE "
+		} else {
+			where += " AND "
+		}
+		where += cond
+		args = append(args, vs...)
+	}
+	if h := strings.TrimSpace(f.Host); h != "" {
+		add("host LIKE ?", "%"+h+"%")
+	}
+	if f.MatchNone {
+		add("1=0")
+	}
+	if ownerTaskID := strings.TrimSpace(f.OwnerTaskID); ownerTaskID != "" {
+		if cond, scopeArgs := hostScopeClause(f.Hosts); cond != "" {
+			allArgs := make([]any, 0, 1+len(scopeArgs))
+			allArgs = append(allArgs, ownerTaskID)
+			allArgs = append(allArgs, scopeArgs...)
+			add("((sandbox_scope='task' AND sandbox_owner_id=?) OR (COALESCE(sandbox_owner_id,'')='' AND "+cond+"))", allArgs...)
+		} else {
+			add("(sandbox_scope='task' AND sandbox_owner_id=?)", ownerTaskID)
+		}
+	} else if cond, scopeArgs := hostScopeClause(f.Hosts); cond != "" {
+		add(cond, scopeArgs...)
+	}
+	if sc := strings.TrimSpace(f.SandboxScope); sc != "" {
+		add("sandbox_scope=?", sc)
+	}
+	if ow := strings.TrimSpace(f.SandboxOwnerID); ow != "" {
+		add("sandbox_owner_id=?", ow)
+	}
+	if cid := strings.TrimSpace(f.ContainerID); cid != "" {
+		add("container_id LIKE ?", cid+"%")
+	}
+	if sid := strings.TrimSpace(f.SessionID); sid != "" {
+		add("session_id=?", sid)
+	}
+	if f.IntentID > 0 {
+		add("intent_id=?", f.IntentID)
+	}
+	if m := strings.TrimSpace(f.Method); m != "" {
+		add("method=?", strings.ToUpper(m))
+	}
+	if p := strings.TrimSpace(f.Path); p != "" {
+		add("url_template LIKE ?", "%"+p+"%")
+	}
+	if cond, sargs, ok := statusFilter(f.Status); ok {
+		add(cond, sargs...)
+	}
+	if f.RespMin >= 0 {
+		add("resp_len>=?", f.RespMin)
+	}
+	if f.RespMax >= 0 {
+		add("resp_len<=?", f.RespMax)
+	}
+	if f.Since != nil {
+		add("ts>=?", *f.Since)
+	}
+	if f.Until != nil {
+		add("ts<=?", *f.Until)
+	}
+	if s := strings.TrimSpace(f.Query); s != "" {
+		like := "%" + s + "%"
+		const meta = "id LIKE ? OR host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
+		if cond, arg, ok := t.ftsFilter(s); ok {
+			add("(("+meta+") OR "+cond+")", like, like, like, like, like, like, like, arg)
+		} else {
+			add("("+meta+")", like, like, like, like, like, like, like)
+		}
+	}
+	if b := strings.TrimSpace(f.Body); b != "" {
+		if cond, arg, ok := t.ftsFilter(b); ok {
+			add(cond, arg)
+		}
+	}
+	return where, args
 }
 
 // DeleteAll removes every recorded exchange — the page's clear-everything

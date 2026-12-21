@@ -1201,6 +1201,33 @@ export const api = {
   // Purges every exchange and compacts the index; `reclaimed` is the bytes of
   // index handed back to the filesystem. Evidence bound to findings is kept.
   trafficDeleteAll: () => del<{ deleted: number; reclaimed: number }>(`/traffic/all`),
+  trafficImportHAR: (rawJSON: string): Promise<{ imported: number; skipped: number; failed: number; truncated: boolean; errors?: string[] }> =>
+    http(`/traffic/import/har`, { method: "POST", body: rawJSON }),
+  trafficExportHAR: async (query: Record<string, string | undefined>) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v) p.set(k, v);
+    }
+    const token = getToken();
+    const r = await fetch(`/api/traffic/export/har${p.toString() ? `?${p.toString()}` : ""}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) {
+      const msg = await r.text().catch(() => `export: ${r.status}`);
+      throw new Error(msg || `export: ${r.status}`);
+    }
+    const blob = await r.blob();
+    const disp = r.headers.get("Content-Disposition") ?? "";
+    const m = disp.match(/filename="?([^"]+)"?/);
+    triggerBlobDownload(blob, m?.[1] ?? "traffic.har");
+    return {
+      exported: Number(r.headers.get("X-ARTEX-HAR-Exported") ?? "0") || 0,
+      matched: Number(r.headers.get("X-ARTEX-HAR-Matched") ?? "0") || 0,
+      truncated: r.headers.get("X-ARTEX-HAR-Truncated") === "true",
+      truncatedReason: r.headers.get("X-ARTEX-HAR-Truncated-Reason") ?? undefined,
+    };
+  },
+  trafficPruneRetention: () => post<{ deleted: number; days: number }>(`/traffic/retention/run`),
 
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),
