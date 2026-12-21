@@ -362,6 +362,13 @@ type FindingDTO struct {
 	Evidence  string `json:"evidence"`
 	// C5：证据等级（平台分级 unverified/version_only/behavior/replay，或自述/远端实证词表）。
 	EvidenceGrade string `json:"evidence_grade,omitempty"`
+	// BaaRai/ARTEX B1：证明强度与核验元数据（与 EvidenceGrade 并存）。
+	PoELevel              int    `json:"poe_level"`
+	VerificationStatus    string `json:"verification_status,omitempty"`
+	VerificationNote      string `json:"verification_note,omitempty"`
+	ReportState           string `json:"report_state,omitempty"`
+	Counterevidence       string `json:"counterevidence,omitempty"`
+	ConfidenceRationale   string `json:"confidence_rationale,omitempty"`
 	Report        string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
 	Remark    string `json:"remark,omitempty"` // 人工备注(P14);仅详情/编辑接口返回
 
@@ -513,6 +520,12 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Summary:   f.Summary,
 		Evidence:  f.Evidence,
 		EvidenceGrade: f.EvidenceGrade,
+		PoELevel:      f.PoELevel,
+		VerificationStatus: f.VerificationStatus,
+		VerificationNote:   f.VerificationNote,
+		ReportState:        f.ReportState,
+		Counterevidence:    f.Counterevidence,
+		ConfidenceRationale: f.ConfidenceRationale,
 		Report:    f.Report,
 		Remark:    f.Remark,
 		TS:        rfc3339(f.CreatedAt),

@@ -40,6 +40,14 @@ type DBFinding struct {
 	Remark        string // 人工备注(P14);仅 GetFinding 填充
 	Fingerprint   string
 	EvidenceGrade string
+	// BaaRai/ARTEX B1 proof-strength metadata; independent from the existing
+	// EvidenceGrade/Verification/CounterEvidence fields above.
+	PoELevel            int
+	VerificationStatus  string
+	VerificationNote    string
+	ReportState         string
+	Counterevidence     string
+	ConfidenceRationale string
 	CaseID        int64
 	CaseTitle     string
 	CaseSeverity  string
@@ -134,7 +142,10 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       COALESCE((SELECT c.reason FROM finding_case_members m JOIN finding_cases c ON c.id=m.case_id
 	                 WHERE m.finding_id=f.id AND c.active),''),
 	       COALESCE((SELECT count(*) FROM finding_case_members cm JOIN finding_cases c ON c.id=cm.case_id
-	                 WHERE cm.finding_id=f.id AND c.active),0)`
+	                 WHERE cm.finding_id=f.id AND c.active),0),
+	       COALESCE(f.poe_level,0), COALESCE(f.verification_status,'unverified'),
+	       COALESCE(f.verification_note,''), COALESCE(f.report_state,'none'),
+	       COALESCE(f.counterevidence,''), COALESCE(f.confidence_rationale,'')`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -150,7 +161,9 @@ func scanFindings(rows interface {
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription,
 			&f.EvidenceVersion, &f.ReportEvidenceVersion, &f.Fingerprint, &f.EvidenceGrade,
 			&f.EvidenceAudit, &f.Verification, &f.CounterEvidence, &f.PivotHints, &f.TrafficCount,
-			&f.CaseID, &f.CaseTitle, &f.CaseSeverity, &f.CaseReason, &f.CaseCount); err != nil {
+			&f.CaseID, &f.CaseTitle, &f.CaseSeverity, &f.CaseReason, &f.CaseCount,
+			&f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.ReportState,
+			&f.Counterevidence, &f.ConfidenceRationale); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -184,6 +197,8 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 type FindingFilter struct {
 	Severity  string // high | medium | low
 	Status    string // pending | false_positive | ignored | resolved
+	ReportState        string // none | submitted | accepted | rejected | duplicate
+	VerificationStatus string // verified | unverified | blocked | not_assessed | false_positive
 	VulnClass string
 	TaskID    string // 任务 id(字符串形式;空/非法 = 不按任务筛选)
 	Query     string // 名称/类型/摘要/证据/报告正文的模糊检索关键词
@@ -225,6 +240,8 @@ func (f FindingFilter) where() (string, []any) {
 	}
 	add("severity", f.Severity)
 	add("status", f.Status)
+	add("report_state", f.ReportState)
+	add("verification_status", f.VerificationStatus)
 	add("vulnclass", f.VulnClass)
 	if len(f.ExcludeStatuses) > 0 {
 		ph := make([]string, 0, len(f.ExcludeStatuses))
@@ -581,7 +598,8 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.Fingerprint,
 			&f.EvidenceGrade, &f.EvidenceAudit, &f.Verification, &f.CounterEvidence,
 			&f.PivotHints, &f.TrafficCount, &f.CaseID, &f.CaseTitle, &f.CaseSeverity,
-			&f.CaseReason, &f.CaseCount, &f.Report, &f.Remark); err != nil {
+			&f.CaseReason, &f.CaseCount, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote,
+			&f.ReportState, &f.Counterevidence, &f.ConfidenceRationale, &f.Report, &f.Remark); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -720,7 +738,8 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.Fingerprint,
 		&f.EvidenceGrade, &f.EvidenceAudit, &f.Verification, &f.CounterEvidence,
 		&f.PivotHints, &f.TrafficCount, &f.CaseID, &f.CaseTitle, &f.CaseSeverity,
-		&f.CaseReason, &f.CaseCount, &f.Report, &f.Remark)
+		&f.CaseReason, &f.CaseCount, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote,
+		&f.ReportState, &f.Counterevidence, &f.ConfidenceRationale, &f.Report, &f.Remark)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

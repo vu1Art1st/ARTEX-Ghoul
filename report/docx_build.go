@@ -265,6 +265,7 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 				d.P(fmt.Sprintf("影响资产:%s", assetNames(f.AssetIDs, in.AssetNames)))
 			}
 			d.P(fmt.Sprintf("发现时间:%s · 发现者:%s", FormatTimeUTC(f.CreatedAt), nz(f.Worker, "-")))
+			writeQualityDocx(d, f)
 			if strings.TrimSpace(f.Summary) != "" {
 				d.H4("摘要")
 				d.P(f.Summary)
@@ -587,6 +588,7 @@ func BuildFindingDocx(in FindingDocxInput) *Docx {
 		d.P(fmt.Sprintf("影响资产:%s", assetNames(f.AssetIDs, in.AssetNameMap)))
 	}
 	d.P(fmt.Sprintf("发现时间:%s · 发现者:%s", FormatTimeUTC(f.CreatedAt), nz(f.Worker, "-")))
+	writeQualityDocx(d, f)
 	if s := strings.TrimSpace(f.Summary); s != "" {
 		d.Hei1("一、漏洞概述")
 		d.P(s)
