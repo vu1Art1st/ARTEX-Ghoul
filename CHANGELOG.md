@@ -6,6 +6,8 @@
 
 ### 变更
 
+- **Pojun B1：报告文本清洗/UTF-8 文件名安全 + 目标达成情况章节（2026-12-21）**：新增 `report/sanitize.go`（`cleanText` 清洗非法 UTF-8/XML 控制字符，`truncateUTF8` 按字符边界截断）与 `report/goals.go`（`GoalLine`/`GoalLines`/`GoalTally`）；`report/docx.go` 的 `esc` 写入前清洗，`report/findings.go` 的 Markdown 导出清洗并按 rune 边界截断文件名；任务 Markdown/DOCX 报告在传入 goal 节点时新增「目标达成情况」章节/表格（nil 时省略，旧报告不变）；新增 `server/http_names.go` 的 `attachmentDisposition`（RFC 5987 `filename*`），报告下载改用该头。**验证**：`go build ./report ./server`、`go vet` 通过；`go test ./report -count=1` ok；隔离库 `ghoul_test_pojun_b1`（127.0.0.1:55432）`go test ./server -count=1` ok；隔离数据目录冒烟 `/api/health`/`/api/auth/status`=200 且无 panic。不引入 Pojun 字体二进制；非渗透批次未运行靶场测试。详见 `docs/plans/chu0119-pojun-absorption.md` §10。
+
 - **bench：修复按任务 MITM 流量未被 runner 计入 `min_traffic` 的采集盲区（2026-12-20）**：`bench/runner/run.py` 新增 `_task_traffic_count()` 读取 `bench/data/traffic-tasks/<taskID>/_index/index.sqlite`（默认开启的按任务代理会记录 worker 的 Bash/WebFetch 流量，该流量按设计不进入全局 `/api/traffic`），快照增加 `traffic_task_local_count`，`traffic_count = max(proxy, task_local, target_access)`；新增 `bench/tests/test_runner.py`。复跑验证：`webapp-sqli` 首跑 30 条本地索引记录（旧逻辑误判 0），修复后两次复跑分别统计到 31/85 条，`min_traffic` 不再误判；本轮 2 次 smoke 复跑结果与结论见 `docs/plans/artex-ld-absorption.md` §12。
 
 - **C5 证据等级暴露 + 上传上限专项测试 + 既有基线测试修复（2026-12-20）**：

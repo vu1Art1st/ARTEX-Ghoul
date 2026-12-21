@@ -4980,10 +4980,11 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			counts[ty] = len(ns)
 		}
 	}
+	goals, _ := t.Store.ListByKind(db.KindGoal, 1000)
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: graphFindings, DetailedFindings: detailed,
-		Cases: caseViews, Warnings: warnings,
+		Cases: caseViews, Warnings: warnings, Goals: report.GoalLines(goals),
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
