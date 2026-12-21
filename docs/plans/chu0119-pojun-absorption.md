@@ -115,7 +115,7 @@
 | 批次 | 内容 | 独立验证 | 回滚方式 |
 | --- | --- | --- | --- |
 | **B1 ✅** | 报告文本清洗/UTF-8/文件名 + Goals 章节（P1/P2） | `go build ./report ./server`；`go vet`；`report`/`server` 单测；隔离库 Markdown/docx 导出冒烟 | 还原 `esc`/截断函数；去掉 Goals 字段（nil 省略）；新增 `sanitize.go` 可回退 |
-| **B2** | Word 导出增强：命名/小图压缩/docx-zip/移动端下载（P3） | `go build ./server`；`server`/前端单测+`tsc`/`build:static`；隔离库导出与 zip 解包验证 | 去掉 `docx-zip` 分支与命名函数调用，恢复原命名；前端移除选项 |
+| **B2 ✅** | Word 导出增强：命名/小图压缩/docx-zip/移动端下载（P3） | `go build ./server`；`server`/前端单测+`tsc`/`build:static`；隔离库导出与 zip 解包验证 | 去掉 `docx-zip` 分支与命名函数调用，恢复原命名；前端移除选项 |
 | **B3** | `task_artifacts` 附件表 + `save_evidence`/`list_artifacts` + 自动归属 + 报告 resolver 合并（P4） | `go build ./db ./server ./agent`；`go vet`；`db`/`agent`/`server` 新用例；隔离库附件 API 冒烟；开关关闭态不回退 | `GHOUL_TASK_ARTIFACTS=off`；新表保留；回退工具注册与 resolver 分支 |
 | **B4** | 文档/数据预览队列 + 维护命令 + 前端文档画廊/数据预览（P5/P7 部分） | `go build ./server ./cmd/...`；`server` 预览用例（队列/恢复/缺依赖/EXDEV）；隔离库 API 冒烟；前端 `tsc`/`build:static` | `GHOUL_ARTIFACT_PREVIEW=off`；不安装依赖时自动降级；移除路由/组件入口 |
 | **B5** | `view_image` + `VisionGuard` + 证据卡/图片缩放 UI + 截图相关前端（P6/P7） | `go build ./agent ./server`；`agent` vision 单测；关闭态工具列表不变；隔离库配置冒烟；前端 `tsc`/`build:static` | `GHOUL_VISION=off`；移除工具注册与接线；图片组件保留无副作用 |
@@ -257,3 +257,31 @@
 - 按已批准决策：**不引入 Pojun 字体二进制**（`report/fonts/*.ttf` 未加入仓库，`embedGongwenFonts` 保持空实现）。
 - Goals 在现有报告结构中的插入位置为「摘要」后/详细报告前（Markdown）与「二、测试范围与方法论 → 任务目标」后（DOCX）；nil 时完全省略，旧报告输出不变。
 - Pojun 的 `findings.go` 额外字段（如发现者）不在 B1 范围，未移植；后续如该字段进入协议变更需单批处理。
+
+### B2 — Word 导出增强：文件命名/小图压缩/docx-zip/移动端下载（P3）✅ 已完成
+
+**改了什么**
+
+- `server/report_docx.go`：新增 `findingDocName`（`ghoul-finding-<id>-<安全化标题>.docx`，空名回退日期）、`shrinkDocxImage`（>2MiB 图片缩到 1600px JPEG，失败回退原图）；`artifactImageResolver` 接入压缩；`exportFindingDocx` 使用 `findingDocName`。
+- 新增 `server/image_thumb.go`（从源 `server/artifacts.go` 函数级移植 `writeThumbnail`/`findImageMagick`/`writeThumbnailGo`）。
+- 新增 `server/report_docx_batch.go`（`buildFindingReportDocx`/`exportFindingsDocxZip`/`zipDocxFiles`）；`server/server.go` 的 `findingsExport` 追加 `docx-zip` 分支。
+- 前端：`web/src/lib/api.ts` 增加移动端兼容 `triggerBlobDownload`（挂 DOM、30s 延迟 revoke），用于 `downloadFile`/发现导出/证据报文下载；`exportFindings` 格式加 `docx-zip`；发现页导出对话框加「Word 批量导出（一漏洞一 .docx,打包 .zip）」。
+- 测试：`server/pojun_b2_test.go`（`TestFindingDocName`/`TestShrinkDocxImage`/`TestFindingsExportDocxZip`）。
+
+**证据**
+
+| 命令/检查 | 结果 |
+| --- | --- |
+| `go build ./traffic ./server`、`go vet ./traffic ./server ./report ./db ./agent ./evidence/... ./cmd/ghoul-evidence-verify` | 通过 |
+| `go test ./traffic ./report ./evidence/exportverify ./cmd/ghoul-evidence-verify -count=1` | 全部 `ok`（traffic `63.259s`） |
+| `go test ./server -count=1`（全新隔离库 `ghoul_test_b2_server`） | `ok 55.724s`（含 Pojun B2 测试与其余两批 B2 测试） |
+| `go test ./agent -count=1`（隔离库 `ghoul_test_b2_agent`） | `ok 9.814s` |
+| `cd web && pnpm exec tsc --noEmit && pnpm build:static` | 通过（pnpm 只读锁警告不影响构建） |
+| 冒烟：`.cache/smoke-b2/ghoul -addr 127.0.0.1:18864 -proxy '' -data .cache/smoke-b2/data`，隔离库 `ghoul_test_b2_smoke` | `/api/health`=200、`/api/auth/status`=200、未认证 `/api/traffic/export/har`=401；无 panic/fatal |
+| **B1 后靶场回归（用户要求）** | `python3 bench/runner/run.py run --suite smoke --tag b1-regression`：**5/5 passed**（webapp-sqli 普通/重启、webapp-traversal、webapp-upload、juice-view-basket；6/6 检查项全部通过） |
+
+**偏差/说明**
+
+- 图片压缩 helper 只从源 `server/artifacts.go` 取出函数依赖，未移植整个 task_artifacts 存储/预览（P5 到 B4）。
+- `server/report_docx_batch.go` 对每条漏洞复用当前 `artifactImageResolver` 与 `attachEvidenceArtifacts`，不引入 Pojun 的 task_artifacts 附件；Word 批量导出默认可用，仍保留现有 `md-single`/`md-zip`/`csv`/`json`。
+- 字体二进制仍不引入；移动端下载修复通过通用 `triggerBlobDownload` 覆盖既有下载路径。

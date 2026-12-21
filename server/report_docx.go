@@ -176,6 +176,12 @@ func (s *Server) artifactImageResolver(allowedOwners map[int64]bool) func(int64)
 		if err != nil || len(data) == 0 {
 			return nil, "", false
 		}
+		// 大图先压到 1600px JPEG：20MB 原图直接塞进 docx 会让报告膨胀到几十 MB。
+		if len(data) > 2<<20 {
+			if small, ok := s.shrinkDocxImage(data); ok {
+				data = small
+			}
+		}
 		return data, findingEvidenceTrustCaption(metadata, title), true
 	}
 }
@@ -530,7 +536,7 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 		Classification: "内部资料 · 仅限授权方",
 		ArtifactImage:  s.artifactImageResolver(map[int64]bool{finding.ID: true}),
 	})
-	name := fmt.Sprintf("ghoul-finding-%d-%s.docx", finding.ID, time.Now().Format("20060102"))
+	name := findingDocName(finding.ID, finding.Name)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 	w.Header().Set("Content-Disposition", attachmentDisposition(name))
 	w.WriteHeader(http.StatusOK)
@@ -543,4 +549,60 @@ func taskID(task *Task) int64 {
 	}
 	id, _ := strconv.ParseInt(task.ID, 10, 64)
 	return id
+}
+
+// findingDocName 构造单漏洞报告的下载名（Ported from chu0119/Pojun@53d480c
+// server/report_export.go，前缀改为 ghoul）：带编号与漏洞名，名称做文件系统安全化，
+// 路径分隔符/控制字符/保留符替换为空格，总长夹紧；名称为空时回退旧的日期格式。
+func findingDocName(id int64, title string) string {
+	const maxNameRunes = 60
+	var b strings.Builder
+	for _, r := range strings.Map(func(r rune) rune {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\t', '\n', '\r':
+			return ' '
+		}
+		if r < 0x20 {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(title)) {
+		b.WriteRune(r)
+		if b.Len() >= maxNameRunes {
+			break
+		}
+	}
+	name := strings.TrimSpace(b.String())
+	if name == "" {
+		return fmt.Sprintf("ghoul-finding-%d-%s.docx", id, time.Now().Format("20060102"))
+	}
+	return fmt.Sprintf("ghoul-finding-%d-%s.docx", id, name)
+}
+
+// shrinkDocxImage 把大图缩到长边 1600 的 JPEG；失败返回 false 由调用方用原图。
+// Ported from chu0119/Pojun@53d480c server/report_export.go
+func (s *Server) shrinkDocxImage(data []byte) ([]byte, bool) {
+	f, err := os.CreateTemp("", "ghoul-embed-*.img")
+	if err != nil {
+		return nil, false
+	}
+	src := f.Name()
+	defer os.Remove(src)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return nil, false
+	}
+	if err := f.Close(); err != nil {
+		return nil, false
+	}
+	dst := src + ".jpg"
+	defer os.Remove(dst)
+	if err := writeThumbnail(src, dst, 1600); err != nil {
+		return nil, false
+	}
+	out, err := os.ReadFile(dst)
+	if err != nil || len(out) == 0 || len(out) >= len(data) {
+		return nil, false
+	}
+	return out, true
 }

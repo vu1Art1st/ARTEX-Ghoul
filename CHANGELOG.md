@@ -6,6 +6,8 @@
 
 ### 变更
 
+- **Pojun B2：Word 导出增强（命名/小图压缩/docx-zip/移动端下载）（2026-12-21）**：`server/report_docx.go` 新增 `findingDocName`（`ghoul-finding-<id>-<安全化标题>.docx`）与 `shrinkDocxImage`（>2MiB 图片压缩）；新增 `server/image_thumb.go`（从 Pojun `artifacts.go` 函数级移植缩略图）、`server/report_docx_batch.go`（每条漏洞独立 docx 打包 `docx-zip`）并在发现导出接口追加 `format=docx-zip`；前端 `triggerBlobDownload` 兼容移动端（挂 DOM/30s 延迟 revoke），发现导出增加 Word 批量选项。**验证**：`go build`/`go vet` 通过；`go test ./traffic ./report ./evidence/exportverify ./cmd/ghoul-evidence-verify` 全部 ok；隔离库 `ghoul_test_b2_server` `server` ok 55.724s、`ghoul_test_b2_agent` `agent` ok 9.814s；`web` `tsc --noEmit`/`build:static` 通过；冒烟 health/auth=200 且无 panic。B1 后 `bench smoke` 5/5 通过（4 普通 + 1 重启）。不引入 Pojun 字体；详见 `docs/plans/chu0119-pojun-absorption.md` §10。
+
 - **BaaRai/ARTEX B1：Finding 证明强度/核验元数据 + md-zip 离线校验 + norma 引擎升级（2026-12-21）**：
   - **norma**：本地 `./norma` 从 v0.4.3 升级到 BaaRai/Norma v0.4.14（Apache-2.0 `norma/LICENSE`，根 `go.mod` require 同步；保留 ARTEX-main 结算控制/执行守卫/planner todo 与多帧 thinking signature 补丁，在升级版文件上函数级重新挂接）；`cd norma && go test ./...` 全包通过。
   - **Finding 证明强度**：`findings` 追加 6 列（`poe_level`/`verification_status`/`verification_note`/`report_state`/`counterevidence`/`confidence_rationale`），新增 `db/finding_verification_state.go`（`SetFindingVerificationStatus`/`SetFindingReportState(s)`，与既有 `SetFindingVerification` 并存）、`db/cors_verification.go`、`server/finding_verification.go`（`assessFindingVerification`）；`report_finding` 支持 counterevidence/confidence_rationale；`update_finding_report` 支持 `poe_level`/`evidence_quotes` 并在保存后评估核验状态（保留 8 章节与交付报告分支）；报告 Markdown/DOCX/导出与发现 DTO/前端详情展示证明强度。
