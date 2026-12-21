@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/report"
 )
@@ -154,35 +155,57 @@ func taskTestWindow(task *Task) string {
 // either inline as a data URL or in a managed storage_ref. A non-nil owner set
 // prevents model-authored artifact references from escaping the findings
 // represented by the current document.
-func (s *Server) artifactImageResolver(allowedOwners map[int64]bool) func(int64) ([]byte, string, bool) {
+func (s *Server) artifactImageResolver(allowedOwners map[int64]bool, taskID string, findingID int64) func(int64) ([]byte, string, bool) {
 	return func(id int64) ([]byte, string, bool) {
 		var content, storageRef, title, kind, metadata string
 		var owner int64
 		err := s.m.pg.QueryRow(`SELECT finding_id,content,storage_ref,title,kind,metadata_json::text FROM finding_evidence WHERE id=$1`, id).
 			Scan(&owner, &content, &storageRef, &title, &kind, &metadata)
-		if err != nil || owner <= 0 {
+		if err == nil && owner > 0 {
+			// finding_evidence 优先；存在的行即使不可用也不回退到 task_artifacts，
+			// 避免 ID 碰撞时把任务级附件错误嵌入。
+			if allowedOwners != nil && !allowedOwners[owner] {
+				return nil, "", false
+			}
+			if !findingEvidenceIsImage(kind) || !findingEvidenceReportAllowed(metadata) {
+				return nil, "", false
+			}
+			data, err := s.evidenceImageData(content, storageRef)
+			if err != nil || len(data) == 0 {
+				return nil, "", false
+			}
+			// 大图先压到 1600px JPEG：20MB 原图直接塞进 docx 会让报告膨胀到几十 MB。
+			if len(data) > 2<<20 {
+				if small, ok := s.shrinkDocxImage(data); ok {
+					data = small
+				}
+			}
+			return data, findingEvidenceTrustCaption(metadata, title), true
+		}
+		if !agent.TaskArtifactsEnabled() || strings.TrimSpace(taskID) == "" {
 			return nil, "", false
 		}
-		if allowedOwners != nil && !allowedOwners[owner] {
+		a, err := s.m.pg.GetTaskArtifact(id)
+		if err != nil || a == nil || a.TaskID != taskID {
 			return nil, "", false
 		}
-		if !findingEvidenceIsImage(kind) {
+		if findingID > 0 && a.FindingID != findingID {
 			return nil, "", false
 		}
-		if !findingEvidenceReportAllowed(metadata) {
+		data, ok := s.artifactImageData(a)
+		if !ok || len(data) == 0 {
 			return nil, "", false
 		}
-		data, err := s.evidenceImageData(content, storageRef)
-		if err != nil || len(data) == 0 {
-			return nil, "", false
+		caption := a.Note
+		if caption == "" {
+			caption = a.Name
 		}
-		// 大图先压到 1600px JPEG：20MB 原图直接塞进 docx 会让报告膨胀到几十 MB。
 		if len(data) > 2<<20 {
 			if small, ok := s.shrinkDocxImage(data); ok {
 				data = small
 			}
 		}
-		return data, findingEvidenceTrustCaption(metadata, title), true
+		return data, caption, true
 	}
 }
 
@@ -495,7 +518,7 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		TestWindow:     taskTestWindow(task),
 		AppendixAssets: appendix,
 		PageHeader:     title,
-		ArtifactImage:  s.artifactImageResolver(owners),
+		ArtifactImage:  s.artifactImageResolver(owners, task.ID, 0),
 	})
 	name := fmt.Sprintf("ghoul-report-task%s-%s.docx", task.ID, time.Now().Format("20060102"))
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -534,7 +557,7 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 		Retests:        retests,
 		Customer:       customer,
 		Classification: "内部资料 · 仅限授权方",
-		ArtifactImage:  s.artifactImageResolver(map[int64]bool{finding.ID: true}),
+		ArtifactImage:  s.artifactImageResolver(map[int64]bool{finding.ID: true}, findingTaskIDString(finding), finding.ID),
 	})
 	name := findingDocName(finding.ID, finding.Name)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")

@@ -116,7 +116,7 @@
 | --- | --- | --- | --- |
 | **B1 ✅** | 报告文本清洗/UTF-8/文件名 + Goals 章节（P1/P2） | `go build ./report ./server`；`go vet`；`report`/`server` 单测；隔离库 Markdown/docx 导出冒烟 | 还原 `esc`/截断函数；去掉 Goals 字段（nil 省略）；新增 `sanitize.go` 可回退 |
 | **B2 ✅** | Word 导出增强：命名/小图压缩/docx-zip/移动端下载（P3） | `go build ./server`；`server`/前端单测+`tsc`/`build:static`；隔离库导出与 zip 解包验证 | 去掉 `docx-zip` 分支与命名函数调用，恢复原命名；前端移除选项 |
-| **B3** | `task_artifacts` 附件表 + `save_evidence`/`list_artifacts` + 自动归属 + 报告 resolver 合并（P4） | `go build ./db ./server ./agent`；`go vet`；`db`/`agent`/`server` 新用例；隔离库附件 API 冒烟；开关关闭态不回退 | `GHOUL_TASK_ARTIFACTS=off`；新表保留；回退工具注册与 resolver 分支 |
+| **B3 ✅** | `task_artifacts` 附件表 + `save_evidence`/`list_artifacts` + 自动归属 + 报告 resolver 合并（P4） | `go build ./db ./server ./agent`；`go vet`；`db`/`agent`/`server` 新用例；隔离库附件 API 冒烟；开关关闭态不回退 | `GHOUL_TASK_ARTIFACTS=off`；新表保留；回退工具注册与 resolver 分支 |
 | **B4** | 文档/数据预览队列 + 维护命令 + 前端文档画廊/数据预览（P5/P7 部分） | `go build ./server ./cmd/...`；`server` 预览用例（队列/恢复/缺依赖/EXDEV）；隔离库 API 冒烟；前端 `tsc`/`build:static` | `GHOUL_ARTIFACT_PREVIEW=off`；不安装依赖时自动降级；移除路由/组件入口 |
 | **B5** | `view_image` + `VisionGuard` + 证据卡/图片缩放 UI + 截图相关前端（P6/P7） | `go build ./agent ./server`；`agent` vision 单测；关闭态工具列表不变；隔离库配置冒烟；前端 `tsc`/`build:static` | `GHOUL_VISION=off`；移除工具注册与接线；图片组件保留无副作用 |
 | **B6** | 覆盖矩阵 + 报告覆盖章节（P8；与 BaaRai B4 协调） | `go build ./agent ./server ./report`；矩阵/报告单测；关闭态报告不变；`go vet` | `GHOUL_COVERAGE_MATRIX=off`；不调用矩阵即恢复旧报告 |
@@ -285,3 +285,31 @@
 - 图片压缩 helper 只从源 `server/artifacts.go` 取出函数依赖，未移植整个 task_artifacts 存储/预览（P5 到 B4）。
 - `server/report_docx_batch.go` 对每条漏洞复用当前 `artifactImageResolver` 与 `attachEvidenceArtifacts`，不引入 Pojun 的 task_artifacts 附件；Word 批量导出默认可用，仍保留现有 `md-single`/`md-zip`/`csv`/`json`。
 - 字体二进制仍不引入；移动端下载修复通过通用 `triggerBlobDownload` 覆盖既有下载路径。
+
+### B3 — task_artifacts 证据附件 + save_evidence/list_artifacts + 自动归属 + resolver 合并（P4）✅ 已完成
+
+**改了什么**
+
+- 新增 `db/task_artifacts.go`（配额/去重/归属/删除/扫描/预览状态列/`RetroBindIntentEvidence`），`db/schema.sql` 追加 `task_artifacts` 表与索引。
+- 新增 `server/artifacts.go`（`RecordArtifact`/`recordArtifactAbs`/`scanTaskArtifactDir`/附件 API/导出 zip/缩略图），删除 B2 的 `server/image_thumb.go`（缩略图由完整 `artifacts.go` 提供，修正 B2 仅函数级移植的偏差）；文档预览队列推迟到 B4，未引入 `docpreview`/preview 路由。
+- 新增 `agent/tools_artifacts.go`（`save_evidence`/`list_artifacts`/`artifactGuidance`/`TaskArtifactsEnabled`）；`agent/tools.go`、`agent/worker.go`、`agent/tools_insert.go` 增加附件工具按开关注册、`SetRunDir`/`SetArtifactRecorder`、worker 提示注入、`report_finding` 后同意图回溯归属。
+- 新增开关 `GHOUL_TASK_ARTIFACTS`（默认 off，`ARTEX_TASK_ARTIFACTS` 兼容回退）；默认关闭时工具列表、worker 提示与报告嵌入行为不变。
+- 服务端接入：`server/server.go` 仅在开关开启时注册 `/api/tasks/{id}/artifacts*` 路由并创建表；`server/assembly.go` 注入 `ListTaskArtifacts`/`TaskArtifactQuota`/`FindingTaskID` 并在开启时给 reporter 绑定 `list_artifacts`；`server/worker_pool.go` 注入 `ArtifactRecorder`；`server/report_docx.go`/`server/report_docx_batch.go` 的 `artifactImageResolver` 合并任务附件（保留 finding_evidence 优先与跨任务/跨 finding 拒绝，任务级报告可嵌任务级附件，单漏洞报告只嵌绑定该 finding 的附件）。
+- 测试：`db/pojun_b3_test.go`、`agent/pojun_b3_test.go`、`agent/pojun_b3_gate_test.go`、`server/pojun_b3_artifacts_test.go`、`server/pojun_b3_artifacts_path_test.go`、`server/pojun_b3_artifacts_quota_test.go`、`server/pojun_b3_resolver_test.go`。
+
+**证据**
+
+| 命令/检查 | 结果 |
+| --- | --- |
+| `go build ./db ./agent ./server`、`go vet ./db ./agent ./server ./traffic ./tools/report-eval` | 通过 |
+| `go test ./db ./agent ./traffic ./tools/report-eval ./server -count=1`（全新隔离库 `ghoul_test_b3_final`） | 全部 `ok`（db 62.144s、agent 9.419s、traffic 63.193s、tools 0.006s、server 103.131s） |
+| 附件定向用例（配额/去重/删除/扫描/并发/resolver 跨任务与跨 finding/路由默认关闭 404） | 通过 |
+| `cd web && pnpm exec tsc --noEmit && pnpm build:static` | 通过 |
+| 冒烟：`GHOUL_TASK_ARTIFACTS=on .cache/smoke-b3/ghoul ...`（`ghoul_test_b3_smoke`） | `/api/health`=200、`/api/auth/status`=200、未认证 `/api/tasks/1/artifacts`=401、无 panic/fatal |
+
+**偏差/说明**
+
+- B2 偏差自动修正：图片缩略图不再停留在单独函数 helper，完整 `server/artifacts.go` 已移植并接入附件 API/导出；字体二进制仍按既定决策不引入。
+- B3 不含文档预览队列/数据预览/`artifact_autobind` 主机自动关联（按计划 B4）；`task_artifacts` 表保留 preview 状态列供 B4 使用；未引入 `artifact_max_count/bytes` 设置页 UI（读取 settings 已有配额覆盖能力）。
+- `report_finding` 的回溯归属仅在开关开启时执行，且不会抢占已归属其他 finding 的附件。
+- B3 未启动靶场（用户指示靶场按需启动；本批为证据附件/非渗透能力，默认关闭）。

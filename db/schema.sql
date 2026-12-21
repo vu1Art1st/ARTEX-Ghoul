@@ -2653,3 +2653,25 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_note TEXT NOT NULL DE
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_state TEXT NOT NULL DEFAULT 'none';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS counterevidence TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL DEFAULT '';
+
+-- ═══ Pojun B3：task_artifacts 任务级证据附件（与 finding_evidence 并存；schema 只追加）═══
+CREATE TABLE IF NOT EXISTS task_artifacts (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    kind          TEXT NOT NULL DEFAULT 'other',
+    mime          TEXT,
+    size_bytes    BIGINT NOT NULL DEFAULT 0,
+    sha256        TEXT,
+    source_url    TEXT,
+    note          TEXT,
+    storage_path  TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finding_id    BIGINT,
+    preview_state TEXT,
+    preview_pages INT NOT NULL DEFAULT 0,
+    preview_error TEXT,
+    previewed_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id);
+CREATE INDEX IF NOT EXISTS idx_task_artifacts_finding ON task_artifacts(finding_id);

@@ -55,18 +55,20 @@ type WebSearchOpts struct {
 
 type Worker struct {
 	findingRecorder FindingRecorder
-	prov            llm.Provider
-	model           string
-	workDir         string
-	proxyAddr       string
-	taskProxyFn     func(taskID int64) (addr, caCert string) // 期 3b:按任务 MITM
-	intranetFn      func(taskID int64) bool                  // 期 4:任务是否处于内网期（切换 worker.intranet 正文）
-	proxyCACert     string                                   // recording proxy's CA cert path (for WebFetch HTTPS verify)
-	webSearch       WebSearchOpts                            // web_search tool backend selection (off by default)
-	tx              *transcript.Store                        // raw LLM conversation persistence (nil = off)
-	window          int                                      // context window in tokens (for compaction)
-	windowFn        func() int                               // optional dynamic task-chain minimum
-	maxTurns        int                                      // max agent turns per run (0 = unlimited)
+	// artifactRecorder 由 host 注入：证据附件（截图/样本/日志）落盘登记。
+	artifactRecorder ArtifactRecorder
+	prov             llm.Provider
+	model            string
+	workDir          string
+	proxyAddr        string
+	taskProxyFn      func(taskID int64) (addr, caCert string) // 期 3b:按任务 MITM
+	intranetFn       func(taskID int64) bool                  // 期 4:任务是否处于内网期（切换 worker.intranet 正文）
+	proxyCACert      string                                   // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	webSearch        WebSearchOpts                            // web_search tool backend selection (off by default)
+	tx               *transcript.Store                        // raw LLM conversation persistence (nil = off)
+	window           int                                      // context window in tokens (for compaction)
+	windowFn         func() int                               // optional dynamic task-chain minimum
+	maxTurns         int                                      // max agent turns per run (0 = unlimited)
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/worker.go（B2）：任务级 Worker 提示词快照。
 	taskPromptFn func() string
 	// B13（0.1.8 场景组件）：任务类别启用的场景组件 key；空=未配置（全部工具可见）。
@@ -363,7 +365,9 @@ const workerIntranetRules = `
 func (w *Worker) SetTaskPromptOverride(fn func() string) { w.taskPromptFn = fn }
 
 // SetScenarioComponents 设置任务类别启用的场景组件 key（B13）。
-func (w *Worker) SetScenarioComponents(keys []string) { w.scenarioKeys = append([]string(nil), keys...) }
+func (w *Worker) SetScenarioComponents(keys []string) {
+	w.scenarioKeys = append([]string(nil), keys...)
+}
 
 func (w *Worker) taskPromptOverride() string {
 	if w.taskPromptFn != nil {
@@ -472,6 +476,7 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
+	tsx.SetArtifactRecorder(w.artifactRecorder)
 	// Ported from sharenjun/ARTEX-main@cf084b8（B4）：目标达成必须经独立、无工具的复核。
 	tsx.SetGoalProofReviewer(NewGoalProofReviewer(w.prov))
 	tsx.SetTaskID(taskID)
@@ -492,6 +497,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	tsx.SetRunDir(runDir)
 	runProxyAddr, runProxyCACert := w.proxyForTask(taskID)
 	// P13：任务私有 .tmp + 文件工具限定在任务根（相对路径默认落在本意图目录）。
 	// Ported from RuoJi6/ARTEX@c556195 agent/worker.go
@@ -533,6 +539,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
 	sysBody := workerSystemWithTaskPrompt(runProxyAddr, runProxyCACert, displayDataDir, displayRunDir, w.intranetForTask(taskID), w.taskPromptOverride())
+	if TaskArtifactsEnabled() {
+		sysBody += artifactGuidance
+	}
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}

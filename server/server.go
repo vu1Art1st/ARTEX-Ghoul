@@ -376,6 +376,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := m.pg.RecoverInterruptedFindingMergeJobs(ctx); err != nil {
 			log.Printf("[finding-merger] 恢复中断任务失败: %v", err)
 		}
+		if err := m.pg.EnsureTaskArtifactsTable(); err != nil {
+			log.Printf("[artifacts] task_artifacts 建表失败: %v", err)
+		}
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -1292,6 +1295,15 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("PUT /api/tasks/{id}/findings/{finding_id}/delivery-report", s.saveFindingDeliveryReport)
 		mux.HandleFunc("POST /api/tasks/{id}/findings/{finding_id}/delivery-report/generate", s.generateFindingDeliveryReport)
 		mux.HandleFunc("GET /api/tasks/{id}/findings/{finding_id}/burp-package", s.downloadFindingBurpPackage)
+	}
+	// Pojun B3：任务证据附件（默认关闭；开启后才注册路由）。
+	if agent.TaskArtifactsEnabled() {
+		mux.HandleFunc("GET /api/tasks/{id}/artifacts", s.listTaskArtifacts)
+		mux.HandleFunc("PATCH /api/tasks/{id}/artifacts/{aid}", s.patchTaskArtifact)
+		mux.HandleFunc("DELETE /api/tasks/{id}/artifacts/{aid}", s.deleteTaskArtifact)
+		mux.HandleFunc("POST /api/tasks/{id}/artifacts/scan", s.scanTaskArtifacts)
+		mux.HandleFunc("GET /api/tasks/{id}/artifacts/export", s.exportTaskArtifacts)
+		mux.HandleFunc("GET /api/tasks/{id}/artifacts/{aid}", s.serveTaskArtifact)
 	}
 	mux.HandleFunc("GET /api/guard/auto-allow", s.guardAutoAllowGet)
 	mux.HandleFunc("PUT /api/guard/auto-allow", s.guardAutoAllowSet)

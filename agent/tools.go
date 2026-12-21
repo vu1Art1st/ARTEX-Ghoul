@@ -54,6 +54,10 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 // One ToolSet is created per planner/worker run; per-run signals live here.
 type ToolSet struct {
 	findingRecorder FindingRecorder
+	// artifactRecorder 由 host 注入（Pojun B3 证据附件）；nil = 当前环境不支持存档。
+	artifactRecorder ArtifactRecorder
+	// runDir 是本次运行的专属工作目录（save_evidence 的相对路径基准）。
+	runDir string
 	// Ported from sharenjun/ARTEX-main@cf084b8 agent/tools.go（B4）：目标证据独立复核
 	// 与完成结论的并发保护。
 	goalReviewer       GoalProofReviewer
@@ -1396,10 +1400,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "记录确认的漏洞，用 evidence 提供命令输出、日志等可验证证据。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
 		"vulnclass": str("漏洞类别"), "name": str("漏洞名称"), "severity": str("critical|high|medium|low"), "summary": str("发现摘要"),
 		"intent_id": idp("当前任务的意图 id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响资产 id"},
-		"evidence":         str("证据/PoC 文本"),
+		"evidence":             str("证据/PoC 文本"),
 		"counterevidence":      str("可选：尝试过但未成立的路径、变体或被拦截/复测为否定的观察；不填不阻止上报"),
 		"confidence_rationale": str("可选：为什么该结论成立（哪条观察排除了良性解释）；不填不阻止上报"),
-		"evidence_hint_id": idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
+		"evidence_hint_id":     idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
 		"traffic_refs": map[string]any{"type": "array", "description": "可选；HTTP/HTTPS 漏洞先检索并逐条核实请求/响应确实支持漏洞结论，再按复现顺序填写真实 ID。TCP 等非 HTTP 漏洞、未采集或找不到确切记录时省略或传 []，不阻止上报；可在 evidence 说明原因并提供其他可验证证据。不要猜测 ID、按域名/时间推定关联或仅为补包重复探测。用途 baseline 正常对照 / proof 漏洞证明 / verification 补充验证 / supporting 辅助证据。",
 			"items": obj(map[string]any{"traffic_id": str("traffic_search 返回的真实流量 ID"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("该流量如何支持漏洞结论")}, "traffic_id")},
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -1458,6 +1462,19 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			t.notify()
 		}
 		t.writes.Findings++
+		// 回溯归属（Pojun B3）：同一意图目录下 finding_id 为空的附件一次性归属本次漏洞。
+		if TaskArtifactsEnabled() && t.taskID > 0 {
+			bindIntent := input.IntentID
+			if bindIntent <= 0 {
+				bindIntent = t.ownerNode
+			}
+			if bindIntent > 0 {
+				if n, err := t.ts.RetroBindIntentEvidence(t.taskID, bindIntent, recorded.FindingID); err == nil && n > 0 {
+					// result 尚未构造，稍后在构造时补 note。
+					_ = n
+				}
+			}
+		}
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
