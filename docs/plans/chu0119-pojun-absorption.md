@@ -328,3 +328,5 @@
 - B5：LLM profile 增加 `vision` 三态（`llm_profiles.vision`: ""/on/off），`profileVisionEnabled` 映射 `agent.Config.Vision`，未设置跟随全局 `vision_enabled`；`VisionGuard`/`view_image` 已接入，vision 单测通过。
 
 - 最终验证（2026-12-21）：全量后端测试 db/agent/server/traffic/sidequestion/docpreview 全部通过（server 67.910s、db 62.811s、agent 2.356s、traffic 63.743s）；`web tsc --noEmit`/delivery 27/27/`build:static` 通过；靶场 `bench smoke --tag b4b5-final` 首轮 4/5（webapp-sqli normal flag 探测波动），复跑 `webapp-sqli --tag b4b5-final-retry` 1/1 通过（6/6）。
+
+- 剩余补齐（2026-12-21）：覆盖前沿/风险别名/报告覆盖章节、anti-poll 捕获循环接入、tamper hook 版本/回滚与改写执行接线已实现；budget 主引擎账本与源完整 frontier 算法仍为精简/未完全接线（当前实现记录于 CHANGELOG）。最终全量：server 60.974s、report 0.014s、agent 8.238s 通过。

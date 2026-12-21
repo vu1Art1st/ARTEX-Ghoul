@@ -1136,6 +1136,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/traffic/hooks/{id}", s.tamperDeleteHook)
 	mux.HandleFunc("POST /api/traffic/hooks/{id}/toggle", s.tamperToggleHook)
 	mux.HandleFunc("POST /api/traffic/hooks/dry-run", s.tamperDryRunHook)
+	mux.HandleFunc("GET /api/traffic/hooks/{id}/versions", s.tamperListHookVersions)
+	mux.HandleFunc("POST /api/traffic/hooks/{id}/rollback", s.tamperRollbackHook)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
 	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
 	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
@@ -1175,6 +1177,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	// BaaRai B3：受管代理池（默认无条目；激活需显式操作）。
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-ledger", s.coverageGet)
+	mux.HandleFunc("POST /api/tasks/{id}/coverage-frontier", s.coverageFrontierPost)
 	mux.HandleFunc("GET /api/proxy-pool", s.proxyPoolList)
 	mux.HandleFunc("POST /api/proxy-pool", s.proxyPoolCreate)
 	mux.HandleFunc("PATCH /api/proxy-pool/{id}", s.proxyPoolUpdate)
@@ -5218,6 +5221,12 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		AssetCounts: counts, Findings: graphFindings, DetailedFindings: detailed,
 		Cases: caseViews, Warnings: warnings, Goals: report.GoalLines(goals),
 	})
+	if agent.CoverageLedgerEnabled() {
+		if entries, err := s.m.pg.ListCoverage(taskNum); err == nil {
+			frontier, _ := s.m.pg.ListCoverageFrontier(taskNum)
+			md += report.CoverageSection(entries, frontier)
+		}
+	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))
