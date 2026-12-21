@@ -40,6 +40,7 @@ export default function SystemSettingsPage() {
   const [proxyPoolLabel, setProxyPoolLabel] = React.useState("");
   const [proxyPoolAddress, setProxyPoolAddress] = React.useState("");
   const [proxyPoolBusy, setProxyPoolBusy] = React.useState(false);
+  const [featureFlags, setFeatureFlags] = React.useState<Record<string, boolean>>({});
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
   const [findingAutoMerge, setFindingAutoMerge] = React.useState(false);
   // Ported from RuoJi6/ARTEX@c556195: 运行期行为开关（默认开）。改动即时生效。
@@ -87,6 +88,16 @@ export default function SystemSettingsPage() {
   const apply = React.useCallback((s: Settings) => {
     setTrafficCapture(!!s.traffic_capture);
     setRetentionDaysInput(String(s.traffic_retention_days ?? 0));
+    setFeatureFlags({
+      task_artifacts_enabled: !!s.task_artifacts_enabled,
+      artifact_preview_enabled: !!s.artifact_preview_enabled,
+      vision_enabled: !!s.vision_enabled,
+      coverage_ledger_enabled: !!s.coverage_ledger_enabled,
+      noise_governor_enabled: !!s.noise_governor_enabled,
+      untrusted_boundary_enabled: !!s.untrusted_boundary_enabled,
+      antipoll_enabled: !!s.antipoll_enabled,
+      traffic_rewrite_enabled: !!s.traffic_rewrite_enabled,
+    });
     setAgentTrafficBinding(!!s.agent_traffic_binding);
     setFindingAutoMerge(!!s.finding_auto_merge_enabled);
     setHttpIdentity(s.http_identity_enabled !== false);
@@ -229,6 +240,16 @@ export default function SystemSettingsPage() {
       .catch((e) => toast.error((e as Error).message))
       .finally(() => setProxyPoolBusy(false));
   };
+  const toggleFeatureFlag = (key: string, value: boolean) => {
+    setFeatureFlags((prev) => ({ ...prev, [key]: value }));
+    api.setSettings({ [key]: value } as Partial<Settings>)
+      .then(apply)
+      .catch((e) => {
+        setFeatureFlags((prev) => ({ ...prev, [key]: !value }));
+        toast.error(`开关保存失败：${(e as Error).message}`);
+      });
+  };
+
   const activateProxyPoolEntry = (id: number) => {
     setProxyPoolBusy(true);
     api.proxyPoolActivate(id)
@@ -551,6 +572,40 @@ export default function SystemSettingsPage() {
             <Button size="sm" variant="outline" disabled={pruningRetention || !loaded} onClick={pruneRetention}>
               {pruningRetention ? "清理中…" : "立即清理"}
             </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4" />
+              实验功能开关
+            </CardTitle>
+            <CardDescription>
+              以下能力默认关闭；开启后立即对后续运行/请求生效（显式设置 GHOUL_*/ARTEX_* 环境变量时以环境变量为准）。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {[
+              ["task_artifacts_enabled", "任务证据附件（save_evidence / list_artifacts）"],
+              ["artifact_preview_enabled", "文档/数据附件预览队列"],
+              ["vision_enabled", "原生视觉（view_image / VisionGuard）"],
+              ["coverage_ledger_enabled", "覆盖台账与 record_coverage"],
+              ["noise_governor_enabled", "请求噪声治理"],
+              ["untrusted_boundary_enabled", "不可信输出边界"],
+              ["antipoll_enabled", "Anti-poll / 失败循环护栏"],
+              ["traffic_rewrite_enabled", "流量改写引擎"],
+            ].map(([key, label]) => (
+              <div key={key} className="flex items-center justify-between gap-3">
+                <Label htmlFor={`flag-${key}`} className="text-sm font-normal text-muted-foreground">{label}</Label>
+                <Switch
+                  id={`flag-${key}`}
+                  checked={!!featureFlags[key]}
+                  disabled={!loaded}
+                  onCheckedChange={(v) => toggleFeatureFlag(key, v)}
+                />
+              </div>
+            ))}
           </CardContent>
         </Card>
 

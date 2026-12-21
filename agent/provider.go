@@ -78,6 +78,8 @@ type Config struct {
 	// Retry 是该配置解析后的重试参数(profile 覆盖 → 全局策略 → 内置默认,由
 	// server 侧解析)。三层的含义见 RetryConfig;零值 = 完全沿用内置默认。
 	Retry RetryConfig
+	// Vision 表示该 profile 是否支持图片输入（Pojun B5）。
+	Vision bool
 }
 
 // RetryConfig 是随一个 LLM 配置走的重试参数。每层的「次数」统一语义:
@@ -290,7 +292,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	}
 	// 整体墙钟:覆盖含 SDK 重试与流式全程的单次逻辑调用(见 calltimeout.go)。
 	// 包在 recorder(llmrec.Wrap)之内,超时会带 status=error 落进 llm_usage。
-	return wrapCallTimeout(p, c), nil
+	return VisionGuard(wrapCallTimeout(p, c), c.Vision), nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,

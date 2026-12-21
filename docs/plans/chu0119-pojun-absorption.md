@@ -313,3 +313,9 @@
 - B3 不含文档预览队列/数据预览/`artifact_autobind` 主机自动关联（按计划 B4）；`task_artifacts` 表保留 preview 状态列供 B4 使用；未引入 `artifact_max_count/bytes` 设置页 UI（读取 settings 已有配额覆盖能力）。
 - `report_finding` 的回溯归属仅在开关开启时执行，且不会抢占已归属其他 finding 的附件。
 - B3 未启动靶场（用户指示靶场按需启动；本批为证据附件/非渗透能力，默认关闭）。
+
+### B4/B5 执行记录（部分完成，2026-12-21）
+
+- B4 已移植 `docpreview/`、`server/artifact_preview.go`、`server/artifact_data_preview.go`、`server/artifact_autobind.go` 并恢复 `artifacts.go` 预览 hook；预览/数据预览/auto-bind 路由按 `artifact_preview_enabled`（默认 off）门禁；未引入前端画廊/数据预览 UI 与维护命令。
+- B5 已移植 `agent/vision.go`、`agent/tools_image.go`，新增 `Config.Vision`/`VisionGuard`、norma image block 与 OpenAI `image_url` 编码、`view_image` 按 `vision_enabled`（默认 off）注册、worker 视觉门禁；证据卡/图片缩放前端未移植。
+- 设置页新增实验功能开关（`task_artifacts_enabled`/`artifact_preview_enabled`/`vision_enabled`/覆盖台账/噪声/边界/anti-poll/流量改写，全部默认关闭，env 优先）。

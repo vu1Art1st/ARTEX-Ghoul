@@ -14,7 +14,7 @@ type openaiProvider struct{ cfg Config }
 
 type oaMessage struct {
 	Role             string       `json:"role"`
-	Content          string       `json:"content,omitempty"`
+	Content          any          `json:"content,omitempty"`
 	ReasoningContent string       `json:"reasoning_content,omitempty"`
 	ToolCalls        []oaToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string       `json:"tool_call_id,omitempty"`
@@ -147,16 +147,24 @@ func toOpenAIMessages(system string, msgs []Message) []oaMessage {
 		case RoleUser:
 			var text strings.Builder
 			var toolMsgs []oaMessage
+			var parts []any
 			for _, b := range m.Content {
 				switch b.Type {
 				case BlockText:
 					text.WriteString(b.Text)
+					parts = append(parts, map[string]any{"type": "text", "text": b.Text})
+				case BlockImage:
+					if b.Source != nil {
+						parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + b.Source.MediaType + ";base64," + b.Source.Data}})
+					}
 				case BlockToolResult:
 					toolMsgs = append(toolMsgs, oaMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: flattenText(b.Content)})
 				}
 			}
 			out = append(out, toolMsgs...)
-			if s := text.String(); s != "" {
+			if len(parts) > 1 {
+				out = append(out, oaMessage{Role: "user", Content: parts})
+			} else if s := text.String(); s != "" {
 				out = append(out, oaMessage{Role: "user", Content: s})
 			}
 		}
@@ -213,7 +221,7 @@ func sanitizeOpenAIMessages(msgs []oaMessage, thinking bool) []oaMessage {
 		}
 		// An assistant message must carry content or tool_calls; a turn emptied by
 		// the drop above would serialize to a bare {"role":"assistant"} and 400.
-		if msgs[i].Content == "" && len(msgs[i].ToolCalls) == 0 {
+		if isEmptyContent(msgs[i].Content) && len(msgs[i].ToolCalls) == 0 {
 			msgs[i].Content = "…"
 		}
 	}
@@ -630,5 +638,16 @@ func mapOpenAIFinish(r string) string {
 		return "max_tokens"
 	default:
 		return r
+	}
+}
+
+func isEmptyContent(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return x == ""
+	default:
+		return false
 	}
 }

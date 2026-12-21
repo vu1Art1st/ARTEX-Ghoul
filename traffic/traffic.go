@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -73,6 +74,26 @@ CREATE TABLE IF NOT EXISTS blob_refs (
   PRIMARY KEY (hash, exchange_id)
 );
 CREATE INDEX IF NOT EXISTS idx_blob_refs_ex ON blob_refs(exchange_id);
+
+CREATE TABLE IF NOT EXISTS exchange_rewrites (
+  exchange_id   TEXT NOT NULL,
+  seq           INTEGER NOT NULL,
+  phase         TEXT NOT NULL,
+  source_kind   TEXT NOT NULL DEFAULT 'rule',
+  rule_id       INTEGER,
+  hook_id       INTEGER,
+  hook_version  INTEGER,
+  rule_snapshot TEXT,
+  action        TEXT,
+  field         TEXT,
+  outcome       TEXT NOT NULL,
+  reason        TEXT NOT NULL DEFAULT '',
+  before_hash   TEXT,
+  after_hash    TEXT,
+  after_inline  BLOB,
+  after_blob    TEXT,
+  PRIMARY KEY (exchange_id, seq)
+);
 `
 
 // ftsSchema is applied separately from indexSchema: a driver build without FTS5
@@ -185,6 +206,8 @@ type Traffic struct {
 	udpPolicy         string
 	dnsUpstream       string
 	storeErrorTraffic atomic.Bool
+	rewriteRules      atomic.Pointer[rewrite.Set]
+	rewriteTraces     sync.Map
 	ssrfCfg           *SSRFGuardConfig
 	dnsCache          *dnsReverseCache
 	nfWrites          atomic.Int64
@@ -679,6 +702,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if s.t != nil {
+		s.applyRewriteRequest(f)
+	}
+	if s.t != nil {
 		host := ""
 		scheme := ""
 		rawURL := ""
@@ -761,6 +787,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
 		return
 	}
+	s.applyRewriteResponse(f)
 	s.t.record(f)
 }
 
@@ -890,6 +917,14 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 	}
 
+	if v, ok := t.rewriteTraces.LoadAndDelete(f.Id); ok {
+		if lines, ok2 := v.([]rewrite.TraceLine); ok2 && len(lines) > 0 {
+			if err := writeRewriteTraces(tx, id, lines); err != nil {
+				log.Printf("[traffic] 记录改写 trace 失败：%v", err)
+				return
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
 	}
@@ -1152,6 +1187,7 @@ type ExchangeMeta struct {
 	SessionID      string `json:"session_id,omitempty"`
 	IntentID       int64  `json:"intent_id,omitempty"`
 	SrcIP          string `json:"src_ip,omitempty"`
+	Rewritten      bool   `json:"rewritten"`
 }
 
 // Search returns paged exchange metadata (never bodies).
@@ -1175,7 +1211,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	var out []ExchangeMeta
 	for rows.Next() {
 		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SandboxScope, &m.SandboxOwnerID, &m.ContainerID, &m.SessionID, &m.IntentID, &m.SrcIP); err != nil {
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SandboxScope, &m.SandboxOwnerID, &m.ContainerID, &m.SessionID, &m.IntentID, &m.SrcIP, &m.Rewritten); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -1225,6 +1261,7 @@ type PageQuery struct {
 	Since          *int64   // inclusive minimum ts (Unix seconds), nil when unset
 	Until          *int64   // inclusive maximum ts (Unix seconds), nil when unset
 	MatchNone      bool     // force an empty result
+	Rewritten      string   // all (default) | rewritten | original
 	Sort           string   // ts | status | resp_len (default ts)
 	Order          string   // asc | desc (default desc)
 }
@@ -1324,6 +1361,9 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if f.MatchNone {
 		add("1=0")
 	}
+	if cond, ok := rewriteFilterSQL(f.Rewritten); ok {
+		add(cond)
+	}
 	if f.Since != nil {
 		add("ts>=?", *f.Since)
 	}
@@ -1363,7 +1403,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COALESCE(sandbox_scope,''),COALESCE(sandbox_owner_id,''),COALESCE(container_id,''),COALESCE(session_id,''),COALESCE(intent_id,0),COALESCE(src_ip,'') FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COALESCE(sandbox_scope,''),COALESCE(sandbox_owner_id,''),COALESCE(container_id,''),COALESCE(session_id,''),COALESCE(intent_id,0),COALESCE(src_ip,''),EXISTS(SELECT 1 FROM exchange_rewrites r WHERE r.exchange_id=exchanges.id AND r.outcome='applied') FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -1373,7 +1413,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SandboxScope, &m.SandboxOwnerID, &m.ContainerID, &m.SessionID, &m.IntentID, &m.SrcIP); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SandboxScope, &m.SandboxOwnerID, &m.ContainerID, &m.SessionID, &m.IntentID, &m.SrcIP, &m.Rewritten); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)

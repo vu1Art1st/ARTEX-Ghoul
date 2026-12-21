@@ -156,6 +156,7 @@ func (s *Server) newTaskWorker(runtime *taskLLMRuntime, tx *transcript.Store) *a
 	wk := agent.NewWorker(runtime, "task-router", s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns("worker"))
 	wk.SetFindingRecorder(s.evidenceStore())
 	wk.SetArtifactRecorder(s)
+	wk.SetVision(agent.VisionEnabled)
 	wk.SetCompactionWindowResolver(runtime.CompactionWindow)
 	wk.SetNonStreaming(runtime.nonStreaming)
 	wk.SetMaxTokens(runtime.maxTokens)

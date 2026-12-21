@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -88,6 +89,14 @@ type Server struct {
 
 	// BaaRai B3：代理池健康检查 in-flight 去重。
 	proxyChecks sync.Map
+	// Pojun B4：文档预览 worker 状态。
+	previewMu      sync.Mutex
+	previewOnce    sync.Once
+	previewQ       chan int64
+	previewStop    chan struct{}
+	previewWG      sync.WaitGroup
+	previewStopped atomic.Bool
+	previewIDs     map[int64]bool
 
 	// ssJobMu bounds ScopeSentry background sync concurrency and resume ownership.
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/server.go.
@@ -390,6 +399,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		s.reloadRewriteRules()
 		s.seedPythonInterpreter()     // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
 		go newScheduler(s).Run(s.ctx) // P3 触发器调度(定时/finding/目标事件),仅自定义 agent
 		// 漏洞 IM 推送投递引擎。与 Scheduler 并列但独立：推送的实时性要求(3s)
@@ -1090,6 +1100,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/traffic/import/har", s.importTrafficHAR)
 	mux.HandleFunc("GET /api/traffic/export/har", s.exportTrafficHAR)
 	mux.HandleFunc("POST /api/traffic/retention/run", s.pruneTrafficRetention)
+	mux.HandleFunc("GET /api/traffic/rewrite-rules", s.rewriteListRules)
+	mux.HandleFunc("PUT /api/traffic/rewrite-rules", s.rewriteSaveRules)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
 	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
 	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
@@ -1128,6 +1140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	// BaaRai B3：受管代理池（默认无条目；激活需显式操作）。
+	mux.HandleFunc("GET /api/tasks/{id}/coverage-ledger", s.coverageGet)
 	mux.HandleFunc("GET /api/proxy-pool", s.proxyPoolList)
 	mux.HandleFunc("POST /api/proxy-pool", s.proxyPoolCreate)
 	mux.HandleFunc("PATCH /api/proxy-pool/{id}", s.proxyPoolUpdate)
@@ -1313,15 +1326,17 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/tasks/{id}/findings/{finding_id}/delivery-report/generate", s.generateFindingDeliveryReport)
 		mux.HandleFunc("GET /api/tasks/{id}/findings/{finding_id}/burp-package", s.downloadFindingBurpPackage)
 	}
-	// Pojun B3：任务证据附件（默认关闭；开启后才注册路由）。
-	if agent.TaskArtifactsEnabled() {
-		mux.HandleFunc("GET /api/tasks/{id}/artifacts", s.listTaskArtifacts)
-		mux.HandleFunc("PATCH /api/tasks/{id}/artifacts/{aid}", s.patchTaskArtifact)
-		mux.HandleFunc("DELETE /api/tasks/{id}/artifacts/{aid}", s.deleteTaskArtifact)
-		mux.HandleFunc("POST /api/tasks/{id}/artifacts/scan", s.scanTaskArtifacts)
-		mux.HandleFunc("GET /api/tasks/{id}/artifacts/export", s.exportTaskArtifacts)
-		mux.HandleFunc("GET /api/tasks/{id}/artifacts/{aid}", s.serveTaskArtifact)
-	}
+	// Pojun B3/B4：任务证据附件与预览（handler 内按开关门禁，支持设置页热切换）。
+	mux.HandleFunc("GET /api/tasks/{id}/artifacts", s.listTaskArtifacts)
+	mux.HandleFunc("PATCH /api/tasks/{id}/artifacts/{aid}", s.patchTaskArtifact)
+	mux.HandleFunc("DELETE /api/tasks/{id}/artifacts/{aid}", s.deleteTaskArtifact)
+	mux.HandleFunc("POST /api/tasks/{id}/artifacts/scan", s.scanTaskArtifacts)
+	mux.HandleFunc("POST /api/tasks/{id}/artifacts/auto-bind", s.autoBindArtifactsHandler)
+	mux.HandleFunc("GET /api/tasks/{id}/artifacts/export", s.exportTaskArtifacts)
+	mux.HandleFunc("GET /api/tasks/{id}/artifacts/{aid}", s.serveTaskArtifact)
+	mux.HandleFunc("GET /api/tasks/{id}/artifacts/{aid}/preview/{page}", s.serveArtifactPreviewHandler)
+	mux.HandleFunc("GET /api/tasks/{id}/artifacts/{aid}/data-preview", s.serveArtifactDataPreviewHandler)
+	mux.HandleFunc("POST /api/tasks/{id}/artifacts/{aid}/preview", s.regenerateArtifactPreviewHandler)
 	mux.HandleFunc("GET /api/guard/auto-allow", s.guardAutoAllowGet)
 	mux.HandleFunc("PUT /api/guard/auto-allow", s.guardAutoAllowSet)
 	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
@@ -4306,6 +4321,14 @@ func (s *Server) settingsPayload() map[string]any {
 	return map[string]any{
 		"traffic_capture":            s.m.TrafficEnabled(),
 		"traffic_retention_days":     trafficRetentionDays(s.m.pg),
+		"task_artifacts_enabled":     s.m.pg.GetBool(settingTaskArtifactsEnabled, false),
+		"artifact_preview_enabled":   s.m.pg.GetBool(settingArtifactPreviewEnabled, false),
+		"vision_enabled":             s.m.pg.GetBool(settingVisionEnabled, false),
+		"coverage_ledger_enabled":    s.m.pg.GetBool(settingCoverageLedgerEnabled, false),
+		"noise_governor_enabled":     s.m.pg.GetBool(settingNoiseGovernorEnabled, false),
+		"untrusted_boundary_enabled": s.m.pg.GetBool(settingUntrustedBoundaryEnabled, false),
+		"antipoll_enabled":           s.m.pg.GetBool(settingAntipollEnabled, false),
+		"traffic_rewrite_enabled":    s.m.pg.GetBool(settingTrafficRewriteEnabled, false),
 		"agent_traffic_binding":      s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"finding_auto_merge_enabled": s.findingAutoMergeEnabled(),
 		"llm_record":                 s.m.LLMRecordEnabled(),
@@ -4436,10 +4459,18 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B8）：日志级别热切换。
 		LogLevel *string `json:"log_level"`
 		// B10：ask 规则模型预审总开关（0.1.8 新特性，默认关闭）。
-		JudgePreAskEnabled *bool   `json:"llm_judge_pre_ask_enabled"`
-		NotifyEnabled      *bool   `json:"notify_enabled"`
-		NotifyBaseURL      *string `json:"notify_public_base_url"`
-		NotifyDigestMins   *int    `json:"notify_digest_interval_min"`
+		JudgePreAskEnabled       *bool   `json:"llm_judge_pre_ask_enabled"`
+		NotifyEnabled            *bool   `json:"notify_enabled"`
+		NotifyBaseURL            *string `json:"notify_public_base_url"`
+		NotifyDigestMins         *int    `json:"notify_digest_interval_min"`
+		TaskArtifactsEnabled     *bool   `json:"task_artifacts_enabled"`
+		ArtifactPreviewEnabled   *bool   `json:"artifact_preview_enabled"`
+		VisionEnabled            *bool   `json:"vision_enabled"`
+		CoverageLedgerEnabled    *bool   `json:"coverage_ledger_enabled"`
+		NoiseGovernorEnabled     *bool   `json:"noise_governor_enabled"`
+		UntrustedBoundaryEnabled *bool   `json:"untrusted_boundary_enabled"`
+		AntipollEnabled          *bool   `json:"antipoll_enabled"`
+		TrafficRewriteEnabled    *bool   `json:"traffic_rewrite_enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4623,6 +4654,22 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+	}
+	for key, v := range map[string]*bool{
+		settingTaskArtifactsEnabled: req.TaskArtifactsEnabled, settingArtifactPreviewEnabled: req.ArtifactPreviewEnabled,
+		settingVisionEnabled: req.VisionEnabled, settingCoverageLedgerEnabled: req.CoverageLedgerEnabled,
+		settingNoiseGovernorEnabled: req.NoiseGovernorEnabled, settingUntrustedBoundaryEnabled: req.UntrustedBoundaryEnabled,
+		settingAntipollEnabled: req.AntipollEnabled, settingTrafficRewriteEnabled: req.TrafficRewriteEnabled,
+	} {
+		if v != nil {
+			if err := s.m.pg.SetBool(key, *v); err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+		}
+	}
+	if req.TrafficRewriteEnabled != nil {
+		s.reloadRewriteRules()
 	}
 	changed := false
 	if req.LLMPoolEnabled != nil {

@@ -535,6 +535,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithTaskPrompt(goal, displayDataDir, displayWorkDir, p.taskPromptOverride())
+	if CoverageLedgerEnabled() && tsx.ts != nil && tsx.taskID > 0 {
+		if entries, err := tsx.coverageEntries(); err == nil {
+			sysBody += CoverageLedgerBlock(entries)
+		}
+	}
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B1 审核闸门）：
 	// 开审核的任务必须显式送审：该指令在四级模板之后追加，保证 add_intent 直投
 	// 不会在审核任务里绕过待审队列。
