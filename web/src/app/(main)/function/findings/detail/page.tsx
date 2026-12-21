@@ -9,6 +9,7 @@ import { ArrowLeftIcon, ArrowUpRightIcon, DownloadIcon, SendIcon, ShieldAlertIco
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
+import { BurpPackageDownloadButton } from "@/components/burp-package-download-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { FindingVerificationPanel } from "@/components/finding-verification-panel";
@@ -27,6 +28,7 @@ import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus, Severity } from "@/lib/types";
 
 import { FindingLineageView } from "./lineage";
+import { DeliveryReportSection } from "./_components/delivery-report-section";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 const FINDING_STATUSES: FindingStatus[] = [
@@ -204,6 +206,9 @@ function FindingDetailInner() {
               <DownloadIcon />
               DOCX
             </Button>
+            {finding.task_id && finding.finding_id && (finding.traffic_count ?? 0) > 0 && (
+              <BurpPackageDownloadButton taskId={finding.task_id} findingId={finding.finding_id} />
+            )}
             {!finding.inherited ? (
               <Button variant="outline" size="sm" onClick={() => void dispatchFinding()}>
                 <SendIcon />
@@ -215,6 +220,7 @@ function FindingDetailInner() {
         <TabsList>
           <TabsTrigger value="overview">概览</TabsTrigger>
           <TabsTrigger value="lineage">链路图</TabsTrigger>
+          <TabsTrigger value="delivery-report">交付报告</TabsTrigger>
         </TabsList>
       </header>
 
@@ -390,6 +396,22 @@ function FindingDetailInner() {
         {/* 链路图：从任务初始节点回溯到本漏洞节点的攻击链路 */}
         <TabsContent value="lineage" className="mt-0">
           <FindingLineageView findingId={finding.id} />
+        </TabsContent>
+
+        <TabsContent value="delivery-report" className="mt-0">
+          <DeliveryReportSection
+            content={finding.delivery_report}
+            name={finding.name}
+            category={finding.vulnclass}
+            summary={finding.summary}
+            findingId={finding.finding_id}
+            trafficCount={finding.traffic_count}
+            cvssVector={finding.delivery_report_cvss_vector}
+            reportEvidenceVersion={finding.delivery_report_evidence_version}
+            currentEvidenceVersion={finding.delivery_report_current_evidence_version}
+            stale={finding.delivery_report_stale}
+            hasDetailedReport={Boolean(finding.report)}
+          />
         </TabsContent>
       </div>
     </Tabs>

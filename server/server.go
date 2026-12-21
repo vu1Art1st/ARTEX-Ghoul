@@ -1287,6 +1287,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/tasks/{id}/findings/{finding_id}/delivery-report", s.getFindingDeliveryReport)
 		mux.HandleFunc("PUT /api/tasks/{id}/findings/{finding_id}/delivery-report", s.saveFindingDeliveryReport)
 		mux.HandleFunc("POST /api/tasks/{id}/findings/{finding_id}/delivery-report/generate", s.generateFindingDeliveryReport)
+		mux.HandleFunc("GET /api/tasks/{id}/findings/{finding_id}/burp-package", s.downloadFindingBurpPackage)
 	}
 	mux.HandleFunc("GET /api/guard/auto-allow", s.guardAutoAllowGet)
 	mux.HandleFunc("PUT /api/guard/auto-allow", s.guardAutoAllowSet)
@@ -2855,6 +2856,20 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	assets := s.resolveAssetIDs(f.AssetIDs)
 	dto := findingFromDB(f, assets)
+	if deliveryReportV2Enabled() && f.TaskID != nil {
+		delivery, err := s.m.pg.GetFindingDeliveryReport(*f.TaskID, f.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if delivery != nil && delivery.Exists {
+			dto.DeliveryReport = delivery.Content
+			dto.DeliveryReportCVSSVector = delivery.CVSSVector
+			dto.DeliveryReportEvidenceVersion = &delivery.EvidenceVersion
+			dto.DeliveryReportCurrentEvidenceVersion = &delivery.CurrentEvidenceVersion
+			dto.DeliveryReportStale = delivery.EvidenceVersion != delivery.CurrentEvidenceVersion
+		}
+	}
 	if contextTaskID := strings.TrimSpace(r.URL.Query().Get("context_task")); contextTaskID != "" {
 		contextTask := s.m.ResolveTask(contextTaskID)
 		if contextTask == nil {

@@ -563,7 +563,7 @@ function TaskDetailInner() {
           {task && <FilesTab task={task} active={tab === "files"} />}
         </TabsContent>
         <TabsContent value="report" className="mt-0">
-          <ReportTab taskId={id} />
+          {task && <ReportTab task={task} />}
         </TabsContent>
       </div>
     </Tabs>

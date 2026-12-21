@@ -111,7 +111,7 @@
 | 批次 | 内容 | 独立验证 | 回滚方式 |
 | --- | --- | --- | --- |
 | **B1 ✅** | 交付报告后端层（新表/CRUD/生成/恢复）、CVSS 4.0 纯函数、提示词 v22 迁移（A1/A2/A4/A5） | `go build ./db ./server ./agent`；`go vet`；`db`/`server` 模板/事实字段/CVSS/恢复/迁移单测；隔离库 `ghoul_test_*` API 冒烟；旧 8 章节报告回归 | `GHOUL_DELIVERY_REPORT_V2=off`；停用新路由/调度恢复；新表保留；旧 `findings.report` 不受影响 |
-| **B2** | Burp 复现包 zip + Python 重放脚本 + 交付报告前端（Report Tab/发现详情/Burp 下载/CVSS 展示）（A3/A6） | `go build ./server`；`server` burp 包测试；`pnpm exec tsc --noEmit && pnpm build:static`；前端 `delivery-report.test.ts`；隔离库导出冒烟（404/200/内容清单） | 关闭前端入口与路由；`delivery-report.ts` 新文件可移除；后端保留 B1 不依赖 |
+| **B2 ✅** | Burp 复现包 zip + Python 重放脚本 + 交付报告前端（Report Tab/发现详情/Burp 下载/CVSS 展示）（A3/A6） | `go build ./server`；`server` burp 包测试；`pnpm exec tsc --noEmit && pnpm build:static`；前端 `delivery-report.test.ts`；隔离库导出冒烟（404/200/内容清单） | 关闭前端入口与路由；`delivery-report.ts` 新文件可移除；后端保留 B1 不依赖 |
 | **B3** | 固定样本报告评测工具 + 受控 live 接口（默认关闭）（A7） | `python3 -m unittest`（tools/report-eval）；`go test ./server -run TestReportEval`；`go build ./server`；默认关闭路由 404；不真实调模型在冒烟中只测 info/404 | 移除 `tools/report-eval` 与 `server/report_eval.go`/路由；环境变量无副作用 |
 | **B4** | 任务运行时间窗口（新表/守卫/UI，未设置即现状）（A8） | `go test ./db ./server` 窗口测试；`go build ./server`；`tsc`/`build:static`；隔离库 API 冒烟（不设窗口/设一次/到期暂停/审计） | 新列/新表保留但停用路由/守卫；未设置窗口任务行为不变 |
 | **B5** | sidequestion 摘要分块修复（A9） | `go test ./sidequestion -count=1`；`go vet ./sidequestion` | 只回退该函数常量/错误分支；当前测试保持 |
@@ -261,3 +261,28 @@
 - 源 `reporter_prompt_hash` 历史列表只保留本仓库旧默认提示词 hash（`42f7eee6…`），确保只升级已知默认、不覆盖现有自定义提示词。
 - B1 不含 A3 Burp zip/前端报告 UI（B2）、A7 报告评测（B3，默认关闭）、A8 运行窗口（B4 可选）；因此未引入 `report_status`/运行窗口字段。
 - 源的 `delivery_report.go` 已整体移植并适配当前 API；未引入源侧 0.3.20 网络空间/红队专项代码。
+
+### B2 — Burp 复现包 + Python 重放脚本 + 交付报告前端（A3/A6）✅ 已完成
+
+**改了什么**
+
+- 后端：新增 `server/burp_package.go`（`downloadFindingBurpPackage`/`loadBurpPackageExchanges`/`buildBurpReproductionArchive` 等；zip 名改为 `ghoul-finding-<id>-burp.zip`）与 `server/burp_package_b1_test.go`；`server/server.go` 在交付报告开关下追加 `GET /api/tasks/{id}/findings/{finding_id}/burp-package`；`server/dto.go` 与 `getFinding` 返回交付报告字段（`delivery_report*`）。
+- 前端：新增 `web/src/lib/cvss-v4.ts`、`web/src/lib/delivery-report.ts`（CVSS 4.0 本地评分、交付报告模板/对照/复现脚本格式）、`findings/detail/_components/delivery-report-section.tsx`、`components/burp-package-download-button.tsx`；更新 `markdown.tsx`（`variant=report` 与 `copyReproductionBlocks`，保留 B14 错误边界）、`report-tab.tsx`（交付报告汇总/刷新/复制，并保留 DOCX 导出）、任务详情调用、发现详情「交付报告」Tab 与 Burp 按钮；`api.ts` 增加 `findingDeliveryReport`/`downloadFindingBurpPackage`，`findingsPage` 支持 AbortSignal；`types.ts` 增加交付报告字段/`evidence_check_status`/可选任务字段。
+
+**证据**
+
+| 命令/检查 | 结果 |
+| --- | --- |
+| `go build ./traffic ./server`、`go vet ./traffic ./server ./report ./db ./agent ./evidence/... ./cmd/ghoul-evidence-verify` | 通过 |
+| `go test ./server -run 'TestTrafficHAR|TestTrafficRetention|TestBurp|TestFindingDocName|TestShrinkDocxImage|TestFindingsExportDocxZip|TestFindingDeliveryReportIsolationAndEvidenceVersion|TestGeneratedDeliveryReport' -count=1`（隔离库 `ghoul_test_b2`） | `ok` |
+| `go test ./server -count=1`（全新隔离库 `ghoul_test_b2_server`） | `ok 55.724s` |
+| `cd web && pnpm exec tsc --noEmit && pnpm build:static` | 通过（pnpm 只读锁警告不影响构建） |
+| 冒烟：`.cache/smoke-b2/ghoul ...`（隔离库 `ghoul_test_b2_smoke`） | health/auth=200、未认证导出=401、无 panic/fatal |
+| **B1 后靶场回归（用户要求）** | `bench smoke` **5/5 passed**（普通 4 + 重启恢复 1，逐项 6/6） |
+
+**偏差/说明**
+
+- 源 `web/src/lib/delivery-report.test.ts` 使用 Node `node:test` 且引用无扩展名 TS 模块，当前前端测试工具链不支持直接运行；未将该测试文件纳入仓库，改以 `tsc --noEmit` + `next build` 验证类型/构建；后续如需可补 tsx/vitest 测试脚本。
+- `BurpPackageDownloadButton` 在源详情页未见引用，本次按计划接入发现详情头部（有绑定流量且非继承时显示）。
+- 源 ReportTab 无 DOCX 导出按钮；本次保留当前仓库原有的 `api.exportTaskDocx` 能力。
+- 交付报告后端/前端均沿用 B1 的 `GHOUL_DELIVERY_REPORT_V2` 默认开启语义（Burp 路由随该开关注册）；其余选项仍默认关闭/未配置=现状。

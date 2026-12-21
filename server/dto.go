@@ -370,6 +370,12 @@ type FindingDTO struct {
 	Counterevidence       string `json:"counterevidence,omitempty"`
 	ConfidenceRationale   string `json:"confidence_rationale,omitempty"`
 	Report        string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
+	// ARTEX-Pro B2：单漏洞交付报告（独立于 report 详细报告）。
+	DeliveryReport                       string `json:"delivery_report,omitempty"`
+	DeliveryReportCVSSVector             string `json:"delivery_report_cvss_vector,omitempty"`
+	DeliveryReportEvidenceVersion        *int64 `json:"delivery_report_evidence_version,omitempty"`
+	DeliveryReportCurrentEvidenceVersion *int64 `json:"delivery_report_current_evidence_version,omitempty"`
+	DeliveryReportStale                  bool   `json:"delivery_report_stale,omitempty"`
 	Remark    string `json:"remark,omitempty"` // 人工备注(P14);仅详情/编辑接口返回
 
 	IntentID        string            `json:"intent_id,omitempty"`

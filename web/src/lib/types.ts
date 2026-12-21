@@ -48,6 +48,8 @@ export interface Task {
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
+  deadline_at?: string;
+  run_window_status?: string;
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
@@ -784,6 +786,7 @@ export interface Finding {
   report_evidence_version?: number;
   report_stale?: boolean;
   evidence_grade?: string;
+  evidence_check_status?: "matched" | "unmatched" | "not_assessed";
   // BaaRai/ARTEX B1 proof-strength metadata (independent of evidence_grade).
   poe_level?: number;
   verification_status?: string;
@@ -805,6 +808,11 @@ export interface Finding {
   summary: string;
   evidence: string;
   report?: string; // 详细报告(Markdown);仅详情接口返回,列表为空
+  delivery_report?: string;
+  delivery_report_cvss_vector?: string;
+  delivery_report_evidence_version?: number;
+  delivery_report_current_evidence_version?: number;
+  delivery_report_stale?: boolean;
   remark?: string; // 人工备注(P14);仅详情/编辑接口返回
   intent_id?: string;
   param_id?: string;
