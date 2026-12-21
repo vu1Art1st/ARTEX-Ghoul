@@ -1283,6 +1283,11 @@ func (s *Server) Handler() http.Handler {
 	// 一键放行(guard auto-allow):带时限的 ask 审批自动放行开关
 	mux.HandleFunc("GET /api/exploration/findings/{id}/checks", s.listFindingChecks)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/checks", s.startFindingCheck)
+	if deliveryReportV2Enabled() {
+		mux.HandleFunc("GET /api/tasks/{id}/findings/{finding_id}/delivery-report", s.getFindingDeliveryReport)
+		mux.HandleFunc("PUT /api/tasks/{id}/findings/{finding_id}/delivery-report", s.saveFindingDeliveryReport)
+		mux.HandleFunc("POST /api/tasks/{id}/findings/{finding_id}/delivery-report/generate", s.generateFindingDeliveryReport)
+	}
 	mux.HandleFunc("GET /api/guard/auto-allow", s.guardAutoAllowGet)
 	mux.HandleFunc("PUT /api/guard/auto-allow", s.guardAutoAllowSet)
 	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
