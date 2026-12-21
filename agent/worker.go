@@ -541,6 +541,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
 	sysBody := workerSystemWithTaskPrompt(runProxyAddr, runProxyCACert, displayDataDir, displayRunDir, w.intranetForTask(taskID), w.taskPromptOverride())
+	sysBody += noiseProfileBlock()
 	if TaskArtifactsEnabled() {
 		sysBody += artifactGuidance
 	}
@@ -586,13 +587,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		settle = workerCheckpointSettlement(tc.DeadlineUnix > 0, clamped)
 	}
 	opts := agentcore.Options{
-		Provider:        w.prov,
-		SystemPrompt:    system,
-		DynamicBoundary: boundary,
-		Tools:           tools,
-		DeferredTools:   def.Deferred,
-		UnlockSet:       def.Unlock,
-		PermissionMode:  permission.ModeBypass,
+		UntrustedOutputBoundary: UntrustedBoundaryEnabled(),
+		Provider:                w.prov,
+		SystemPrompt:            system,
+		DynamicBoundary:         boundary,
+		Tools:                   tools,
+		DeferredTools:           def.Deferred,
+		UnlockSet:               def.Unlock,
+		PermissionMode:          permission.ModeBypass,
 		// WebFetch 走记录代理，其 HTTP 与 curl 一样被留痕；载入代理 CA 让经 MITM
 		// 重签的 HTTPS 证书能【正常校验通过】（而非关掉校验）。proxy 空则直连。
 		EnableWebFetch: true,

@@ -17,17 +17,18 @@ import (
 // 两侧各自的差异字段（Provider/SystemPrompt/Tools/预算/Settlement/webSearch/Compaction 等）由调用侧显式覆写。
 func baseAgentOptions(runDir, workDir, proxyAddr, proxyCACert string) agentcore.Options {
 	return agentcore.Options{
-		PermissionMode: permission.ModeBypass,
+		UntrustedOutputBoundary: UntrustedBoundaryEnabled(),
+		PermissionMode:          permission.ModeBypass,
 		// WebFetch/Bash 走记录代理（与另一侧同款留痕语义）。
 		EnableWebFetch: true,
 		WebFetchProxy:  proxyAddr,
 		WebFetchCACert: proxyCACert,
 		BashEnv:        proxyEnv(proxyAddr, proxyCACert),
-		WorkingDir: runDir,
+		WorkingDir:     runDir,
 		// 与源的差异：本仓库 norma v0.4.3 的 agentcore.Options 无 Root 字段；文件工具边界由
 		// isolateRunTools / 自定义执行器工具装配层负责（与 worker 同款），这里不设置。
 		ToolOutputDir: cmdOutDir(runDir),
-		Todos:          actool.NewTodoStore(),
+		Todos:         actool.NewTodoStore(),
 	}
 }
 

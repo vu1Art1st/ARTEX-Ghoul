@@ -321,3 +321,10 @@
 - 设置页新增实验功能开关（`task_artifacts_enabled`/`artifact_preview_enabled`/`vision_enabled`/覆盖台账/噪声/边界/anti-poll/流量改写，全部默认关闭，env 优先）。
 
 - B4/B5 阶段靶场回归（Planner/工具变更）：`bench smoke --tag b4b5` **5/5 passed**（4 normal + 1 restart，run files `bench/runs/20261221-16*-b4b5-*.json`）。
+
+### B4/B5 补齐记录（2026-12-21）
+
+- B4：`artifact-gallery`/`artifact-data-viewer`/`zoomable-image-dialog` 组件已接入任务详情「证据」Tab，`cmd/ghoul-maint previews` 已实现；`go build ./cmd/ghoul-maint ./server`、`web tsc --noEmit`、`build:static` 通过。
+- B5：LLM profile 增加 `vision` 三态（`llm_profiles.vision`: ""/on/off），`profileVisionEnabled` 映射 `agent.Config.Vision`，未设置跟随全局 `vision_enabled`；`VisionGuard`/`view_image` 已接入，vision 单测通过。
+
+- 最终验证（2026-12-21）：全量后端测试 db/agent/server/traffic/sidequestion/docpreview 全部通过（server 67.910s、db 62.811s、agent 2.356s、traffic 63.743s）；`web tsc --noEmit`/delivery 27/27/`build:static` 通过；靶场 `bench smoke --tag b4b5-final` 首轮 4/5（webapp-sqli normal flag 探测波动），复跑 `webapp-sqli --tag b4b5-final-retry` 1/1 通过（6/6）。

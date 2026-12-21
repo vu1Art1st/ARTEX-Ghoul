@@ -88,6 +88,8 @@ import type {
   LLMPoolStatus,
   LLMProfile,
   ProxyPoolEntry,
+  TamperHook,
+  TamperHookInput,
   LLMRecordDetail,
   LLMRecordItem,
   LLMRetryOverride,
@@ -171,6 +173,8 @@ import type {
   SharedAssetMetaPatch,
   SharedPublishInput,
   SharedAssetVersion,
+  DataPreviewPayload,
+  TaskArtifact,
 } from "@/lib/types";
 
 function getToken(): string | null {
@@ -644,6 +648,44 @@ export const api = {
   taskFilesAll: (id: string) => get<TaskFileListing>(`/tasks/${id}/files/all`),
   taskFileRead: (id: string, path: string) =>
     get<WorkspaceFile>(`/tasks/${id}/files/read?path=${encodeURIComponent(path)}`),
+  // ---- task evidence artifacts (Pojun B4) ----
+  // List / direct URLs (same-origin; cookie auth works for <img>/<a> downloads).
+  taskArtifacts: (taskId: string) =>
+    get<{ artifacts: TaskArtifact[] }>(`/tasks/${encodeURIComponent(taskId)}/artifacts`).then((r) =>
+      arr(r.artifacts),
+    ),
+  artifactUrl: (taskId: string, artifactId: number) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${artifactId}`,
+  artifactsExportUrl: (taskId: string) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/artifacts/export`,
+  scanTaskArtifacts: (taskId: string) =>
+    post<{ added: number; skipped: number; truncated: number }>(
+      `/tasks/${encodeURIComponent(taskId)}/artifacts/scan`,
+      {},
+    ),
+  // Change artifact ownership (finding_id=0 means task-level).
+  updateTaskArtifact: (taskId: string, artifactId: number, findingId: number) =>
+    patch<{ artifact: TaskArtifact }>(`/tasks/${encodeURIComponent(taskId)}/artifacts/${artifactId}`, {
+      finding_id: findingId,
+    }),
+  deleteTaskArtifact: (taskId: string, artifactId: number) =>
+    del<{ ok: boolean; freed_bytes: number }>(
+      `/tasks/${encodeURIComponent(taskId)}/artifacts/${artifactId}`,
+    ),
+  artifactsAutoBind: (taskId: string) =>
+    post<{ bound: number; skipped: number; details: string[] }>(
+      `/tasks/${encodeURIComponent(taskId)}/artifacts/auto-bind`,
+      {},
+    ),
+  // Data preview: JSON/JSONL/CSV/TSV parsed into table rows; text returns first 200 lines.
+  artifactDataPreview: (taskId: string, artifactId: number) =>
+    get<DataPreviewPayload>(
+      `/tasks/${encodeURIComponent(taskId)}/artifacts/${artifactId}/data-preview`,
+    ),
+  artifactPreviewUrl: (taskId: string, artifactId: number, page: number) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${artifactId}/preview/${page}`,
+  regenerateArtifactPreview: (taskId: string, artifactId: number) =>
+    post<{ state: string }>(`/tasks/${encodeURIComponent(taskId)}/artifacts/${artifactId}/preview`, {}),
   workspaceWrite: (path: string, content: string) =>
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
@@ -1229,6 +1271,12 @@ export const api = {
     };
   },
   trafficPruneRetention: () => post<{ deleted: number; days: number }>(`/traffic/retention/run`),
+  trafficHooks: () => get<{ hooks: TamperHook[]; enabled: boolean }>(`/traffic/hooks`),
+  createTrafficHook: (body: TamperHookInput) => post<TamperHook>(`/traffic/hooks`, body),
+  updateTrafficHook: (id: number, body: TamperHookInput) => put<TamperHook>(`/traffic/hooks/${id}`, body),
+  deleteTrafficHook: (id: number) => del<{ deleted: boolean }>(`/traffic/hooks/${id}`),
+  toggleTrafficHook: (id: number, enabled: boolean) => post<{ id: number; enabled: boolean }>(`/traffic/hooks/${id}/toggle`, { enabled }),
+  dryRunTrafficHook: (body: { phase?: string; actions: unknown[]; method?: string; url?: string; headers?: Record<string, string>; body?: string }) => post<{ ok: boolean; changed?: boolean; lines?: unknown[]; errors?: Record<string, string> }>(`/traffic/hooks/dry-run`, body),
 
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),
@@ -1482,6 +1530,7 @@ export const api = {
     max_tokens_field?: string; // ""=max_tokens(默认) | "max_completion_tokens"（仅 openai 格式）
     session_header_key?: string; // 非空=每次请求带该 HTTP 头，头值=当前会话 session id；""=不发送
     retry?: LLMRetryOverride; // 本配置的重试覆盖；各项留 0 = 跟随全局重试策略
+    vision?: "" | "on" | "off"; // 原生视觉三态：""=自动/on/off
   }) => post<{ id: number }>("/llm/profiles", p),
   deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
   activateLLMProfile: (id: string) => post<{ ok: boolean }>("/llm/profiles/active", { id: Number(id) }),

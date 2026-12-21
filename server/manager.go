@@ -89,12 +89,15 @@ type Task struct {
 	// PreAgent 种子意图预选执行器 executor_key（不落 tasks 表，仅建任务时透传给 seedFirstIntent）。
 	PreAgent string `json:"pre_agent,omitempty"`
 	// reviewBusy：review 会话单飞门（同任务同刻只允许一个 review 对话在跑）。
-	reviewBusy   atomic.Bool
-	reviewMu     sync.Mutex
-	reviewCancel context.CancelFunc
-	notify       chan struct{}
-	lifecycleMu  sync.RWMutex
-	llmMu        sync.RWMutex
+	reviewBusy         atomic.Bool
+	reviewMu           sync.Mutex
+	reviewCancel       context.CancelFunc
+	notify             chan struct{}
+	lifecycleMu        sync.RWMutex
+	llmMu              sync.RWMutex
+	runWindowMu        sync.RWMutex
+	runWindow          taskRunWindowState
+	cancelFinalPlanner context.CancelCauseFunc
 
 	// pendingTriggers accumulates the concrete changes (worker done / finding) that
 	// fired planning rounds since the last one consumed them. The debounce coalesces
@@ -1052,7 +1055,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		NoResultSeconds: pt.NoResultSeconds, NoResultMinFindings: pt.NoResultMinFindings, NoResultMinSeverity: pt.NoResultMinSeverity,
 		NoResultBaseSeconds: pt.NoResultBaseSeconds, NoResultCheckedAt: unixOrZero(pt.NoResultCheckedAt), StopReason: pt.StopReason,
 		FirstRunAt: unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
-		Store: store, Guard: taskGuard(ic, pg), notify: make(chan struct{}, 1),
+		runWindow: newTaskRunWindowState(pt.RunWindow, pt.RunWindowRevision),
+		Store:     store, Guard: taskGuard(ic, pg), notify: make(chan struct{}, 1),
 	}
 }
 

@@ -64,6 +64,12 @@ const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: "xhigh", label: "xhigh" },
   { value: "max", label: "max" },
 ];
+// 原生视觉三态：空=自动（跟随全局 vision_enabled 开关，默认关）/ on / off。
+const VISION_MODES: { value: string; label: string }[] = [
+  { value: NONE, label: "自动（跟随全局）" },
+  { value: "on", label: "支持图片输入" },
+  { value: "off", label: "不支持" },
+];
 
 function cooldownText(secs: number) {
   if (secs <= 0) return "";
@@ -329,6 +335,7 @@ function ProfileSheet({
   const [maxTokensField, setMaxTokensField] = React.useState(NONE); // 上限用哪个字段名;NONE=max_tokens
   const [sessionHeaderKey, setSessionHeaderKey] = React.useState(""); // 自定义会话头名;空=不发送
   const [retry, setRetry] = React.useState<LLMRetryOverride>(ZERO_OVERRIDE); // 本配置的重试覆盖;全 0=跟随全局
+  const [visionMode, setVisionMode] = React.useState(NONE); // 视觉三态;NONE=自动
   const [testing, setTesting] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [models, setModels] = React.useState<string[]>([]);
@@ -356,6 +363,7 @@ function ProfileSheet({
     setMaxTokensField(fromStore(profile?.max_tokens_field));
     setSessionHeaderKey(profile?.session_header_key ?? "");
     setRetry(profile?.retry ?? ZERO_OVERRIDE);
+    setVisionMode(fromStore(profile?.vision));
     setApiKey("");
     setKeyHint(profile?.api_key_hint ?? "");
     setModels([]);
@@ -445,6 +453,7 @@ function ProfileSheet({
         max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
         session_header_key: sessionHeaderKey.trim(),
         retry,
+        vision: toStore(visionMode) as "" | "on" | "off",
       });
       if (isNew) toast.success(`已新建：${name.trim()}（在卡片上「设为激活」以启用）`);
       else toast.success(profile?.is_default ? "已保存，激活配置即时生效，无需重启" : "已保存");
@@ -673,6 +682,28 @@ function ProfileSheet({
                 </p>
               </div>
               <Switch checked={streaming} onCheckedChange={setStreaming} aria-label="流式输出" />
+            </div>
+            <div className="flex items-center justify-between gap-4 border-t pt-3">
+              <div className="grid gap-0.5">
+                <Label className="text-sm">视觉能力 · vision</Label>
+                <p className="text-muted-foreground text-xs">
+                  该模型是否接受图片输入。自动档跟随系统设置里的全局 vision_enabled
+                  开关（默认关）；开启后原生视觉工具（view_image/VisionGuard）才会把图片传给模型，
+                  关闭则请求里的图片会被替换成文本占位。
+                </p>
+              </div>
+              <Select value={visionMode} onValueChange={setVisionMode}>
+                <SelectTrigger className="w-40 shrink-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {VISION_MODES.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           </div>
 

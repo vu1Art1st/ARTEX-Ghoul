@@ -403,6 +403,8 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     retry_empty_interval_ms   INTEGER NOT NULL DEFAULT 0,
     retry_stream_attempts     INTEGER NOT NULL DEFAULT 0,
     retry_stream_interval_ms  INTEGER NOT NULL DEFAULT 0,
+    -- 原生视觉能力三态：''=自动（跟随全局 vision_enabled）| 'on'=强制支持 | 'off'=强制不支持。
+    vision           TEXT NOT NULL DEFAULT '',
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -452,6 +454,11 @@ ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_retry_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_retry_check CHECK (
     retry_connect_attempts >= -1 AND retry_empty_attempts >= -1 AND retry_stream_attempts >= -1
     AND retry_connect_interval_ms >= 0 AND retry_empty_interval_ms >= 0 AND retry_stream_interval_ms >= 0);
+-- 原生视觉能力三态（Pojun B5）：补旧库。''=自动/on/off；默认空 = 保持既有行为。
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS vision TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_vision_check;
+ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_vision_check
+    CHECK (vision IN ('','on','off'));
 
 -- 思考开关字段 thinking_type，从旧的单一 reasoning_effort 语义一次性拆分而来。
 -- schema.sql 每次启动都执行，故迁移必须只跑一次：仅当该列尚不存在时才回填，
@@ -2707,3 +2714,32 @@ CREATE TABLE IF NOT EXISTS coverage_ledger (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (task_id, risk_class)
 );
+
+-- ═══ wpsec/ARTEX-Pro B4：任务运行时间窗口（默认 NULL=保持原行为；schema 只追加）═══
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window JSONB;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window_revision BIGINT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS task_run_window_audit (
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    revision BIGINT NOT NULL,
+    actor TEXT NOT NULL,
+    previous_window JSONB,
+    next_window JSONB,
+    effective_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(task_id, revision)
+);
+
+-- ═══ BaaRai B5/traffic 改写：tamper hook 管理（精简版）═══
+CREATE TABLE IF NOT EXISTS traffic_tamper_hooks (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    phase       TEXT NOT NULL DEFAULT 'request',
+    enabled     BOOLEAN NOT NULL DEFAULT false,
+    actions     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    matchers    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_traffic_tamper_hooks_upd ON traffic_tamper_hooks;
+CREATE TRIGGER trg_traffic_tamper_hooks_upd BEFORE UPDATE ON traffic_tamper_hooks
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();

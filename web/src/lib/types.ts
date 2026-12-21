@@ -761,6 +761,41 @@ export interface TaskConstraint {
 // ---- Findings ----
 export type Severity = "critical" | "high" | "medium" | "low";
 
+// ---- Task evidence artifacts (Pojun B4) ----
+// Data file online preview: backend parses JSON/JSONL/CSV/TSV/text by extension.
+export interface DataPreviewPayload {
+  type: "json" | "jsonl" | "csv" | "text";
+  name: string;
+  kind: string;
+  bound_finding: number;
+  total_rows: number;
+  truncated: boolean;
+  columns?: string[];
+  rows?: unknown[][];
+  text?: string;
+  total_size: number;
+}
+
+// Task-level evidence attachment: screenshots/data samples/logs that ship with
+// the report as an evidence bundle.
+export interface TaskArtifact {
+  id: number;
+  task_id: string;
+  finding_id?: number;
+  name: string;
+  kind: string; // image|document|spreadsheet|presentation|pdf|data|log|html|other
+  mime?: string;
+  size_bytes: number;
+  sha256?: string;
+  source_url?: string;
+  note?: string;
+  // Document preview (Office/PDF rendered to page images): state and page count.
+  preview_state?: "pending" | "ready" | "failed" | "skipped" | "";
+  preview_pages?: number;
+  preview_error?: string;
+  created_at: string;
+}
+
 // 漏洞处置状态:待处理 / 处理中 / 已确认 / 已处理 / 已修复 / 误报 / 忽略 / 重复 / 风险接受。
 export type FindingStatus =
   | "pending"
@@ -1518,6 +1553,8 @@ export interface LLMProfile {
   session_header_key?: string;
   // 本配置对重试的覆盖（建连/空响应/同 provider 安全窗口）。留空/全 0 = 跟随全局策略。
   retry?: LLMRetryOverride;
+  // 原生视觉三态：""=自动（跟随全局 vision_enabled）| "on"=强制支持 | "off"=强制不支持。
+  vision?: "" | "on" | "off";
 }
 
 // ---- LLM 重试策略 ----
@@ -2893,4 +2930,23 @@ export interface AssetAuthItem {
   secret?: string;
   created_at?: string;
   last_seen?: string;
+}
+
+export interface TamperHook {
+  id: number;
+  name: string;
+  phase: "request" | "response";
+  enabled: boolean;
+  actions: unknown[];
+  matchers: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TamperHookInput {
+  name: string;
+  phase: "request" | "response";
+  enabled?: boolean;
+  actions: unknown[];
+  matchers?: Record<string, unknown>;
 }

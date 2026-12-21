@@ -292,7 +292,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	}
 	// 整体墙钟:覆盖含 SDK 重试与流式全程的单次逻辑调用(见 calltimeout.go)。
 	// 包在 recorder(llmrec.Wrap)之内,超时会带 status=error 落进 llm_usage。
-	return VisionGuard(wrapCallTimeout(p, c), c.Vision), nil
+	return wrapCallTimeout(VisionGuard(p, c.Vision), c), nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,

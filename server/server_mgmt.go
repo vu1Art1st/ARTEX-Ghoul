@@ -1756,6 +1756,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}
+	if p.Vision != "" && p.Vision != "on" && p.Vision != "off" {
+		writeErr(w, 400, "vision 只能是空（自动）、on 或 off")
+		return
+	}
 	id, err := pg.SaveProfile(&p)
 	if err != nil {
 		writeErr(w, 500, err.Error())
