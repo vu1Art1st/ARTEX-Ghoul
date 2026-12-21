@@ -2937,6 +2937,8 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch format {
+	case "docx-zip":
+		s.exportFindingsDocxZip(w, r, fs, stage, stamp, now)
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
 		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
