@@ -1004,6 +1004,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm", s.getLLM)
 	mux.HandleFunc("POST /api/llm", s.setLLM)
 	mux.HandleFunc("POST /api/llm/test", s.testLLM)
+	// ARTEX-Pro B3：固定样本报告评测（默认关闭，handler 内 404 门禁）。
+	mux.HandleFunc("GET /api/report-eval", s.reportEvalInfo)
+	mux.HandleFunc("POST /api/report-eval/{case_id}", s.runReportEvalCase)
 
 	// asset system
 	// Ported from IcebergN2026/artex-ld@f89a374 server/assets.go（B7 内网资产端点）
