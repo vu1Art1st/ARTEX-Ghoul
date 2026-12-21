@@ -2633,3 +2633,15 @@ CREATE TABLE IF NOT EXISTS task_asset_budget (
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (task_id, asset_id)
 );
+
+-- ═══ ARTEX-Pro B1 交付报告（独立于 findings.report 详细报告；schema 只追加）═══
+CREATE TABLE IF NOT EXISTS finding_delivery_reports (
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    cvss_vector TEXT NOT NULL,
+    evidence_version BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(task_id, finding_id)
+);
