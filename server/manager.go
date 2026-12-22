@@ -56,6 +56,9 @@ type Task struct {
 	LLMChainRevision   int64   `json:"-"`
 	LLMFailoverState   string  `json:"llm_failover_state,omitempty"`
 	LLMFailoverReason  string  `json:"llm_failover_reason,omitempty"`
+	LLMRotate          bool    `json:"llm_rotate,omitempty"`
+	rotateMu           sync.Mutex
+	rotateNext         int
 	SourceTaskIDs      []int64 `json:"source_task_ids,omitempty"`
 	CompanyIDs         []int64 `json:"company_ids,omitempty"`
 	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout 为终态；空/其它则由运行态推导)
@@ -208,6 +211,7 @@ type taskLLMState struct {
 	ChainRevision  int64
 	FailoverState  string
 	FailoverReason string
+	Rotate         bool
 }
 
 func cloneInt64Ptr(value *int64) *int64 {
@@ -228,6 +232,7 @@ func (t *Task) llmStateSnapshot() taskLLMState {
 		ChainRevision:  t.LLMChainRevision,
 		FailoverState:  t.LLMFailoverState,
 		FailoverReason: t.LLMFailoverReason,
+		Rotate:         t.LLMRotate,
 	}
 }
 
@@ -244,6 +249,27 @@ func (t *Task) setLLMState(profileID, activeID *int64, profileIDs []int64, revis
 	t.LLMFailoverState = state
 	t.LLMFailoverReason = reason
 	return true
+}
+
+// nextRotatedProfile returns the next chain head for a worker intent when
+// per-intent rotation is enabled (BaaRai B6 / #85).
+func (t *Task) nextRotatedProfile() (int64, bool) {
+	t.llmMu.RLock()
+	defer t.llmMu.RUnlock()
+	t.rotateMu.Lock()
+	defer t.rotateMu.Unlock()
+	if !t.LLMRotate || len(t.LLMProfileIDs) == 0 {
+		return 0, false
+	}
+	pick := t.LLMProfileIDs[t.rotateNext%len(t.LLMProfileIDs)]
+	t.rotateNext++
+	return pick, true
+}
+
+func (t *Task) setLLMRotate(rotate bool) {
+	t.llmMu.Lock()
+	t.LLMRotate = rotate
+	t.llmMu.Unlock()
 }
 
 // DeleteTaskOptions controls cleanup of data stored outside the task's own
@@ -1263,12 +1289,12 @@ func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, e
 // ReplaceTaskLLMProfiles resets a task's ordered provider chain and mirrors the
 // committed state onto the live task handle. Terminal tasks are editable too —
 // their 主 Agent 对话 keeps running on the chain after the task finishes.
-func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activeProfileID int64) (int64, error) {
+func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activeProfileID int64, rotateOpt ...*bool) (int64, error) {
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return 0, err
 	}
-	if err := m.pg.ReplaceTaskLLMProfiles(n, profileIDs, activeProfileID); err != nil {
+	if err := m.pg.ReplaceTaskLLMProfiles(n, profileIDs, activeProfileID, rotateOpt...); err != nil {
 		return 0, err
 	}
 	pt, err := m.pg.GetTask(n)
@@ -1278,6 +1304,7 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 	m.mu.Lock()
 	if task := m.tasks[id]; task != nil {
 		task.setLLMState(pt.LLMProfileID, pt.ActiveLLMProfileID, pt.LLMProfileIDs, pt.LLMChainRevision, pt.LLMFailoverState, pt.LLMFailoverReason)
+		task.setLLMRotate(pt.LLMRotate)
 	}
 	m.mu.Unlock()
 	// 终态任务不重开额度阻塞意图:任务已经没有 worker 在跑,重开只会把它们从

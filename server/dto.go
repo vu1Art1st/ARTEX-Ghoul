@@ -60,6 +60,7 @@ type TaskDTO struct {
 	ActiveLLMProfileID *int64             `json:"active_llm_profile_id,omitempty"`
 	LLMFailoverState   string             `json:"llm_failover_state"`
 	LLMFailoverReason  string             `json:"llm_failover_reason,omitempty"`
+	LLMRotate          bool               `json:"llm_rotate"`
 	SourceTaskIDs      []string           `json:"source_task_ids"`
 	ArchiveBlockedBy   string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs         []int64            `json:"company_ids"`
@@ -68,6 +69,7 @@ type TaskDTO struct {
 	RunWindowRevision  int64              `json:"run_window_revision"`
 	RunWindowStatus    string             `json:"run_window_status,omitempty"`
 	RunWindowNextAt    string             `json:"run_window_next_at,omitempty"`
+	ReportStatus       string             `json:"report_status,omitempty"` // writing | complete; scheduled pause only
 	// P10（RuoJi6/ARTEX@c556195）：无成果止损配置与结果；stop_reason=no_result 时前端
 	// 把 timeout 终态显示为「无成果止损」。
 	ActiveRunSeconds    int64  `json:"active_run_seconds"`
@@ -169,6 +171,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		ActiveLLMProfileID:  llmState.ActiveID,
 		LLMFailoverState:    llmState.FailoverState,
 		LLMFailoverReason:   llmState.FailoverReason,
+		LLMRotate:           llmState.Rotate,
 		SourceTaskIDs:       sourceIDs,
 		CompanyIDs:          lifecycle.CompanyIDs,
 		CoverageEnabled:     t.CoverageEnabled,

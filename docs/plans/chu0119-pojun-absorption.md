@@ -117,9 +117,9 @@
 | **B1 ✅** | 报告文本清洗/UTF-8/文件名 + Goals 章节（P1/P2） | `go build ./report ./server`；`go vet`；`report`/`server` 单测；隔离库 Markdown/docx 导出冒烟 | 还原 `esc`/截断函数；去掉 Goals 字段（nil 省略）；新增 `sanitize.go` 可回退 |
 | **B2 ✅** | Word 导出增强：命名/小图压缩/docx-zip/移动端下载（P3） | `go build ./server`；`server`/前端单测+`tsc`/`build:static`；隔离库导出与 zip 解包验证 | 去掉 `docx-zip` 分支与命名函数调用，恢复原命名；前端移除选项 |
 | **B3 ✅** | `task_artifacts` 附件表 + `save_evidence`/`list_artifacts` + 自动归属 + 报告 resolver 合并（P4） | `go build ./db ./server ./agent`；`go vet`；`db`/`agent`/`server` 新用例；隔离库附件 API 冒烟；开关关闭态不回退 | `GHOUL_TASK_ARTIFACTS=off`；新表保留；回退工具注册与 resolver 分支 |
-| **B4** | 文档/数据预览队列 + 维护命令 + 前端文档画廊/数据预览（P5/P7 部分） | `go build ./server ./cmd/...`；`server` 预览用例（队列/恢复/缺依赖/EXDEV）；隔离库 API 冒烟；前端 `tsc`/`build:static` | `GHOUL_ARTIFACT_PREVIEW=off`；不安装依赖时自动降级；移除路由/组件入口 |
-| **B5** | `view_image` + `VisionGuard` + 证据卡/图片缩放 UI + 截图相关前端（P6/P7） | `go build ./agent ./server`；`agent` vision 单测；关闭态工具列表不变；隔离库配置冒烟；前端 `tsc`/`build:static` | `GHOUL_VISION=off`；移除工具注册与接线；图片组件保留无副作用 |
-| **B6** | 覆盖矩阵 + 报告覆盖章节（P8；与 BaaRai B4 协调） | `go build ./agent ./server ./report`；矩阵/报告单测；关闭态报告不变；`go vet` | `GHOUL_COVERAGE_MATRIX=off`；不调用矩阵即恢复旧报告 |
+| **B4 ✅** | 文档/数据预览队列 + 维护命令 + 前端文档画廊/数据预览（P5/P7 部分） | `go build ./server ./cmd/...`；`server` 预览用例（队列/恢复/缺依赖/EXDEV）；隔离库 API 冒烟；前端 `tsc`/`build:static` | `GHOUL_ARTIFACT_PREVIEW=off`；不安装依赖时自动降级；移除路由/组件入口 |
+| **B5 ✅** | `view_image` + `VisionGuard` + 证据卡/图片缩放 UI + 截图相关前端（P6/P7） | `go build ./agent ./server`；`agent` vision 单测；关闭态工具列表不变；隔离库配置冒烟；前端 `tsc`/`build:static` | `GHOUL_VISION=off`；移除工具注册与接线；图片组件保留无副作用 |
+| **B6 ✅** | 覆盖矩阵 + 报告覆盖章节（P8；与 BaaRai B4 协调） | `go build ./agent ./server ./report`；矩阵/报告单测；关闭态报告不变；`go vet` | `GHOUL_COVERAGE_MATRIX=off`；不调用矩阵即恢复旧报告 |
 
 ## 5. 验收命令模板（批准后逐批记录）
 
@@ -336,3 +336,9 @@
 ### 范围决定（2026-12-21）
 
 - 用户明确 **Pojun 移动端下载不做**；B2 已合入的 `triggerBlobDownload` 修复保留现网兼容，但不再追加移动端下载相关工作。
+
+### B4/B5/B6 完成与偏差修正（2026-12-22）
+
+- B4/B5 已完整实现并标记；源 Pojun B6 覆盖矩阵按完整文件移植：`db/coverage_matrix_data.go`、`agent/coverage_matrix.go`、`agent/dimension.go`、`report` 的「覆盖与排除」Markdown/DOCX 章节、`server/coverage_matrix.go`（`reportCoverage` + 只读 `/api/tasks/{id}/coverage-matrix`），由 `coverage_matrix_enabled` 设置 / `GHOUL_COVERAGE_MATRIX` 控制，默认关闭；与 BaaRai B4 覆盖台账并存（BaaRai 台账为主，Pojun 矩阵只负责报告渲染/只读 API）。
+- 新增测试：`agent/pojun_coverage_matrix_test.go`、`report/pojun_coverage_test.go`、`server/pojun_coverage_matrix_test.go`；关闭态不导入矩阵、报告不含「覆盖与排除」。
+- Pojun 移动端下载维持用户决定不做。

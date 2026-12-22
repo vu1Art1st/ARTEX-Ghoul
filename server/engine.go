@@ -1343,6 +1343,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// per-work child context so the planner's kill_work can stop just this work.
 	workCtx, workCancel := context.WithCancelCause(ectx)
 	workCtx, _ = e.budgetIntent(workCtx, t.ID, ledger)
+	if head, pinned := t.nextRotatedProfile(); pinned {
+		workCtx = withLLMProfilePin(workCtx, head)
+	}
 	e.registerWork(intent.ID, workCancel)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).

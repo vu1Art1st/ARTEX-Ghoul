@@ -16,6 +16,7 @@ export function TamperHooksPanel() {
   const [name, setName] = React.useState("");
   const [phase, setPhase] = React.useState<"request" | "response">("request");
   const [actions, setActions] = React.useState(defaultActions);
+  const [source, setSource] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const load = React.useCallback(() => {
     api.trafficHooks().then((r) => setHooks(r.hooks ?? [])).catch(() => undefined);
@@ -23,13 +24,15 @@ export function TamperHooksPanel() {
   React.useEffect(() => { load(); }, [load]);
 
   async function create() {
-    let parsed: unknown;
-    try { parsed = JSON.parse(actions); } catch { toast.error("actions 必须是合法 JSON 数组"); return; }
-    if (!Array.isArray(parsed)) { toast.error("actions 必须是 JSON 数组"); return; }
+    let parsed: unknown[] = [];
+    if (!source.trim()) {
+      try { parsed = JSON.parse(actions) as unknown[]; } catch { toast.error("actions 必须是合法 JSON 数组"); return; }
+      if (!Array.isArray(parsed)) { toast.error("actions 必须是 JSON 数组"); return; }
+    }
     setBusy(true);
     try {
-      await api.createTrafficHook({ name, phase, enabled: false, actions: parsed as unknown[] });
-      setName(""); toast.success("已创建改写 hook（默认停用）"); load();
+      await api.createTrafficHook({ name, phase, enabled: false, actions: parsed, source: source.trim() });
+      setName(""); setSource(""); toast.success("已创建改写 hook（默认停用）"); load();
     } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
   }
   async function toggle(h: TamperHook) {
@@ -40,10 +43,11 @@ export function TamperHooksPanel() {
   }
   async function dryRun() {
     try {
-      const parsed = JSON.parse(actions);
-      const res = await api.dryRunTrafficHook({ phase, actions: parsed });
-      if (res.ok) toast.success(res.changed ? "Dry-run：规则会改写请求" : "Dry-run：规则未匹配");
-      else toast.error("规则校验失败：" + JSON.stringify(res.errors));
+      let parsed: unknown[] = [];
+      if (!source.trim()) parsed = JSON.parse(actions);
+      const res = await api.dryRunTrafficHook({ phase, actions: parsed, source: source.trim(), name: name || "dry-run" });
+      if (res.ok) toast.success(res.changed ? "Dry-run：会改写请求" : "Dry-run：未匹配");
+      else toast.error("校验失败：" + JSON.stringify(res.errors));
     } catch (e) { toast.error((e as Error).message); }
   }
 
@@ -59,13 +63,14 @@ export function TamperHooksPanel() {
           <select className="h-8 rounded border bg-background px-2 text-xs" value={phase} onChange={(e) => setPhase(e.target.value as "request" | "response")}>
             <option value="request">request</option><option value="response">response</option>
           </select>
-          <Input className="h-8 min-w-80 flex-1 font-mono text-xs" value={actions} onChange={(e) => setActions(e.target.value)} />
+          <Input className="h-8 min-w-80 flex-1 font-mono text-xs" value={actions} onChange={(e) => setActions(e.target.value)} disabled={!!source.trim()} placeholder="rewrite actions JSON" />
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void dryRun()}>Dry-run</Button>
           <Button size="sm" disabled={busy || !name.trim()} onClick={() => void create()}>添加</Button>
         </div>
+        <textarea className="min-h-20 w-full rounded border bg-background p-2 font-mono text-xs" placeholder="可选 Go hook VM 源码（非空时优先生效，需 GHOUL_TAMPER_HOOKS_ENABLED=on；留空则使用上方 rewrite actions）" value={source} onChange={(e) => setSource(e.target.value)} />
         {hooks.length === 0 ? <p className="text-muted-foreground text-xs">暂无改写 hook。</p> : hooks.map((h) => (
           <div key={h.id} className="flex items-center gap-2 rounded border p-2 text-xs">
-            <span className="font-medium">{h.name}</span><span className="text-muted-foreground">{h.phase}</span>
+            <span className="font-medium">{h.name}</span><span className="text-muted-foreground">{h.phase}</span>{h.source ? <span className="text-muted-foreground">源码 v{h.version ?? 1}</span> : null}
             <span className="text-muted-foreground">{h.enabled ? "已启用" : "未启用"}</span>
             <div className="ml-auto flex gap-1">
               <Button size="sm" variant="outline" onClick={() => void toggle(h)}>{h.enabled ? "停用" : "启用"}</Button>

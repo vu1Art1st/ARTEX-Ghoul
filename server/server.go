@@ -971,6 +971,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage/frontier", s.taskCoverageFrontier)
+	mux.HandleFunc("GET /api/tasks/{id}/coverage-matrix", s.taskCoverageMatrix)
 	mux.HandleFunc("POST /api/tasks/{id}/coverage/waive", s.waiveTaskCoverageFrontier)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
 	mux.HandleFunc("GET /api/tasks/{id}/asset-refs", s.taskAssetRefs)
@@ -1692,6 +1693,9 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		metric := metrics[t.ExpID]
+		if dto.Status == "paused" && dto.RunWindowStatus == "closed" {
+			setPausedTaskReportStatus(&dto, metric.IncompleteFindingReports)
+		}
 		dto.Tokens = tokenTotalDTO(metric.Tokens)
 		// prefer the live in-memory heartbeat (fresher) and fall back to the
 		// persisted max activity time (survives restarts) for run-duration display.
@@ -1727,6 +1731,17 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 
 // resolvedTaskStatusFromSnapshot resolves a task status from an already-taken
 // lifecycle snapshot (avoids a second lock in list paths).
+func setPausedTaskReportStatus(dto *TaskDTO, incompleteReports int) {
+	if dto.Status != "paused" || dto.RunWindowStatus != "closed" {
+		return
+	}
+	if incompleteReports > 0 {
+		dto.ReportStatus = "writing"
+		return
+	}
+	dto.ReportStatus = "complete"
+}
+
 func (s *Server) resolvedTaskStatusFromSnapshot(t *Task, lifecycle taskLifecycleState) string {
 	if t == nil {
 		return "created"
@@ -2158,8 +2173,9 @@ type createTaskReq struct {
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
-	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
-	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
+	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // 指定运行本任务的 LLM 配置;省略/null=用激活配置
+	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"` // 有序任务级配置链;第一项初始生效
+	LLMRotate            *bool    `json:"llm_rotate,omitempty"`
 	SourceTaskIDs        []string `json:"source_task_ids,omitempty"`   // 仅直接、只读继承的来源任务
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`       // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
 	TimeoutSeconds       int      `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
@@ -2362,7 +2378,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
-		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
+		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs, LLMRotate: req.LLMRotate,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled: req.CoverageEnabled,
 		InterceptRules:  interceptRules,
@@ -2429,6 +2445,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LLMProfileIDs      []int64 `json:"llm_profile_ids"`
 		ActiveLLMProfileID *int64  `json:"active_llm_profile_id"`
+		LLMRotate          *bool   `json:"llm_rotate"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -2442,7 +2459,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 	if req.ActiveLLMProfileID != nil {
 		active = *req.ActiveLLMProfileID
 	}
-	reopened, err := s.m.ReplaceTaskLLMProfiles(t.ID, req.LLMProfileIDs, active)
+	reopened, err := s.m.ReplaceTaskLLMProfiles(t.ID, req.LLMProfileIDs, active, req.LLMRotate)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -2458,6 +2475,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 	llmState := t.llmStateSnapshot()
 	result := map[string]any{
 		"id": t.ID, "llm_profile_ids": llmState.ProfileIDs,
+		"llm_rotate":            llmState.Rotate,
 		"active_llm_profile_id": llmState.ActiveID,
 		"llm_failover_state":    llmState.FailoverState, "reopened_intents": reopened,
 	}
@@ -2622,6 +2640,11 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
 	s.fillWindowDrainState(&dto, t)
+	if dto.Status == "paused" && dto.RunWindowStatus == "closed" {
+		if incomplete, err := s.m.PG().IncompleteFindingReportsForExploration(t.ExpID); err == nil {
+			setPausedTaskReportStatus(&dto, incomplete)
+		}
+	}
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_api.go（B3）：单任务详情同样
 	// 带上收官终验状态。
 	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
@@ -4401,6 +4424,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"artifact_preview_enabled":   s.m.pg.GetBool(settingArtifactPreviewEnabled, false),
 		"vision_enabled":             s.m.pg.GetBool(settingVisionEnabled, false),
 		"coverage_ledger_enabled":    s.m.pg.GetBool(settingCoverageLedgerEnabled, false),
+		"coverage_matrix_enabled":    s.m.pg.GetBool(settingCoverageMatrixEnabled, false),
 		"noise_governor_enabled":     s.m.pg.GetBool(settingNoiseGovernorEnabled, false),
 		"noise_profile":              egress.CurrentProfile().Name,
 		"untrusted_boundary_enabled": s.m.pg.GetBool(settingUntrustedBoundaryEnabled, false),
@@ -4544,6 +4568,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		ArtifactPreviewEnabled   *bool   `json:"artifact_preview_enabled"`
 		VisionEnabled            *bool   `json:"vision_enabled"`
 		CoverageLedgerEnabled    *bool   `json:"coverage_ledger_enabled"`
+		CoverageMatrixEnabled    *bool   `json:"coverage_matrix_enabled"`
 		NoiseGovernorEnabled     *bool   `json:"noise_governor_enabled"`
 		NoiseProfile             *string `json:"noise_profile"`
 		UntrustedBoundaryEnabled *bool   `json:"untrusted_boundary_enabled"`
@@ -4735,7 +4760,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for key, v := range map[string]*bool{
 		settingTaskArtifactsEnabled: req.TaskArtifactsEnabled, settingArtifactPreviewEnabled: req.ArtifactPreviewEnabled,
-		settingVisionEnabled: req.VisionEnabled, settingCoverageLedgerEnabled: req.CoverageLedgerEnabled,
+		settingVisionEnabled: req.VisionEnabled, settingCoverageLedgerEnabled: req.CoverageLedgerEnabled, settingCoverageMatrixEnabled: req.CoverageMatrixEnabled,
 		settingNoiseGovernorEnabled: req.NoiseGovernorEnabled, settingUntrustedBoundaryEnabled: req.UntrustedBoundaryEnabled,
 		settingAntipollEnabled: req.AntipollEnabled, settingTrafficRewriteEnabled: req.TrafficRewriteEnabled,
 	} {
@@ -5230,10 +5255,11 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: graphFindings, DetailedFindings: detailed,
 		Cases: caseViews, Warnings: warnings, Goals: report.GoalLines(goals),
+		Coverage: s.reportCoverage(t),
 	})
 	if agent.CoverageLedgerEnabled() {
 		if ledger, err := s.m.Assets().CoverageLedger(taskNum); err == nil && ledger != nil {
-			md += report.CoverageSection(ledger)
+			md += report.LedgerCoverageSection(ledger)
 		}
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

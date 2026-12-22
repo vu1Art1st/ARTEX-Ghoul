@@ -26,6 +26,8 @@ type TaskDocxInput struct {
 	// Goals 是逐条任务目标及其达成状态（红队版 v0.6.31 下放）；nil = 报告省略「目标达成情况」。
 	// Ported from chu0119/Pojun@53d480c report/docx_build.go
 	Goals []GoalLine
+	// Coverage 是「覆盖与排除」小节（Pojun B6）；nil = 省略。
+	Coverage *CoverageSection
 	// FindingCount is the number of raw findings before delivery cases are
 	// applied. Zero falls back to len(Findings).
 	FindingCount int
@@ -199,6 +201,22 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 		d.H2("任务目标")
 		d.P(in.Goal)
 	}
+	// 覆盖与排除（Pojun B6）
+	if c := in.Coverage; c != nil {
+		d.H2("覆盖与排除")
+		d.P(fmt.Sprintf("范围内资产 %d 个，已触达 %d 个，进行中 %d 个，确认漏洞 %d 个。", c.Assets, c.Tested, c.InProgress, c.Findings))
+		if len(c.Rows) > 0 {
+			rows := make([][]string, 0, len(c.Rows))
+			for _, r := range c.Rows {
+				rows = append(rows, []string{r.Dimension, assetTypeCN(r.AssetType), fmt.Sprint(r.Untested), nz(r.Samples, "—")})
+			}
+			d.Table([]string{"未测维度", "资产类型", "未测数量", "样本资产"}, rows)
+		}
+		if c.Note != "" {
+			d.P(c.Note)
+		}
+	}
+
 	// 目标达成情况（红队版 v0.6.31 下放）：逐条列出是否被证明，未全部达成时明确标注。
 	if len(in.Goals) > 0 {
 		met, total := GoalTally(in.Goals)

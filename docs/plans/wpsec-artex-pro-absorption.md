@@ -113,8 +113,8 @@
 | **B1 ✅** | 交付报告后端层（新表/CRUD/生成/恢复）、CVSS 4.0 纯函数、提示词 v22 迁移（A1/A2/A4/A5） | `go build ./db ./server ./agent`；`go vet`；`db`/`server` 模板/事实字段/CVSS/恢复/迁移单测；隔离库 `ghoul_test_*` API 冒烟；旧 8 章节报告回归 | `GHOUL_DELIVERY_REPORT_V2=off`；停用新路由/调度恢复；新表保留；旧 `findings.report` 不受影响 |
 | **B2 ✅** | Burp 复现包 zip + Python 重放脚本 + 交付报告前端（Report Tab/发现详情/Burp 下载/CVSS 展示）（A3/A6） | `go build ./server`；`server` burp 包测试；`pnpm exec tsc --noEmit && pnpm build:static`；前端 `delivery-report.test.ts`；隔离库导出冒烟（404/200/内容清单） | 关闭前端入口与路由；`delivery-report.ts` 新文件可移除；后端保留 B1 不依赖 |
 | **B3 ✅** | 固定样本报告评测工具 + 受控 live 接口（默认关闭）（A7） | `python3 -m unittest`（tools/report-eval）；`go test ./server -run TestReportEval`；`go build ./server`；默认关闭路由 404；不真实调模型在冒烟中只测 info/404 | 移除 `tools/report-eval` 与 `server/report_eval.go`/路由；环境变量无副作用 |
-| **B4** | 任务运行时间窗口（新表/守卫/UI，未设置即现状）（A8） | `go test ./db ./server` 窗口测试；`go build ./server`；`tsc`/`build:static`；隔离库 API 冒烟（不设窗口/设一次/到期暂停/审计） | 新列/新表保留但停用路由/守卫；未设置窗口任务行为不变 |
-| **B5** | sidequestion 摘要分块修复（A9） | `go test ./sidequestion -count=1`；`go vet ./sidequestion` | 只回退该函数常量/错误分支；当前测试保持 |
+| **B4 ✅** | 任务运行时间窗口（新表/守卫/UI，未设置即现状）（A8） | `go test ./db ./server` 窗口测试；`go build ./server`；`tsc`/`build:static`；隔离库 API 冒烟（不设窗口/设一次/到期暂停/审计） | 新列/新表保留但停用路由/守卫；未设置窗口任务行为不变 |
+| **B5 ✅** | sidequestion 摘要分块修复（A9） | `go test ./sidequestion -count=1`；`go vet ./sidequestion` | 只回退该函数常量/错误分支；当前测试保持 |
 
 ## 5. 验收命令模板（批准后逐批记录）
 
@@ -328,3 +328,7 @@
 - 剩余补齐（2026-12-21）：覆盖前沿/风险别名/报告覆盖章节、anti-poll 捕获循环接入、tamper hook 版本/回滚与改写执行接线已实现；budget 主引擎账本与源完整 frontier 算法仍为精简/未完全接线（当前实现记录于 CHANGELOG）。最终全量：server 60.974s、report 0.014s、agent 8.238s 通过。
 
 - 最终靶场回归（2026-12-21）：`bench smoke --tag b4b5-complete` **5/5 passed**（4 normal + 1 restart，逐项 6/6；run files `bench/runs/20261221-19*-b4b5-complete-*.json`）。
+
+### 偏差项修正（2026-12-22）
+
+- 补齐源 `ReportStatus`（`report_status`: writing/complete）残留：`db.TaskListMetricsAll` 增加 `incomplete_reports` 统计与 `IncompleteFindingReports` 字段；`server/dto.go` TaskDTO、任务列表与 `getTask` 在「paused + run_window closed」时写入报告状态；前端 `Task.report_status` 类型同步，`server/report_status_test.go` 覆盖三态。

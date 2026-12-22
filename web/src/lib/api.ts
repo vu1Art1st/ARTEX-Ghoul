@@ -389,6 +389,7 @@ export const api = {
     description: string;
     goal: string;
     llmProfileIds?: number[];
+    llmRotate?: boolean;
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
@@ -406,6 +407,7 @@ export const api = {
       description: input.description,
       goal: input.goal,
       llm_profile_ids: input.llmProfileIds ?? [],
+      llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
@@ -500,16 +502,18 @@ export const api = {
     input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">>,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
-  updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number) =>
+  updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number, llmRotate?: boolean) =>
     put<{
       id: string;
       llm_profile_ids: number[];
+      llm_rotate?: boolean;
       active_llm_profile_id?: number;
       llm_failover_state: string;
       reopened_intents: number;
       switch_event?: Activity;
     }>(`/tasks/${id}/llm`, {
       llm_profile_ids: llmProfileIds,
+      llm_rotate: llmRotate ?? null,
       active_llm_profile_id: activeLLMProfileId ?? null,
     }),
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
@@ -1276,7 +1280,7 @@ export const api = {
   updateTrafficHook: (id: number, body: TamperHookInput) => put<TamperHook>(`/traffic/hooks/${id}`, body),
   deleteTrafficHook: (id: number) => del<{ deleted: boolean }>(`/traffic/hooks/${id}`),
   toggleTrafficHook: (id: number, enabled: boolean) => post<{ id: number; enabled: boolean }>(`/traffic/hooks/${id}/toggle`, { enabled }),
-  dryRunTrafficHook: (body: { phase?: string; actions: unknown[]; method?: string; url?: string; headers?: Record<string, string>; body?: string }) => post<{ ok: boolean; changed?: boolean; lines?: unknown[]; errors?: Record<string, string> }>(`/traffic/hooks/dry-run`, body),
+  dryRunTrafficHook: (body: { phase?: string; actions?: unknown[]; source?: string; name?: string; priority?: number; matchers?: Record<string, unknown>; method?: string; url?: string; headers?: Record<string, string>; body?: string }) => post<{ ok: boolean; changed?: boolean; lines?: unknown[]; errors?: Record<string, string> }>(`/traffic/hooks/dry-run`, body),
   trafficHookVersions: (id: number) => get<{ versions: (TamperHook & { created_at: string })[] }>(`/traffic/hooks/${id}/versions`),
   rollbackTrafficHook: (id: number, version: number) => post<TamperHook>(`/traffic/hooks/${id}/rollback`, { version }),
 

@@ -121,8 +121,8 @@
 | **B3 ✅** | 受管代理池（CRUD/激活/健康检查） | `go build ./db ./server`；代理池 db/server 测试；隔离库 API 冒烟；现有 `global_proxy`/`egress_proxy_pool` 回归 | 停用受管表/路由，保留原全局代理字段读取；无默认激活项 |
 | **B4 ✅** | 覆盖台账/前沿/`record_coverage`（默认 off）+ 报告覆盖章节 | `go build ./agent ./db ./server ./report`；关闭态工具/提示词不变测试；开启态箱测；隔离库；`go vet` | 关闭 `GHOUL_COVERAGE_LEDGER` 即回到现状；新增表保留 |
 | **B5 ✅** | 噪声治理 + untrusted boundary + anti-poll/预算增强（均默认关闭） | 各开关关闭态回归；开启态单测；`go build ./...` 受影响包；`go vet` | 关闭对应环境开关；不引入新依赖/不改默认模型输出 |
-| **B6** | 多 Provider worker 轮转（`llm_rotate` 默认 false） | `go build ./server ./db`；轮转并发/持久化测试；现有 worker_pool/LLM 链回归；隔离库 + 冒烟 | 去掉 API 字段/默认 false；旧任务行为不变 |
-| **B7** | Turbo 模式（默认 false；危险能力最后做） | 关闭态审批流回归；开启态自动决策/拒绝边界/审计测试；隔离库；冒烟 | 删除/禁用字段与分支，保留审计数据；关闭即恢复人工审批 |
+| **B6 ✅** | 多 Provider worker 轮转（`llm_rotate` 默认 false） | `go build ./server ./db`；轮转并发/持久化测试；现有 worker_pool/LLM 链回归；隔离库 + 冒烟 | 去掉 API 字段/默认 false；旧任务行为不变 |
+| **B7 ❌（不做）** | Turbo 模式（默认 false；危险能力最后做） | 关闭态审批流回归；开启态自动决策/拒绝边界/审计测试；隔离库；冒烟 | 删除/禁用字段与分支，保留审计数据；关闭即恢复人工审批 |
 
 ## 5. 验收命令模板（批准后执行，结果逐批写入台账）
 
@@ -371,3 +371,10 @@
 - **完整源移植确认（2026-12-21 最终）**：覆盖台账/前沿改为完整源文件（`db/coverage_ledger.go`、`coverage_frontier.go`、`coverage_risk_alias.go`、`android_frontier.go`、`agent/coverage*.go`、`discovery_gate.go`、`server/coverage_frontier.go`），并加入旧精简表幂等升级（`db/schema.sql` 迁移）。B5 的 `egress` 源包（全部测试通过）已接入 `http-tool`/`enrich`/`webfetch`；`untrusted_prompt.go` 提示词尾按开关注入；`antipoll` 已接入 capture；`server/engine_budget.go` 预算账本接入 planner/worker/settle 与 `llmrec` usage sink；`/api/settings/noise` 与设置页 Noise Profile 完成。测试：全新隔离库 `go test ./db ./agent ./server ./traffic ./report ./sidequestion ./docpreview ./egress` 全部通过（db 54.496s、agent 63.351s、server 130.302s、report 0.018s、sidequestion 0.079s、docpreview 0.003s、egress 3.294s）；`web tsc --noEmit`/delivery 27/27/`build:static` 通过。Pojun 移动端下载、BaaRai Turbo 模式按用户决定不做。
 
 - 靶场回归（2026-12-21 最终）：`bench smoke --tag baarai-b4b5-full` **5/5 passed**（4 normal + 1 restart，逐项 6/6；run files `bench/runs/20261221-23*-baarai-b4b5-full-*.json`）。
+
+### B6 与 tamper hook VM 偏差修正（2026-12-22）
+
+- **B6 多 Provider worker 轮转**：`tasks.llm_rotate` 列与 DB 字段/创建/读取、`ReplaceTaskLLMProfiles(..., rotate)`、Manager `Task.LLMRotate/nextRotatedProfile`、`task_llm` 每意图 profile pin（`withLLMProfilePin`）、engine `runIntent` 接线、create/update API 与 DTO 字段、前端创建/详情页 LLM 配置链轮转开关；默认 false，旧任务行为不变；测试 `db/llm_rotate_test.go`、`server/llm_rotate_test.go`。
+- **tamper hook Go AST VM 完整移植**：新增 `traffic/hookvm/`（eval/stdlib/validate + 源测试）与 `traffic/rewrite_hooks.go`（源测试通过）；Traffic 增加 `SetTamperHooks/TamperHooks`，捕获代理在 `Request` hook（请求体读完）执行 rules+hooks，`Response` 执行响应 rules+hooks；保留客户端原始请求供 exchange 记录；`traffic_tamper_hooks`/versions 增加 `source/source_sha256/priority/note/enabled` 字段，管理 API 支持 source、版本/回滚、source dry-run（`GHOUL_TAMPER_HOOKS_ENABLED=on` 才编译源码，默认关闭）；前端 Hook 面板增加源码编辑与状态显示。
+- **依赖引入记录**：为完整性新增 `traffic/hookvm`、`intercept/target_scope.go` 等源依赖；未引入与 B6 无关的 B7 Turbo 模式（按用户决定不做）。
+- Pojun B6/ARTEX ReportStatus 的跨计划偏差同步修正，见各自计划。

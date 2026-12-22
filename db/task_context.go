@@ -407,7 +407,7 @@ FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, taskID)
 // agent-binding/global fallback behavior.
 // 终态(done/failed/timeout)任务同样允许改链:任务结束后主 Agent 对话仍会走这条链,
 // 链上模型不可用时必须能换,否则已完成任务就再也没法交互了。
-func (d *DB) ReplaceTaskLLMProfiles(taskID int64, profileIDs []int64, activeProfileID int64) error {
+func (d *DB) ReplaceTaskLLMProfiles(taskID int64, profileIDs []int64, activeProfileID int64, rotateOpt ...*bool) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -443,13 +443,17 @@ func (d *DB) ReplaceTaskLLMProfiles(taskID int64, profileIDs []int64, activeProf
 			return fmt.Errorf("active LLM profile %d is not in the task chain", activeProfileID)
 		}
 	}
+	var rotate *bool
+	if len(rotateOpt) > 0 {
+		rotate = rotateOpt[0]
+	}
 	var active any
 	if activeProfileID > 0 {
 		active = activeProfileID
 	}
 	if _, err := tx.Exec(`UPDATE tasks
-SET active_llm_profile_id=$2, llm_profile_id=$2, llm_chain_revision=llm_chain_revision+1
-WHERE id=$1`, taskID, active); err != nil {
+SET active_llm_profile_id=$2, llm_profile_id=$2, llm_chain_revision=llm_chain_revision+1, llm_rotate=COALESCE($3, llm_rotate)
+WHERE id=$1`, taskID, active, rotate); err != nil {
 		return err
 	}
 	return tx.Commit()
