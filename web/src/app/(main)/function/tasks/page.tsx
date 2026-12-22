@@ -3224,6 +3224,7 @@ function CreateTaskSheet({
   const [relationSuggestionsLoading, setRelationSuggestionsLoading] = React.useState(false);
   const [companyIDs, setCompanyIDs] = React.useState<number[]>([]);
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
+  const [llmRotate, setLLMRotate] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
   const [timeoutMin, setTimeoutMin] = React.useState(""); // 任务级超时(分钟);空/0 = 不限时
   // P10（RuoJi6/ARTEX@c556195）：无成果止损。空/0 = 关闭；累计实际运行达标后仅检查一次。
@@ -3330,6 +3331,7 @@ function CreateTaskSheet({
         description: description.trim(),
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
+        llmRotate,
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
@@ -3353,6 +3355,7 @@ function CreateTaskSheet({
       setRelationSuggestions([]);
       setCompanyIDs([]);
       setLLMProfileIDs([]);
+      setLLMRotate(false);
       setTimeoutMin("");
       setHeartbeatMin("10");
       setSeedFirstIntent(false);
@@ -3554,6 +3557,8 @@ function CreateTaskSheet({
                 profiles={profiles}
                 value={llmProfileIDs}
                 onValueChange={setLLMProfileIDs}
+                rotate={llmRotate}
+                onRotateChange={setLLMRotate}
                 inputId="llm-profiles"
                 portalContainer={sheetContentRef}
               />

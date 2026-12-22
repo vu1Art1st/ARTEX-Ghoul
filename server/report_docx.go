@@ -508,6 +508,7 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		AssetCounts:    counts,
 		Findings:       findings,
 		Goals:          report.GoalLines(goals),
+		Coverage:       s.reportCoverage(task),
 		FindingCount:   len(rawFindings),
 		SeverityCounts: reportFindingSeverityCounts(rawFindings),
 		CaseCount:      len(caseViews),

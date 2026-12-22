@@ -4,6 +4,8 @@ package traffic
 import (
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -25,6 +27,14 @@ func rewriteFilterSQL(s string) (string, bool) {
 
 func (t *Traffic) SetRewriteRules(s *rewrite.Set) { t.rewriteRules.Store(s) }
 func (t *Traffic) RewriteRules() *rewrite.Set     { return t.rewriteRules.Load() }
+
+func (t *Traffic) SetTamperHooks(hs *HookSet) { t.tamperHooks.Store(hs) }
+func (t *Traffic) TamperHooks() *HookSet {
+	if t == nil {
+		return nil
+	}
+	return t.tamperHooks.Load()
+}
 
 func (t *Traffic) RewriteInfo(id string) (bool, []int64, error) {
 	rows, err := t.db.Query(`SELECT DISTINCT rule_id FROM exchange_rewrites WHERE exchange_id=? AND outcome='applied' ORDER BY rule_id`, id)
@@ -89,12 +99,38 @@ func nullIfEmptyString(v string) any {
 	return v
 }
 
+type rewriteOriginalRequest struct {
+	method string
+	url    *url.URL
+	header http.Header
+	body   []byte
+}
+
 func (s *sink) applyRewriteRequest(f *mproxy.Flow) {
 	set := s.t.RewriteRules()
-	if set == nil || f.Request == nil || f.Request.URL == nil {
+	hooks := s.t.TamperHooks()
+	if (set == nil && hooks == nil) || f.Request == nil || f.Request.URL == nil {
 		return
 	}
-	res := set.Apply(rewrite.PhaseRequest, rewrite.Input{Request: rewrite.Request{Method: f.Request.Method, URL: f.Request.URL, Header: f.Request.Header, Body: f.Request.Body}, IsBinary: isBinaryBody})
+	if _, exists := s.t.rewriteOriginals.Load(f.Id); !exists {
+		u := *f.Request.URL
+		s.t.rewriteOriginals.Store(f.Id, rewriteOriginalRequest{method: f.Request.Method, url: &u, header: f.Request.Header.Clone(), body: append([]byte(nil), f.Request.Body...)})
+	}
+	in := rewrite.Input{Request: rewrite.Request{Method: f.Request.Method, URL: f.Request.URL, Header: f.Request.Header, Body: f.Request.Body}, IsBinary: isBinaryBody}
+	var res rewrite.Result
+	if set != nil {
+		res = set.Apply(rewrite.PhaseRequest, in)
+	} else {
+		res = rewrite.Result{Request: in.Request, Response: in.Response}
+	}
+	if hooks != nil {
+		hIn := rewrite.Input{Request: res.Request, Response: res.Response, IsBinary: isBinaryBody}
+		hRes := hooks.Apply(rewrite.PhaseRequest, hIn, res.Tainted)
+		if hRes.Changed {
+			res.Changed, res.Request, res.Response = true, hRes.Request, hRes.Response
+		}
+		res.Lines = append(res.Lines, hRes.Lines...)
+	}
 	if res.Changed {
 		f.Request.Method = res.Request.Method
 		if res.Request.URL != nil {
@@ -103,29 +139,51 @@ func (s *sink) applyRewriteRequest(f *mproxy.Flow) {
 		f.Request.Header = res.Request.Header
 		f.Request.Body = res.Request.Body
 	}
-	s.t.rewriteTraces.Store(f.Id, res.Lines)
+	if len(res.Lines) > 0 {
+		s.t.rewriteTraces.Store(f.Id, res.Lines)
+	}
 }
 
 func (s *sink) applyRewriteResponse(f *mproxy.Flow) {
 	set := s.t.RewriteRules()
-	if set == nil || f.Request == nil || f.Response == nil {
+	hooks := s.t.TamperHooks()
+	if (set == nil && hooks == nil) || f.Request == nil || f.Response == nil {
 		return
 	}
-	res := set.Apply(rewrite.PhaseResponse, rewrite.Input{
+	in := rewrite.Input{
 		Request:  rewrite.Request{Method: f.Request.Method, URL: f.Request.URL, Header: f.Request.Header, Body: f.Request.Body},
 		Response: rewrite.Response{Status: f.Response.StatusCode, Header: f.Response.Header, Body: f.Response.Body},
 		IsBinary: isBinaryBody,
-	})
+	}
+	var res rewrite.Result
+	if set != nil {
+		res = set.Apply(rewrite.PhaseResponse, in)
+	} else {
+		res = rewrite.Result{Request: in.Request, Response: in.Response}
+	}
+	if hooks != nil {
+		hIn := rewrite.Input{Request: res.Request, Response: res.Response, IsBinary: isBinaryBody}
+		hRes := hooks.Apply(rewrite.PhaseResponse, hIn, res.Tainted)
+		if hRes.Changed {
+			res.Changed, res.Request, res.Response = true, hRes.Request, hRes.Response
+		}
+		res.Lines = append(res.Lines, hRes.Lines...)
+	}
 	if res.Changed {
 		f.Response.StatusCode = res.Response.Status
 		f.Response.Header = res.Response.Header
 		f.Response.Body = res.Response.Body
 	}
-	if prev, ok := s.t.rewriteTraces.Load(f.Id); ok {
-		if old, ok2 := prev.([]rewrite.TraceLine); ok2 {
-			s.t.rewriteTraces.Store(f.Id, append(old, res.Lines...))
-			return
+	if len(res.Lines) > 0 {
+		if prev, ok := s.t.rewriteTraces.Load(f.Id); ok {
+			if old, ok2 := prev.([]rewrite.TraceLine); ok2 {
+				s.t.rewriteTraces.Store(f.Id, append(old, res.Lines...))
+				return
+			}
 		}
+		s.t.rewriteTraces.Store(f.Id, res.Lines)
 	}
-	s.t.rewriteTraces.Store(f.Id, res.Lines)
 }
+
+// replayNonceHeader is the internal replay header.
+const replayNonceHeader = "X-ARTEX-Replay-Nonce"

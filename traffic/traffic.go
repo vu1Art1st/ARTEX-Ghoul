@@ -207,7 +207,9 @@ type Traffic struct {
 	dnsUpstream       string
 	storeErrorTraffic atomic.Bool
 	rewriteRules      atomic.Pointer[rewrite.Set]
+	tamperHooks       atomic.Pointer[HookSet]
 	rewriteTraces     sync.Map
+	rewriteOriginals  sync.Map
 	ssrfCfg           *SSRFGuardConfig
 	dnsCache          *dnsReverseCache
 	nfWrites          atomic.Int64
@@ -697,12 +699,17 @@ type sink struct {
 
 // Preserve an absent User-Agent when go-mitmproxy creates its outbound Go
 // request. An explicit empty value suppresses net/http's automatic default.
+// Request runs after the request body is buffered, before it is forwarded.
+func (s *sink) Request(f *mproxy.Flow) {
+	if s == nil || s.t == nil || f == nil || f.Request == nil {
+		return
+	}
+	s.applyRewriteRequest(f)
+}
+
 func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
-	}
-	if s.t != nil {
-		s.applyRewriteRequest(f)
 	}
 	if s.t != nil {
 		host := ""
@@ -842,20 +849,35 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	// can run under the same lock without racing a concurrent record.
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	host := f.Request.URL.Hostname()
-	method := f.Request.Method
-	tmpl := db.TemplatePath(f.Request.URL.EscapedPath())
+	recordMethod := f.Request.Method
+	recordURL := f.Request.URL
+	recordHeader := f.Request.Header
+	recordBody := f.Request.Body
+	if v, ok := t.rewriteOriginals.LoadAndDelete(f.Id); ok {
+		if o, ok2 := v.(rewriteOriginalRequest); ok2 {
+			recordMethod, recordURL, recordHeader, recordBody = o.method, o.url, o.header, o.body
+		}
+	}
+	host := recordURL.Hostname()
+	method := recordMethod
+	tmpl := db.TemplatePath(recordURL.EscapedPath())
 	n := t.seq.Add(1)
 	now := time.Now()
 	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
 
 	ct := f.Response.Header.Get("Content-Type")
-	url := f.Request.URL.String()
-	reqHead := fmt.Sprintf("%s %s %s\n%s", method, f.Request.URL.RequestURI(), f.Request.Proto, requestHeaderLines(f.Request))
+	url := recordURL.String()
+	reqHeadLines := ""
+	if host := strings.TrimSpace(recordURL.Host); host != "" {
+		reqHeadLines += "Host: " + host + "\n"
+	}
+	recordHeaderCopy := recordHeader.Clone()
+	recordHeaderCopy.Del("Host")
+	reqHead := fmt.Sprintf("%s %s %s\n%s%s", method, recordURL.RequestURI(), f.Request.Proto, reqHeadLines, headerLines(recordHeaderCopy))
 	respHead := fmt.Sprintf("HTTP %d\n%s", f.Response.StatusCode, headerLines(f.Response.Header))
 	// Bodies are spilled before the transaction opens: blob writes are filesystem
 	// work and must not sit inside the SQLite write lock.
-	reqB := t.spill(f.Request.Body, f.Request.Header.Get("Content-Type"))
+	reqB := t.spill(recordBody, recordHeader.Get("Content-Type"))
 	respB := t.spill(f.Response.Body, ct)
 
 	tx, err := t.db.Begin()
@@ -879,7 +901,7 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,sandbox_scope,sandbox_owner_id,container_id,session_id,intent_id,src_ip)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?,?,?)`,
 		id, now.Unix(), host, method, tmpl, url, f.Response.StatusCode, ct,
-		len(f.Request.Body), len(f.Response.Body),
+		len(recordBody), len(f.Response.Body),
 		src.Scope, src.OwnerID, src.ContainerID, src.SessionID, src.IntentID, src.SrcIP)
 	if err != nil {
 		return

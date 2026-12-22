@@ -166,6 +166,7 @@ function TaskWorkerControl({ task, onUpdated }: { task: Task; onUpdated: () => v
 function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
   const [open, setOpen] = React.useState(false);
   const [profileIDs, setProfileIDs] = React.useState<string[]>(() => taskProfileIDs(task));
+  const [rotate, setRotate] = React.useState<boolean>(() => !!task.llm_rotate);
   const [activeProfileID, setActiveProfileID] = React.useState(
     task.active_llm_profile_id ? String(task.active_llm_profile_id) : (taskProfileIDs(task)[0] ?? ""),
   );
@@ -201,6 +202,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   const syncDraft = React.useCallback(() => {
     const next = taskProfileIDs(task);
     setProfileIDs(next);
+    setRotate(!!task.llm_rotate);
     setActiveProfileID(task.active_llm_profile_id ? String(task.active_llm_profile_id) : (next[0] ?? ""));
   }, [task]);
 
@@ -221,6 +223,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
         task.id,
         profileIDs.map(Number),
         activeProfileID ? Number(activeProfileID) : undefined,
+        rotate,
       );
       if (result.switch_event) {
         toast.info(result.switch_event.summary, { id: `task-${task.id}-llm-${result.switch_event.seq}` });
@@ -276,6 +279,8 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
           onValueChange={handleProfileIDsChange}
           activeProfileId={activeProfileID}
           onActiveProfileChange={setActiveProfileID}
+          rotate={rotate}
+          onRotateChange={setRotate}
           inputId="task-llm-profiles"
           disabled={saving}
           portalContainer={popoverContentRef}

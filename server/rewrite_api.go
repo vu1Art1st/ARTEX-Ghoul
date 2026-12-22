@@ -2,9 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 )
 
@@ -16,35 +18,49 @@ func (s *Server) reloadRewriteRules() {
 	}
 	if !s.m.pg.GetBool(settingTrafficRewriteEnabled, false) {
 		s.m.traffic.SetRewriteRules(nil)
-		return
-	}
-	raw, ok, err := s.m.pg.GetSetting(settingTrafficRewriteRules)
-	if err != nil || !ok || strings.TrimSpace(raw) == "" {
-		s.m.traffic.SetRewriteRules(nil)
+		s.m.traffic.SetTamperHooks(nil)
 		return
 	}
 	var rules []rewrite.Rule
-	if json.Unmarshal([]byte(raw), &rules) != nil {
-		s.m.traffic.SetRewriteRules(nil)
-		return
+	if raw, ok, err := s.m.pg.GetSetting(settingTrafficRewriteRules); err == nil && ok && strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &rules)
 	}
+	var hookDefs []traffic.HookDef
 	if hooks, herr := s.m.pg.ListTrafficTamperHooks(); herr == nil {
 		for _, h := range hooks {
 			if !h.Enabled {
 				continue
 			}
-			var acts []rewrite.Action
 			var ms rewrite.Matchers
-			_ = json.Unmarshal(h.Actions, &acts)
 			_ = json.Unmarshal(h.Matchers, &ms)
 			phase := rewrite.Phase(h.Phase)
 			if phase == "" {
 				phase = rewrite.PhaseRequest
 			}
+			if strings.TrimSpace(h.Source) != "" {
+				if traffic.TamperHooksEnabledFromEnv() {
+					hookDefs = append(hookDefs, traffic.HookDef{ID: h.ID, Name: h.Name, Enabled: h.Enabled, Phase: phase, Priority: h.Priority, Matchers: ms, Source: h.Source, SourceSHA256: h.SourceSHA256, Version: h.Version, Note: h.Note})
+				}
+				continue
+			}
+			var acts []rewrite.Action
+			_ = json.Unmarshal(h.Actions, &acts)
+			if len(acts) == 0 {
+				continue
+			}
 			rules = append(rules, rewrite.Rule{ID: h.ID, Name: h.Name, Enabled: true, Phase: phase, Matchers: ms, Actions: acts})
 		}
 	}
 	s.m.traffic.SetRewriteRules(rewrite.Compile(rules, rewrite.Options{}))
+	if len(hookDefs) > 0 {
+		hs, loadErrs := traffic.CompileHooks(hookDefs, nil)
+		for id, msg := range loadErrs {
+			log.Printf("[traffic-hooks] hook %d compile failed: %s", id, msg)
+		}
+		s.m.traffic.SetTamperHooks(hs)
+	} else {
+		s.m.traffic.SetTamperHooks(nil)
+	}
 }
 
 func (s *Server) rewriteListRules(w http.ResponseWriter, r *http.Request) {

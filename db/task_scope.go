@@ -261,9 +261,10 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 
 // CoverageAsset is one in-scope asset (used for the untested backlog sample).
 type CoverageAsset struct {
-	ID    int64  `json:"id"`
-	Type  string `json:"type"`
-	Label string `json:"label"`
+	ID     int64  `json:"id"`
+	Type   string `json:"type"`
+	Label  string `json:"label"`
+	Tested bool   `json:"tested,omitempty"`
 }
 
 // CoverageByType is per-asset-type coverage: total in scope vs tested.

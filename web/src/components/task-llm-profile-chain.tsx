@@ -18,6 +18,7 @@ import {
   ComboboxValue,
 } from "@/components/ui/combobox";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import type { LLMProfile } from "@/lib/types";
 
 interface TaskLLMProfileChainProps {
@@ -27,6 +28,8 @@ interface TaskLLMProfileChainProps {
   activeProfileId?: string;
   onActiveProfileChange?: (value: string) => void;
   disabled?: boolean;
+  rotate?: boolean;
+  onRotateChange?: (value: boolean) => void;
   inputId?: string;
   portalContainer?: React.RefObject<HTMLElement | null>;
 }
@@ -50,6 +53,8 @@ export function TaskLLMProfileChain({
   activeProfileId,
   onActiveProfileChange,
   disabled = false,
+  rotate = false,
+  onRotateChange,
   inputId,
   portalContainer,
 }: TaskLLMProfileChainProps) {
@@ -135,6 +140,12 @@ export function TaskLLMProfileChain({
         </ComboboxContent>
       </Combobox>
 
+      {onRotateChange && (
+        <label className="flex items-center justify-between gap-3 font-medium text-sm">
+          <span>启用多 LLM Worker 轮转（每个意图按顺序轮换配置链头部）</span>
+          <Switch checked={rotate} onCheckedChange={onRotateChange} disabled={disabled} />
+        </label>
+      )}
       {value.length === 0 ? (
         <p className="text-muted-foreground text-xs">未指定配置时，任务跟随 Agent 或全局激活配置。</p>
       ) : (

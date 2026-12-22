@@ -7,7 +7,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-func CoverageSection(l *db.CoverageLedger) string {
+func LedgerCoverageSection(l *db.CoverageLedger) string {
 	if l == nil || (len(l.Entries) == 0 && len(l.Gaps) == 0) {
 		return ""
 	}

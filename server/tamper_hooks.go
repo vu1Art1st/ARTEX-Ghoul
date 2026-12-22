@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 )
 
@@ -15,7 +16,7 @@ func (s *Server) tamperListHooks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"hooks": list, "enabled": s.m.pg.GetBool(settingTrafficRewriteEnabled, false)})
+	writeJSON(w, 200, map[string]any{"hooks": list, "enabled": s.m.pg.GetBool(settingTrafficRewriteEnabled, false), "enabled_by_env": traffic.TamperHooksEnabledFromEnv()})
 }
 
 func decodeTamperHook(r *http.Request) (db.TrafficTamperHook, error) {
@@ -118,12 +119,16 @@ func (s *Server) tamperToggleHook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) tamperDryRunHook(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Phase   string            `json:"phase"`
-		Actions []rewrite.Action  `json:"actions"`
-		Method  string            `json:"method"`
-		URL     string            `json:"url"`
-		Headers map[string]string `json:"headers"`
-		Body    string            `json:"body"`
+		Name     string            `json:"name"`
+		Phase    string            `json:"phase"`
+		Priority int               `json:"priority"`
+		Actions  []rewrite.Action  `json:"actions"`
+		Matchers rewrite.Matchers  `json:"matchers"`
+		Source   string            `json:"source"`
+		Method   string            `json:"method"`
+		URL      string            `json:"url"`
+		Headers  map[string]string `json:"headers"`
+		Body     string            `json:"body"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -132,12 +137,6 @@ func (s *Server) tamperDryRunHook(w http.ResponseWriter, r *http.Request) {
 	phase := rewrite.Phase(req.Phase)
 	if phase == "" {
 		phase = rewrite.PhaseRequest
-	}
-	rules := []rewrite.Rule{{ID: 1, Name: "dry-run", Enabled: true, Phase: phase, Actions: req.Actions}}
-	set := rewrite.Compile(rules, rewrite.Options{})
-	if errs := set.LoadErrors(); len(errs) > 0 {
-		writeJSON(w, 200, map[string]any{"ok": false, "errors": errs})
-		return
 	}
 	method := req.Method
 	if method == "" {
@@ -152,7 +151,31 @@ func (s *Server) tamperDryRunHook(w http.ResponseWriter, r *http.Request) {
 	for k, v := range req.Headers {
 		h.Set(k, v)
 	}
-	res := set.Apply(phase, rewrite.Input{Request: rewrite.Request{Method: method, URL: u, Header: h, Body: []byte(req.Body)}, Response: rewrite.Response{Status: 200, Header: http.Header{}, Body: nil}})
+	in := rewrite.Input{Request: rewrite.Request{Method: method, URL: u, Header: h, Body: []byte(req.Body)}, Response: rewrite.Response{Status: 200, Header: http.Header{}, Body: nil}}
+	if strings.TrimSpace(req.Source) != "" {
+		def := traffic.HookDef{Name: req.Name, Enabled: true, Phase: phase, Priority: req.Priority, Matchers: req.Matchers, Source: req.Source}
+		if def.Name == "" {
+			def.Name = "dry-run"
+		}
+		if err := traffic.ValidateHookDef(def); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "errors": map[string]string{"0": err.Error()}})
+			return
+		}
+		res, err := traffic.DryRunHook(def, in, nil)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "errors": map[string]string{"0": err.Error()}})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "changed": res.Changed, "lines": res.Lines})
+		return
+	}
+	rules := []rewrite.Rule{{ID: 1, Name: "dry-run", Enabled: true, Phase: phase, Actions: req.Actions}}
+	set := rewrite.Compile(rules, rewrite.Options{})
+	if errs := set.LoadErrors(); len(errs) > 0 {
+		writeJSON(w, 200, map[string]any{"ok": false, "errors": errs})
+		return
+	}
+	res := set.Apply(phase, in)
 	writeJSON(w, 200, map[string]any{"ok": true, "changed": res.Changed, "lines": res.Lines})
 }
 
@@ -199,7 +222,6 @@ func (s *Server) tamperRollbackHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
-	s.reloadRewriteRules()
 	s.reloadRewriteRules()
 	writeJSON(w, 200, out)
 }

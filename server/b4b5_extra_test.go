@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic/rewrite"
 )
 
 func TestB4B5CoverageHooksAndRewrite(t *testing.T) {
@@ -126,5 +127,32 @@ func TestNoiseProfileSettingsAPI(t *testing.T) {
 	}
 	if w := request(http.MethodPut, "/api/settings", `{"noise_profile":"off"}`); w.Code != 200 {
 		t.Fatalf("reset noise: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTamperHookSourceVMReloadAndDryRun(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM traffic_tamper_hooks WHERE name LIKE 't-src-%'`)
+		_, _ = pg.Exec(`DELETE FROM settings WHERE key IN ('traffic_rewrite_enabled','traffic_rewrite_rules')`)
+	})
+	t.Setenv("GHOUL_TAMPER_HOOKS_ENABLED", "on")
+	if w := request(http.MethodPut, "/api/settings", `{"traffic_rewrite_enabled":true}`); w.Code != 200 {
+		t.Fatalf("enable: %d %s", w.Code, w.Body.String())
+	}
+	src := "package hook\nfunc OnRequest(req *Request) error { req.SetHeader(\"X-Src\", \"1\"); return nil }"
+	body, _ := json.Marshal(map[string]any{"name": "t-src-hook", "phase": "request", "enabled": true, "source": src})
+	w := request(http.MethodPost, "/api/traffic/hooks", string(body))
+	if w.Code != 200 {
+		t.Fatalf("create source hook: %d %s", w.Code, w.Body.String())
+	}
+	if hs := s.m.traffic.TamperHooks(); hs == nil || hs.Len(rewrite.PhaseRequest) != 1 {
+		t.Fatalf("hook set not compiled: %v", hs)
+	}
+	dry, _ := json.Marshal(map[string]any{"name": "dry", "phase": "request", "source": src, "url": "http://example.test/"})
+	w = request(http.MethodPost, "/api/traffic/hooks/dry-run", string(dry))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"changed":true`) {
+		t.Fatalf("source dry-run: %d %s", w.Code, w.Body.String())
 	}
 }

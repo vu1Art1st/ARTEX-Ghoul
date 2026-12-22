@@ -50,6 +50,7 @@ export interface Task {
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
   deadline_at?: string;
   run_window_status?: string;
+  report_status?: "writing" | "complete";
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
@@ -65,6 +66,7 @@ export interface Task {
   tokens?: TokenTotal; // whole-task token consumption
   llm_profile_id?: number; // LLM profile used; absent = default profile
   llm_profile_ids?: number[]; // ordered task-level failover chain
+  llm_rotate?: boolean;
   active_llm_profile_id?: number; // profile used by the next LLM call
   llm_failover_state?: "default" | "ready" | "chain_exhausted" | string;
   llm_failover_reason?: string;
@@ -2938,8 +2940,13 @@ export interface TamperHook {
   name: string;
   phase: "request" | "response";
   enabled: boolean;
-  actions: unknown[];
-  matchers: Record<string, unknown>;
+  priority?: number;
+  actions?: unknown[];
+  matchers?: Record<string, unknown>;
+  source?: string;
+  source_sha256?: string;
+  note?: string;
+  version?: number;
   created_at: string;
   updated_at: string;
 }
@@ -2948,6 +2955,9 @@ export interface TamperHookInput {
   name: string;
   phase: "request" | "response";
   enabled?: boolean;
-  actions: unknown[];
+  actions?: unknown[];
   matchers?: Record<string, unknown>;
+  priority?: number;
+  source?: string;
+  note?: string;
 }
