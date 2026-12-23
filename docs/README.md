@@ -1,6 +1,6 @@
 # Ghoul 文档索引
 
-> 更新：2026-12-04
+> 更新：2026-12-23
 > 说明：`docs/` 已纳入 Git 跟踪。根目录 `README.md` 只描述已落地能力，计划与设计只在 `docs/` 维护。
 
 ## 权威顺序
@@ -22,6 +22,7 @@
 | `PROJECT_HISTORY.md` | 已完成能力与演进记录 | 现行 |
 | `architecture/host-env-shared-space.md` | 宿主环境与共享空间能力说明 | 现行 |
 | `architecture/traffic-evidence.md` | 漏洞流量证据、绑定与报告版本行为 | 现行 |
+| `architecture/repository-layout.md` | 仓库目录归属、文件落地与测试产物边界 | 现行 |
 | `architecture/shared-runtime.md` | 共享运行时设计、阶段与验收 | 已落地/收尾 |
 | `architecture/agent-comparison.md` | 同类 Agent 对比与提升建议（I1/I5/I7 依据） | 依据文档 |
 | `architecture/artex-history-analysis.md` | ARTEX 历史问题定位与整改顺序 | 历史基线 |

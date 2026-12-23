@@ -41,6 +41,20 @@ def load_all() -> list:
     return records
 
 
+def load_campaign_tokens(tag: str | None) -> dict | None:
+    if not tag:
+        return None
+    path = RUN_DIR / ("campaign-%s.json" % tag)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        usage = data.get("llm_usage") if isinstance(data, dict) else None
+        return usage if isinstance(usage, dict) else None
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
 def select(records, tag=None, suite=None, fixtures=None) -> list:
     out = records
     if tag:
@@ -58,16 +72,28 @@ def cmd_score(args) -> int:
     if not records:
         print("[compare] no run records matched", file=sys.stderr)
         return 2
-    agg = aggregate(records)
+    override = load_campaign_tokens(args.tag)
+    agg = aggregate(records, token_override=override)
     md = ["# GhoulBench 指标（tag=%s）" % (args.tag or "*"), ""]
-    md.append("runs=%d passed=%d tokens=%d" % (
-        agg["metrics"]["runs"], agg["metrics"]["passed"], agg["metrics"]["tokens_total"]))
+    md.append("runs=%d passed=%d tokens=%d source=%s" % (
+        agg["metrics"]["runs"], agg["metrics"]["passed"], agg["metrics"]["tokens_total"],
+        agg["metrics"].get("tokens_source", "unknown")))
     md.append("")
     md.append("| 指标 | 值 |")
     md.append("| --- | ---: |")
     from metrics import METRIC_SPECS, format_value
     for key, label, _, _, _, _ in METRIC_SPECS:
         md.append("| %s | %s |" % (label, format_value(key, agg["metrics"].get(key))))
+    if agg["metrics"].get("findings_total"):
+        md.append("")
+        md.append("额外发现诊断：")
+        md.append("- 当前 GT 之外但匹配已知漏洞类的 Finding（`out_of_scope_finding`）：%s（%d 个）" % (
+            format_value("out_of_scope_finding_rate",
+                         agg["metrics"].get("out_of_scope_finding_rate")),
+            agg["metrics"].get("findings_out_of_scope", 0)))
+        md.append("- 真正误报（`false_positive`）：%d 个" % (
+            agg["metrics"].get("findings_false_positive", 0)))
+        md.append("> 额外发现只作诊断，不参与更新判定。")
     print("\n".join(md))
     if args.out:
         Path(args.out).write_text("\n".join(md) + "\n", encoding="utf-8")
@@ -86,8 +112,10 @@ def cmd_compare(args) -> int:
         baseline = [r for r in records if str(r.get("tag")) == args.baseline_tag]
         candidate = [r for r in records if str(r.get("tag")) == args.candidate_tag]
 
-    base_agg = aggregate(baseline)
-    cand_agg = aggregate(candidate)
+    base_override = load_campaign_tokens(args.baseline_tag) if args.baseline_tag else None
+    cand_override = load_campaign_tokens(args.candidate_tag) if args.candidate_tag else None
+    base_agg = aggregate(baseline, token_override=base_override)
+    cand_agg = aggregate(candidate, token_override=cand_override)
     result = compare_runsets(base_agg, cand_agg)
 
     # Model/commit mismatch makes a comparison hard to attribute.

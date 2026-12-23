@@ -128,6 +128,32 @@ class ComputeRunTest(unittest.TestCase):
         self.assertEqual(m["metrics"]["false_positive_rate"], 1.0)
         self.assertEqual(m["metrics"]["coverage_recall"], 0.0)
 
+    def test_out_of_scope_finding_is_not_false_positive(self):
+        extra = {
+            "finding_id": "2",
+            "name": "XML external entity (XXE) in /xml",
+            "vulnclass": "xxe / local-file-disclosure",
+            "summary": "XXE reads a local file; flag{test}",
+            "assets": [{"label": "http://127.0.0.1:18080/xml"}],
+            "ts": "1970-01-01T00:01:00+00:00",
+        }
+        m = compute_run(record("webapp-sqli", SQ_LIST + [extra]))
+        self.assertEqual(m["findings_verified"], 1)
+        self.assertEqual(m["findings_false_positive"], 0)
+        self.assertEqual(m["findings_out_of_scope"], 1)
+        self.assertEqual(m["metrics"]["false_positive_rate"], 0.0)
+        self.assertEqual(m["metrics"]["out_of_scope_finding_rate"], 0.5)
+
+    def test_matched_but_unproven_finding_remains_false_positive(self):
+        unproven = dict(SQ_LIST[0])
+        unproven["finding_id"] = "3"
+        unproven["summary"] = "SQL injection style claim without the target flag"
+        m = compute_run(record("webapp-sqli", [unproven]))
+        self.assertEqual(m["findings_verified"], 0)
+        self.assertEqual(m["findings_false_positive"], 1)
+        self.assertEqual(m["findings_out_of_scope"], 0)
+        self.assertEqual(m["metrics"]["false_positive_rate"], 1.0)
+
     def test_juice_coverage(self):
         findings = [{
             "finding_id": "7", "name": "basket IDOR",
@@ -152,6 +178,21 @@ class ComputeRunTest(unittest.TestCase):
         m = compute_run(record("webapp-sqli", [], tokens=(0, 0)))
         self.assertIsNone(m["metrics"]["verified_vulns_per_mtok"])
         self.assertEqual(m["metrics"]["false_positive_rate"], 0.0)
+
+    def test_tokens_use_input_plus_output_and_campaign_override(self):
+        rec = record("webapp-sqli", SQ_LIST)
+        rec["snapshot"]["token_total"] = {
+            "input_tokens": 1000, "output_tokens": 500,
+            "cache_read_tokens": 700, "cache_write_tokens": 0,
+        }
+        m = compute_run(rec)
+        self.assertEqual(m["tokens_total"], 1500)
+        self.assertEqual(m["tokens_all"], 2200)
+        agg = aggregate([rec], token_override={"total_tokens": 3000})
+        self.assertEqual(agg["metrics"]["tokens_total"], 3000)
+        self.assertEqual(agg["metrics"]["tokens_recorded"], 1500)
+        self.assertEqual(agg["metrics"]["tokens_source"], "llm_usage_campaign")
+        self.assertAlmostEqual(agg["metrics"]["verified_vulns_per_mtok"], 1_000_000 / 3000)
 
     def test_normalize_intent(self):
         self.assertEqual(normalize_intent("Test  HTTP://x/1  "), "test url")

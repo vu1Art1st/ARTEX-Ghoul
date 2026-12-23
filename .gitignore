@@ -2,6 +2,11 @@
 /data/
 /pgdata/
 /migration-backups/
+# local dev cache / reference checkouts (moved from local .git/info/exclude)
+/.cache/
+/.reference/
+# temporary git worktrees used for bench baseline comparison
+/.worktrees/
 /toshell/configs/server.yaml
 /toshell/data/
 /toshell/implants/
