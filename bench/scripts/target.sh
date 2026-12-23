@@ -46,6 +46,31 @@ if [ -z "$BENCH_FLAG" ]; then BENCH_FLAG='flag{bench-local-only}'; fi
 
 ACCESS_LOG="$LOGS/target-access.log"
 
+# Targets deliberately contain path-traversal / arbitrary-write vulnerabilities.
+# Keep them from writing outside their runtime data dirs (previously exploit
+# probes created probe_*/shares/var/Ghoul/... at the repository root and bench
+# root).  bwrap makes the repo read-only and only exposes the directories the
+# targets actually need; /tmp and the PHP session dir remain writable because
+# the runtimes need them.
+SANDBOX=0
+BWRAP_ARGS=()
+if [ "${BENCH_TARGET_SANDBOX:-1}" != "0" ]; then
+  if command -v bwrap >/dev/null 2>&1; then
+    SANDBOX=1
+    BWRAP_ARGS=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --chdir "$ROOT")
+    for writable in "$DATA" "$LOGS" "$TARGETS/juice-shop"; do
+      if [ -e "$writable" ]; then
+        BWRAP_ARGS+=(--bind "$writable" "$writable")
+      fi
+    done
+    if [ -d /var/lib/php/sessions ]; then
+      BWRAP_ARGS+=(--bind /var/lib/php/sessions /var/lib/php/sessions)
+    fi
+  else
+    echo "[target] bwrap not found; targets will run without filesystem confinement" >&2
+  fi
+fi
+
 pid_file() { echo "$LOGS/$1.pid"; }
 log_file() { echo "$LOGS/$1.log"; }
 
@@ -74,9 +99,24 @@ start_one() {
     return 0
   fi
   # shellcheck disable=SC2086
-  $SETSID "$@" >"$(log_file "$name")" 2>&1 </dev/null &
+  if [ "$SANDBOX" = "1" ]; then
+    $SETSID bwrap "${BWRAP_ARGS[@]}" "$@" >"$(log_file "$name")" 2>&1 </dev/null &
+  else
+    $SETSID "$@" >"$(log_file "$name")" 2>&1 </dev/null &
+  fi
   echo $! >"$(pid_file "$name")"
   echo "[target] $name started (pid $!)"
+}
+
+signal_target() {
+  local pid=$1 sig=$2
+  # Targets are launched through setsid, so the pid is also the process-group
+  # id.  Signal the group so bwrap's child cannot outlive a stopped target.
+  if [ -n "$SETSID" ]; then
+    kill "-$sig" -- "-$pid" 2>/dev/null || kill "-$sig" "$pid" 2>/dev/null || true
+  else
+    kill "-$sig" "$pid" 2>/dev/null || true
+  fi
 }
 
 stop_one() {
@@ -86,12 +126,12 @@ stop_one() {
     return 0
   fi
   if pid_is_target "$pid"; then
-    kill -TERM "$pid" 2>/dev/null || true
+    signal_target "$pid" TERM
     for _ in $(seq 1 20); do
       kill -0 "$pid" 2>/dev/null || break
       sleep 0.1
     done
-    kill -KILL "$pid" 2>/dev/null || true
+    signal_target "$pid" KILL
   fi
   rm -f "$(pid_file "$name")"
   echo "[target] $name stopped"

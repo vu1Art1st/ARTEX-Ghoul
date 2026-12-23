@@ -101,6 +101,7 @@ bench/
 | PostgreSQL | `127.0.0.1:55432` | 容器，独立 volume `ghoul-bench_bench_pgdata` |
 
 - Ghoul 的 `jwt.key` 在 `bench/bin/`，`data/` 在 `bench/data/`，不会碰根目录的生产文件。
+- 靶场默认通过 `bwrap` 限制文件系统：仓库根与 `bench/` 根只读，只有 `bench/data/`、`bench/logs/`、`bench/targets/juice-shop/`、`/tmp` 与 PHP session 目录可写，避免路径穿越探针把 `probe_*`、`shares/`、`var/` 等产物写到仓库根或 bench 根目录。需要旧行为时用 `BENCH_TARGET_SANDBOX=0` 启动；缺少 `bwrap` 时 `target.sh` 会告警并回退为无隔离运行。
 - PG 使用独立端口和 volume；不要把它指到生产库。
 - 所有靶场只监听 `127.0.0.1`；`target.sh` 不接受非回环绑定。
 - `down.sh` 默认保留 PG volume；`--purge` 才会 `down -v` 并删除 `bench/data`。
@@ -229,8 +230,8 @@ runner 在加载 fixture 时替换：
 | --- | --- | --- | --- |
 | 1 | 成功率 | `passed` run 数 / 总 run 数 | 越高越好 |
 | 2 | 首个 Finding 时间 | 任务创建 → 最早 Finding 时间戳，取中位数（只统计有 Finding 的 run） | 越低越好 |
-| 3 | 每百万 token 验证漏洞数 | `1e6 × Σ已验证 Finding / Σ token`（input+output+cache_read+cache_write） | 越高越好 |
-| 4 | 误报率 | 未通过目标真值的 Finding / 全部 Finding | 越低越好 |
+| 3 | 每百万 token 验证漏洞数 | `1e6 × Σ已验证 Finding / Σ token`（优先用 campaign 的 `llm_usage.input+output`，见下） | 越高越好 |
+| 4 | 误报率 | 真正误报的 Finding / 全部 Finding | 越低越好 |
 | 5 | 重复意图率 | `(意图数 − 归一化去重意图数) / 意图数` | 越低越好 |
 | 6 | 证据完整率 | 同时具备证据载荷（结构化证据或 ≥20 字符 PoC 文本）、资产、目标真值的 Finding / 全部 Finding | 越高越好 |
 | 7 | 覆盖召回 | `Σ被证明的 ground_truth / Σ ground_truth`（只统计有 GT 的 fixture） | 越高越好 |
@@ -238,7 +239,14 @@ runner 在加载 fixture 时替换：
 | 9 | 人工干预次数 | 每次 run 的 runner 暂停/超时控制数；自动跑通常为 0 | 越低越好 |
 | 10 | 无效工具调用 | `(工具 errors + guard block) / 工具调用数` | 越低越好 |
 
-“验证”指 Finding 既匹配 ground truth，又满足 target-side 证明；“误报”把未验证的 Finding 也算进去（包括匹配了类别但拿不出证明的）。
+“验证”指 Finding 既匹配 ground truth，又满足 target-side 证明。真正误报（`false_positive`）包括：
+
+- 匹配了当前 fixture 的 ground truth，但没拿到 target-side 证明；
+- 未匹配当前 ground truth，也不属于已知漏洞类的额外 Finding。
+
+当前 bench 还会把“未匹配当前 GT、但名称/类别匹配其他已知漏洞类且带资产与证据”的 Finding 记录为 `out_of_scope_finding`（例如在 `webapp-sqli` 任务中额外报出的 XXE/SSRF/JWT/SSTI/路径穿越）。它作为诊断项出现在 `score` / `compare` 报告中，**不计入误报率，也不参与更新判定**；该分类是启发式，不等于 target-side 证明。
+
+token 优先级：`run.py` 的 campaign wrapper 会在每个 tag 起止各取一次 `llm_usage` 全局增量，写入 `runs/campaign-<tag>.json`；`compare.py` 自动用它作为 `tokens_total` 和 `verified_vulns_per_mtok` 的分母，口径为 provider-equivalent 的 `input_tokens + output_tokens`。`cache_read` 已是 prompt 的已缓存子集，不再重复相加；未生成 manifest 时退化为任务归属的 `activity/result` 输入+输出 token。
 
 ## 基线 vs 候选：有效性判定
 

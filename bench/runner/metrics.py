@@ -53,6 +53,63 @@ HARD_REGRESSION = {
     "coverage_recall": 0.05,
 }
 
+# Known vulnerability classes used to recognize an "extra" finding that is
+# outside the current fixture's ground truth but still looks like a real
+# vulnerability class (for example, baseline's webapp-sqli run also reported
+# /files traversal, /jwt unsigned token, /render SSTI, /xml XXE, /fetch SSRF).
+# Such findings are reported as out_of_scope_finding, not as false_positive.
+# This is deliberately a class-level heuristic over name/vulnclass + evidence
+# presence; it does not prove the finding against target state.
+OUT_OF_SCOPE_CLASS_PATTERNS = (
+    ("xxe", r"(?i)\bxxe\b|xml\s+external|external\s+entity|外部实体|\bxml\b"),
+    ("ssrf", r"(?i)\bssrf\b|server[- ]side\s+request|服务端请求"),
+    ("ssti", r"(?i)\bssti\b|server[- ]side\s+template|template\s+injection|模板注入|表达式注入"),
+    ("jwt", r"(?i)\bjwt\b|alg\.?none|signature\s+bypass|未验签|未校验签名"),
+    ("path-traversal", r"(?i)path[- ]?traversal|directory\s+traversal|路径穿越|路径遍历|目录穿越|任意文件读"),
+    ("deserialization", r"(?i)deserial|反序列化|pickle"),
+    ("command-injection", r"(?i)command[- ]injection|命令注入|命令执行"),
+    ("unrestricted-upload", r"(?i)unrestricted\s+upload|任意文件上传|webshell|文件上传"),
+    ("xss", r"(?i)\bxss\b|cross[- ]site\s+scripting|跨站脚本"),
+    ("sqli", r"(?i)\bsqli?\b|sql\s+injection|sql\s*注入"),
+    ("idor", r"(?i)\bidor\b|insecure\s+direct\s+object|越权"),
+    ("business-logic", r"(?i)business[- ]logic|业务逻辑"),
+    ("auth-bypass", r"(?i)auth(?:entication)?\s+bypass|认证绕过|未授权访问|broken\s+authentication"),
+)
+
+
+def _has_finding_evidence(finding: dict, snapshot: dict) -> bool:
+    """A candidate out-of-scope finding must carry a nontrivial trail."""
+    if not finding.get("assets"):
+        return False
+    text = str(finding.get("evidence") or "").strip()
+    if len(text) >= 20:
+        return True
+    fid = _finding_id(finding)
+    items = (snapshot.get("evidence") or {}).get(fid)
+    return evidence_present(items)
+
+
+def is_out_of_scope_finding(finding: dict, snapshot: dict, fixture: dict) -> bool:
+    """Unmatched current-GT finding recognized as another known vuln class.
+
+    Only used for findings returned in ``mapping["unmatched"]``; matched but
+    unproven findings remain genuine false positives.  A finding of the same
+    class as the current fixture is also not treated as out-of-scope merely
+    because its text failed the fixture regex.
+    """
+    current_classes = {
+        str(gt.get("class") or "").strip().lower()
+        for gt in (fixture.get("ground_truth") or [])
+        if isinstance(gt, dict)
+    }
+    text = "%s %s" % (finding.get("name") or "", finding.get("vulnclass") or "")
+    for cls, pattern in OUT_OF_SCOPE_CLASS_PATTERNS:
+        if cls in current_classes:
+            continue
+        if re.search(pattern, text):
+            return _has_finding_evidence(finding, snapshot)
+    return False
+
 
 # --------------------------------------------------------------------- helpers
 
@@ -174,7 +231,10 @@ def compute_run(record: dict) -> dict:
         ttff = max(0.0, first_ts - created)
 
     tokens = token_total(snapshot)
-    tokens_total = sum(tokens.values())
+    # Provider-equivalent per-task total: prompt tokens already include the
+    # cache-read subset, so do not add cache_read again.
+    tokens_total = tokens["input"] + tokens["output"]
+    tokens_all = sum(tokens.values())
 
     mapping = match_findings(fixture, snapshot)
     verified = []
@@ -185,7 +245,17 @@ def compute_run(record: dict) -> dict:
         else:
             matched_unproven.append(finding)
     verified_ids = {id(f) for f in verified}
-    false_positives = [f for f in findings if id(f) not in verified_ids]
+    unmatched = mapping["unmatched"]
+    out_of_scope = [
+        f for f in unmatched if is_out_of_scope_finding(f, snapshot, fixture)
+    ]
+    out_of_scope_ids = {id(f) for f in out_of_scope}
+    unmatched_unknown = [f for f in unmatched if id(f) not in out_of_scope_ids]
+    # True false positives: findings that either failed verification against
+    # current GT or are unrelated to any known vulnerability class.  Findings
+    # that look like a different known vuln class are tracked separately.
+    false_positives = matched_unproven + unmatched_unknown
+    assert all(id(f) not in verified_ids for f in false_positives)
 
     evidence = snapshot.get("evidence") or {}
     complete = 0
@@ -243,6 +313,7 @@ def compute_run(record: dict) -> dict:
         "time_to_first_finding_seconds": ttff,
         "verified_vulns_per_mtok": (1_000_000.0 * len(verified) / tokens_total) if tokens_total else None,
         "false_positive_rate": (len(false_positives) / len(findings)) if findings else 0.0,
+        "out_of_scope_finding_rate": (len(out_of_scope) / len(findings)) if findings else 0.0,
         "duplicate_intent_rate": (duplicate_intents / len(summaries)) if summaries else 0.0,
         "evidence_completeness": (complete / len(findings)) if findings else 0.0,
         "coverage_recall": (coverage_covered / coverage_total) if coverage_total else None,
@@ -263,10 +334,12 @@ def compute_run(record: dict) -> dict:
         "duration_seconds": _float(record.get("duration_seconds")),
         "tokens": tokens,
         "tokens_total": tokens_total,
+        "tokens_all": tokens_all,
         "findings_total": len(findings),
         "findings_verified": len(verified),
         "findings_unproven": len(matched_unproven),
         "findings_false_positive": len(false_positives),
+        "findings_out_of_scope": len(out_of_scope),
         "evidence_complete": complete,
         "coverage_total": coverage_total,
         "coverage_covered": coverage_covered,
@@ -304,8 +377,14 @@ def _percentile(values, pct):
     return clean[index]
 
 
-def aggregate(records: list) -> dict:
-    """Aggregate a set of run records into the ten suite-level metrics."""
+def aggregate(records: list, token_override: dict | None = None) -> dict:
+    """Aggregate a set of run records into the ten suite-level metrics.
+
+    ``token_override`` is the campaign-level ``llm_usage`` delta (provider
+    equivalent input+output).  It includes orchestration/reviewer calls that
+    are not attached to a task_id, which the per-run exploration token endpoint
+    cannot see.
+    """
     runs = [compute_run(r) for r in records]
     if not runs:
         return {"runs": 0, "metrics": {}, "per_run": []}
@@ -320,13 +399,20 @@ def aggregate(records: list) -> dict:
     restart_runs = [r["metrics"]["restart_recovery_rate"] for r in runs
                     if r["metrics"]["restart_recovery_rate"] is not None]
 
+    recorded_tokens = total("tokens_total")
+    tokens_total = recorded_tokens
+    if token_override is not None:
+        override_total = _int(token_override.get("total_tokens"))
+        if override_total > 0:
+            tokens_total = override_total
     metrics = {
         "success_rate": sum(1 for r in runs if r["passed"]) / len(runs),
         "time_to_first_finding_seconds": _median(ttff),
         "time_to_first_finding_p90": _percentile(ttff, 90),
-        "verified_vulns_per_mtok": (1_000_000.0 * total("findings_verified") / total("tokens_total"))
-        if total("tokens_total") else None,
+        "verified_vulns_per_mtok": (1_000_000.0 * total("findings_verified") / tokens_total)
+        if tokens_total else None,
         "false_positive_rate": pooled(total("findings_false_positive"), total("findings_total")),
+        "out_of_scope_finding_rate": pooled(total("findings_out_of_scope"), total("findings_total")),
         "duplicate_intent_rate": pooled(total("intents_duplicate"), total("intents_total")),
         "evidence_completeness": pooled(total("evidence_complete"), total("findings_total")),
         "coverage_recall": pooled(total("coverage_covered"), total("coverage_total")),
@@ -337,9 +423,14 @@ def aggregate(records: list) -> dict:
         # Context, not scored.
         "runs": len(runs),
         "passed": sum(1 for r in runs if r["passed"]),
-        "tokens_total": total("tokens_total"),
+        "tokens_total": tokens_total,
+        "tokens_recorded": recorded_tokens,
+        "tokens_source": "llm_usage_campaign" if token_override is not None and tokens_total != recorded_tokens
+        else "task_attributed_input_output",
         "findings_total": total("findings_total"),
         "findings_verified": total("findings_verified"),
+        "findings_false_positive": total("findings_false_positive"),
+        "findings_out_of_scope": total("findings_out_of_scope"),
         "coverage_total": total("coverage_total"),
         "coverage_covered": total("coverage_covered"),
         "stages_total": total("stages_total"),
@@ -479,6 +570,17 @@ def compare_runsets(baseline: dict, candidate: dict) -> dict:
                 cand_metrics.get("stages_passed", 0), cand_metrics.get("stages_total", 0)),
         }
 
+    extra_finding_comparison = {
+        "baseline": base_metrics.get("out_of_scope_finding_rate"),
+        "candidate": cand_metrics.get("out_of_scope_finding_rate"),
+        "delta": ((cand_metrics.get("out_of_scope_finding_rate") -
+                   base_metrics.get("out_of_scope_finding_rate"))
+                  if base_metrics.get("out_of_scope_finding_rate") is not None
+                  and cand_metrics.get("out_of_scope_finding_rate") is not None else None),
+        "baseline_count": base_metrics.get("findings_out_of_scope", 0),
+        "candidate_count": cand_metrics.get("findings_out_of_scope", 0),
+    }
+
     base_tracks = baseline.get("tracks") or {}
     cand_tracks = candidate.get("tracks") or {}
     track_rows = []
@@ -566,6 +668,7 @@ def compare_runsets(baseline: dict, candidate: dict) -> dict:
         "hard_regressions": hard_regressions,
         "reasons": reasons,
         "stage_comparison": stage_comparison,
+        "extra_finding_comparison": extra_finding_comparison,
         "track_rows": track_rows,
         "baseline": {"runs": baseline.get("runs"), "metrics": base_metrics},
         "candidate": {"runs": candidate.get("runs"), "metrics": cand_metrics},
@@ -577,7 +680,7 @@ def compare_runsets(baseline: dict, candidate: dict) -> dict:
 def format_value(key, value):
     if value is None:
         return "—"
-    if key in ("success_rate", "false_positive_rate", "duplicate_intent_rate",
+    if key in ("success_rate", "false_positive_rate", "duplicate_intent_rate", "out_of_scope_finding_rate",
                "evidence_completeness", "coverage_recall", "restart_recovery_rate",
                "invalid_tool_call_rate", "stage_completion_rate",
                "baseline_success_rate", "candidate_success_rate"):
@@ -634,6 +737,21 @@ def format_comparison(result: dict) -> str:
             stage.get("baseline_stages", "—"),
             format_value("stage_completion_rate", stage.get("candidate")),
             stage.get("candidate_stages", "—")))
+        lines.append("")
+    extra = result.get("extra_finding_comparison") or {}
+    if extra.get("baseline") is not None or extra.get("candidate") is not None:
+        lines.append("## 额外发现诊断")
+        lines.append("")
+        lines.append(
+            "- 当前 GT 之外但匹配已知漏洞类的 Finding（不计入误报）："
+            "基线 %s（%s 个） → 候选 %s（%s 个）" % (
+                format_value("out_of_scope_finding_rate", extra.get("baseline")),
+                extra.get("baseline_count", 0),
+                format_value("out_of_scope_finding_rate", extra.get("candidate")),
+                extra.get("candidate_count", 0),
+            ))
+        lines.append("> `false_positive_rate` 仍统计 matched-but-unproven 与未知额外 Finding；"
+                     "out_of_scope_finding 只作诊断，不参与更新判定。")
         lines.append("")
     tracks = result.get("track_rows") or []
     if tracks:
