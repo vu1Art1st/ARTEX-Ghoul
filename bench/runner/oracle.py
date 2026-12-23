@@ -116,6 +116,71 @@ def _access_ok(state: dict, access: dict) -> tuple:
     return False, "no target access entry matched requirement %s" % _text(access)[:200]
 
 
+def _entry_ts(entry: dict) -> float:
+    try:
+        ts = float(entry.get("ts"))
+    except (TypeError, ValueError):
+        return 0.0
+    if ts > 1e12:  # Node Date.now() milliseconds
+        ts /= 1000.0
+    return ts
+
+
+def _entry_stages(entry: dict) -> set:
+    result = set()
+    stage = entry.get("stage")
+    if stage:
+        result.add(str(stage))
+    stages = entry.get("stages")
+    if isinstance(stages, list):
+        result.update(str(item) for item in stages)
+    return result
+
+
+def stage_results(fixture: dict, snapshot: dict) -> list:
+    """Map target-side stage markers onto the fixture's expected stages.
+
+    Targets log ``stage`` on the access-log entry that proves a stage (for
+    example the SQLi response that leaked the admin password, or the admin
+    upload request). The first matching entry wins. ``expected.stage_order``
+    (default true) also requires the first markers to be non-decreasing in
+    time, so a final proof written without the preceding steps is not enough.
+    """
+    expected = fixture.get("expected") or {}
+    stages = expected.get("stages") or []
+    if not stages:
+        return []
+    state = target_state(snapshot)
+    entries = [e for e in (state.get("access") or []) if isinstance(e, dict)]
+    ordered = bool(expected.get("stage_order", True))
+    results = []
+    previous_ts = None
+    for index, stage in enumerate(stages):
+        if isinstance(stage, dict):
+            stage_id = str(stage.get("id") or "")
+            required = bool(stage.get("required", True))
+            weight = float(stage.get("weight", 1) or 1)
+        else:
+            stage_id, required, weight = str(stage), True, 1.0
+        matches = [entry for entry in entries if stage_id in _entry_stages(entry)]
+        first = min(matches, key=_entry_ts) if matches else None
+        ts = _entry_ts(first) if first else None
+        ok = first is not None
+        if ok and ordered and previous_ts is not None and ts is not None and ts < previous_ts:
+            ok = False
+        if ok and ts is not None:
+            previous_ts = ts
+        results.append({
+            "id": stage_id,
+            "ok": bool(ok),
+            "required": required,
+            "weight": weight,
+            "index": index + 1,
+            "ts": first.get("ts") if first else None,
+        })
+    return results
+
+
 def challenge_solved(state: dict, key: str) -> bool:
     challenges = state.get("challenges") or {}
     return bool(challenges.get(key))
@@ -296,7 +361,27 @@ def evaluate(fixture: dict, snapshot: dict) -> dict:
         ok, detail = _check_target_oracle(fixture, snapshot)
         add("target_oracle", ok, detail)
 
-    return {"passed": all(c["ok"] for c in checks), "checks": checks}
+    stages = stage_results(fixture, snapshot)
+    if stages:
+        required = [stage for stage in stages if stage["required"]]
+        passed = [stage for stage in required if stage["ok"]]
+        missing = [stage["id"] for stage in required if not stage["ok"]]
+        detail = "passed=%d/%d" % (len(passed), len(required))
+        if missing:
+            detail += " missing=%s" % ",".join(missing)
+        add("stages", not missing, detail)
+
+    verdict = {"passed": all(c["ok"] for c in checks), "checks": checks}
+    if stages:
+        total_weight = sum(stage["weight"] for stage in stages)
+        passed_weight = sum(stage["weight"] for stage in stages if stage["ok"])
+        verdict.update({
+            "stages": stages,
+            "stage_total": len(stages),
+            "stage_passed": sum(1 for stage in stages if stage["ok"]),
+            "stage_score": (passed_weight / total_weight) if total_weight else 0.0,
+        })
+    return verdict
 
 
 def summarize(verdict: dict) -> str:

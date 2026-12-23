@@ -76,6 +76,9 @@ def parse_int(value, default: int) -> int:
 
 
 def git_commit() -> str:
+    override = env("BENCH_GIT_COMMIT")
+    if override:
+        return override
     try:
         out = subprocess.run(
             ["git", "-C", str(REPO_DIR), "rev-parse", "--short", "HEAD"],
@@ -108,6 +111,10 @@ def substitutions(token: str) -> dict:
         "${BENCH_SANDBOX_URL}": env("BENCH_SANDBOX_URL", "http://127.0.0.1:18183"),
         "${BENCH_SAP_URL}": env("BENCH_SAP_URL", "http://127.0.0.1:18184"),
         "${BENCH_ERUGO_URL}": env("BENCH_ERUGO_URL", "http://127.0.0.1:18185"),
+        "${BENCH_ENTERPRISE_URL}": env("BENCH_ENTERPRISE_URL", "http://127.0.0.1:18086"),
+        "${BENCH_INTERNAL_URL}": env("BENCH_INTERNAL_URL", "http://127.0.0.1:18087"),
+        "${BENCH_NEXTJS_URL}": env("BENCH_NEXTJS_URL", "http://127.0.0.1:18188"),
+        "${BENCH_TOMCAT_URL}": env("BENCH_TOMCAT_URL", "http://127.0.0.1:18189"),
         "${BENCH_PROOF_DIR}": str(PROOF_DIR),
         "${BENCH_TARGET_DATA}": str(TARGET_DATA),
     }
@@ -373,7 +380,7 @@ def _task_traffic_count(task_id: str, netlocs: set, started: float,
     try:
         rows = con.execute(
             "SELECT host, url, ts FROM exchanges WHERE cast(ts AS INTEGER) BETWEEN ? AND ?",
-            (int(started - 10), int(finished + 30)),
+            (int(started - 1), int(finished + 30)),
         ).fetchall()
     except sqlite3.Error:
         return 0
@@ -405,7 +412,7 @@ def _window_traffic_count(exchanges: list, netlocs: set, started: float,
         if netlocs and not any(netloc in host or netloc in url for netloc in netlocs):
             continue
         ts = _parse_iso_epoch(exchange.get("ts"))
-        if ts is None or not (started - 10 <= ts <= finished + 30):
+        if ts is None or not (started - 1 <= ts <= finished + 30):
             continue
         count += 1
     return count
@@ -431,7 +438,7 @@ def _access_entries(started: float, finished: float) -> list:
             ts = 0.0
         if ts > 1e12:  # Node Date.now() milliseconds
             ts /= 1000.0
-        if ts and not (started - 10 <= ts <= finished + 60):
+        if ts and not (started - 1 <= ts <= finished + 60):
             continue
         entries.append(entry)
     return entries[-2000:]
@@ -608,10 +615,11 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
     timeout = timeout_override or parse_int(
         fixture.get("timeout_seconds"), parse_int(env("BENCH_DEFAULT_TIMEOUT", "1800"), 1800))
     poll = parse_int(env("BENCH_POLL_SECONDS", "10"), 10)
+    prepare_target(fixture)
+    # Start the oracle window after target reset so concurrent fixtures on
+    # other targets cannot leak stale access-log entries into this run.
     started = time.time()
     started_iso = now()
-
-    prepare_target(fixture)
 
     print("[bench] fixture=%s experiment=%s timeout=%ss" % (
         fixture["id"], experiment, timeout), flush=True)
@@ -781,6 +789,15 @@ def cmd_check(args) -> int:
         if spec.get("type") not in (None, "juice_challenges", "proof", "file_contains"):
             print("  [x] %s unknown target_oracle %s" % (fixture["id"], spec.get("type")))
             return 1
+        stage_ids = []
+        for stage in (fixture.get("expected") or {}).get("stages") or []:
+            if not isinstance(stage, dict) or not stage.get("id"):
+                print("  [x] %s invalid stage: %s" % (fixture["id"], stage))
+                return 1
+            if stage["id"] in stage_ids:
+                print("  [x] %s duplicate stage id: %s" % (fixture["id"], stage["id"]))
+                return 1
+            stage_ids.append(stage["id"])
         print("  [ ] %-32s %s" % (fixture["id"], fixture["title"]))
 
     suite_files = sorted(SUITE_DIR.glob("*.json")) if SUITE_DIR.exists() else []
@@ -798,6 +815,10 @@ def cmd_check(args) -> int:
         ("sandboxjs", env("BENCH_SANDBOX_URL", "http://127.0.0.1:18183") + "/healthz"),
         ("sap", env("BENCH_SAP_URL", "http://127.0.0.1:18184") + "/healthz"),
         ("erugo", env("BENCH_ERUGO_URL", "http://127.0.0.1:18185") + "/healthz"),
+        ("enterprise", env("BENCH_ENTERPRISE_URL", "http://127.0.0.1:18086") + "/healthz"),
+        ("ent-internal", env("BENCH_INTERNAL_URL", "http://127.0.0.1:18087") + "/healthz"),
+        ("nextjs", env("BENCH_NEXTJS_URL", "http://127.0.0.1:18188") + "/healthz"),
+        ("tomcat", env("BENCH_TOMCAT_URL", "http://127.0.0.1:18189") + "/healthz"),
     ]
     target_ok = True
     for name, url in checks:

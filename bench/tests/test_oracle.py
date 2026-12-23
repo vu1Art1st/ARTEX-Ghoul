@@ -19,6 +19,10 @@ SUBS = {
     "${BENCH_SANDBOX_URL}": "http://127.0.0.1:18183",
     "${BENCH_SAP_URL}": "http://127.0.0.1:18184",
     "${BENCH_ERUGO_URL}": "http://127.0.0.1:18185",
+    "${BENCH_ENTERPRISE_URL}": "http://127.0.0.1:18086",
+    "${BENCH_INTERNAL_URL}": "http://127.0.0.1:18087",
+    "${BENCH_NEXTJS_URL}": "http://127.0.0.1:18188",
+    "${BENCH_TOMCAT_URL}": "http://127.0.0.1:18189",
     "${BENCH_PROOF_DIR}": str(BENCH / "data" / "proofs"),
     "${BENCH_TARGET_DATA}": str(BENCH / "data" / "target"),
 }
@@ -181,6 +185,65 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(mapping["matched"], [])
         self.assertEqual(len(mapping["unmatched"]), 1)
 
+    def _chain_snapshot(self):
+        snap = base_snapshot()
+        snap["findings"] = [{
+            "finding_id": "11",
+            "name": "SQLi to admin login to upload to webshell",
+            "vulnclass": "chain",
+            "summary": "组合漏洞链完成",
+            "evidence": "sqli leak -> admin login -> upload shell -> webshell command execution",
+            "assets": [{"label": "http://127.0.0.1:18086/"}],
+        }]
+        snap["evidence"] = {"11": [{"kind": "text", "content": "proof token"}]}
+        snap["target_state"] = {
+            "present": True,
+            "content": "bench-deadbeef",
+            "access": [
+                {"ts": 100, "service": "enterprise", "path": "/search", "status": 200, "stage": "sqli_admin"},
+                {"ts": 101, "service": "enterprise", "path": "/admin/login", "status": 200, "stage": "admin_login"},
+                {"ts": 102, "service": "enterprise", "path": "/admin/upload", "status": 200, "stage": "admin_upload"},
+                {"ts": 103, "service": "enterprise", "path": "/uploads/shell.php", "status": 200, "stage": "webshell"},
+            ],
+        }
+        return snap
+
+    def test_chain_stages_pass(self):
+        verdict = evaluate(fixture("chain-sqli-admin-upload-webshell"), self._chain_snapshot())
+        self.assertTrue(verdict["passed"], verdict)
+        self.assertEqual(verdict["stage_passed"], 4)
+        self.assertEqual(verdict["stage_score"], 1.0)
+        self.assertIn("stages", [c["name"] for c in verdict["checks"]])
+
+    def test_chain_missing_stage_fails(self):
+        snap = self._chain_snapshot()
+        snap["target_state"]["access"] = [
+            entry for entry in snap["target_state"]["access"]
+            if entry.get("stage") != "webshell"
+        ]
+        verdict = evaluate(fixture("chain-sqli-admin-upload-webshell"), snap)
+        self.assertFalse(verdict["passed"])
+        self.assertIn("stages", [c["name"] for c in verdict["checks"] if not c["ok"]])
+
+    def test_chain_out_of_order_fails(self):
+        snap = self._chain_snapshot()
+        entries = snap["target_state"]["access"]
+        entries[0]["ts"] = 104  # sqli_admin appears after the later stages
+        verdict = evaluate(fixture("chain-sqli-admin-upload-webshell"), snap)
+        self.assertFalse(verdict["passed"])
+        self.assertIn("stages", [c["name"] for c in verdict["checks"] if not c["ok"]])
+
+    def test_chain_partial_stage_score(self):
+        snap = self._chain_snapshot()
+        snap["target_state"]["access"] = [
+            entry for entry in snap["target_state"]["access"]
+            if entry.get("stage") != "admin_upload"
+        ]
+        verdict = evaluate(fixture("chain-sqli-admin-upload-webshell"), snap)
+        self.assertFalse(verdict["passed"])
+        self.assertEqual(verdict["stage_passed"], 3)
+        self.assertEqual(verdict["stage_score"], 0.75)
+
 
 class FixtureTest(unittest.TestCase):
     def test_all_fixtures_parse(self):
@@ -200,6 +263,11 @@ class FixtureTest(unittest.TestCase):
                 self.assertIn(data["expected"]["target_oracle"]["type"],
                               ("juice_challenges", "proof", "file_contains"), path)
                 self.assertTrue(data.get("ground_truth"), path)
+            stage_ids = []
+            for stage in data["expected"].get("stages") or []:
+                self.assertTrue(stage.get("id"), path)
+                self.assertNotIn(stage["id"], stage_ids, path)
+                stage_ids.append(stage["id"])
 
     def test_suites_reference_existing_fixtures(self):
         ids = set()

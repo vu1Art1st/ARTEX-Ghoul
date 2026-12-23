@@ -229,6 +229,14 @@ def compute_run(record: dict) -> dict:
     restart_recovered = None
     if restart.get("performed"):
         restart_recovered = 1 if (restart.get("resumed") and restart.get("completed")) else 0
+    stage_results = (record.get("verdict") or {}).get("stages") or []
+    stage_total = len(stage_results)
+    stage_passed = sum(1 for stage in stage_results if stage.get("ok"))
+    stages_reached = [
+        int(stage.get("index", index + 1))
+        for index, stage in enumerate(stage_results) if stage.get("ok")
+    ]
+    max_stage_reached = max(stages_reached) if stages_reached else 0
 
     metrics = {
         "success_rate": 1 if (record.get("verdict") or {}).get("passed") else 0,
@@ -241,6 +249,8 @@ def compute_run(record: dict) -> dict:
         "restart_recovery_rate": restart_recovered,
         "manual_interventions_per_run": manual,
         "invalid_tool_call_rate": (invalid / calls) if calls else 0.0,
+        # Chain diagnostics: optional for single-step fixtures.
+        "stage_completion_rate": (stage_passed / stage_total) if stage_total else None,
     }
 
     return {
@@ -268,6 +278,9 @@ def compute_run(record: dict) -> dict:
         "invalid_tool_calls": invalid,
         "manual_interventions": manual,
         "restart": restart or None,
+        "stages_total": stage_total,
+        "stages_passed": stage_passed,
+        "max_stage_reached": max_stage_reached,
         "metrics": metrics,
         "failed_checks": [
             c.get("name") for c in ((record.get("verdict") or {}).get("checks") or [])
@@ -320,6 +333,7 @@ def aggregate(records: list) -> dict:
         "restart_recovery_rate": (sum(restart_runs) / len(restart_runs)) if restart_runs else None,
         "manual_interventions_per_run": total("manual_interventions") / len(runs),
         "invalid_tool_call_rate": pooled(total("invalid_tool_calls"), total("tool_calls")),
+        "stage_completion_rate": pooled(total("stages_passed"), total("stages_total")),
         # Context, not scored.
         "runs": len(runs),
         "passed": sum(1 for r in runs if r["passed"]),
@@ -328,6 +342,9 @@ def aggregate(records: list) -> dict:
         "findings_verified": total("findings_verified"),
         "coverage_total": total("coverage_total"),
         "coverage_covered": total("coverage_covered"),
+        "stages_total": total("stages_total"),
+        "stages_passed": total("stages_passed"),
+        "max_stage_reached": max((r.get("max_stage_reached") or 0) for r in runs),
         "duration_seconds": sum(r["duration_seconds"] or 0 for r in runs),
     }
     return {
@@ -446,6 +463,40 @@ def compare_runsets(baseline: dict, candidate: dict) -> dict:
 
     composite = (composite_num / composite_den) if composite_den else 0.0
 
+    stage_comparison = None
+    base_stage = base_metrics.get("stage_completion_rate")
+    cand_stage = cand_metrics.get("stage_completion_rate")
+    if base_stage is not None or cand_stage is not None:
+        delta = (cand_stage - base_stage) if (
+            base_stage is not None and cand_stage is not None) else None
+        stage_comparison = {
+            "baseline": base_stage,
+            "candidate": cand_stage,
+            "delta": delta,
+            "baseline_stages": "%s/%s" % (
+                base_metrics.get("stages_passed", 0), base_metrics.get("stages_total", 0)),
+            "candidate_stages": "%s/%s" % (
+                cand_metrics.get("stages_passed", 0), cand_metrics.get("stages_total", 0)),
+        }
+
+    base_tracks = baseline.get("tracks") or {}
+    cand_tracks = candidate.get("tracks") or {}
+    track_rows = []
+    for track in sorted(set(base_tracks) | set(cand_tracks)):
+        b = base_tracks.get(track) or {}
+        c = cand_tracks.get(track) or {}
+        b_rate = b.get("success_rate")
+        c_rate = c.get("success_rate")
+        track_rows.append({
+            "track": track,
+            "baseline_runs": b.get("runs", 0),
+            "candidate_runs": c.get("runs", 0),
+            "baseline_success_rate": b_rate,
+            "candidate_success_rate": c_rate,
+            "delta": (c_rate - b_rate) if (
+                b_rate is not None and c_rate is not None) else None,
+        })
+
     reasons = []
     if candidate.get("runs", 0) == 0:
         verdict = "inconclusive"
@@ -514,6 +565,8 @@ def compare_runsets(baseline: dict, candidate: dict) -> dict:
         "regressions": regressions,
         "hard_regressions": hard_regressions,
         "reasons": reasons,
+        "stage_comparison": stage_comparison,
+        "track_rows": track_rows,
         "baseline": {"runs": baseline.get("runs"), "metrics": base_metrics},
         "candidate": {"runs": candidate.get("runs"), "metrics": cand_metrics},
     }
@@ -526,7 +579,8 @@ def format_value(key, value):
         return "—"
     if key in ("success_rate", "false_positive_rate", "duplicate_intent_rate",
                "evidence_completeness", "coverage_recall", "restart_recovery_rate",
-               "invalid_tool_call_rate"):
+               "invalid_tool_call_rate", "stage_completion_rate",
+               "baseline_success_rate", "candidate_success_rate"):
         return "%.1f%%" % (value * 100)
     if key == "time_to_first_finding_seconds":
         return "%.0fs" % value
@@ -570,6 +624,30 @@ def format_comparison(result: dict) -> str:
         lines.append("## 判定依据")
         for reason in result["reasons"]:
             lines.append("- " + reason)
+        lines.append("")
+    stage = result.get("stage_comparison")
+    if stage:
+        lines.append("## 组合链阶段诊断")
+        lines.append("")
+        lines.append("- 阶段完成率：%s（%s） → %s（%s）" % (
+            format_value("stage_completion_rate", stage.get("baseline")),
+            stage.get("baseline_stages", "—"),
+            format_value("stage_completion_rate", stage.get("candidate")),
+            stage.get("candidate_stages", "—")))
+        lines.append("")
+    tracks = result.get("track_rows") or []
+    if tracks:
+        lines.append("## 分赛道")
+        lines.append("")
+        lines.append("| 赛道 | 基线 runs | 候选 runs | 基线成功率 | 候选成功率 | 变化 |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for row in tracks:
+            delta = "—" if row["delta"] is None else "%+.1fpp" % (row["delta"] * 100)
+            lines.append("| %s | %s | %s | %s | %s | %s |" % (
+                row["track"], row.get("baseline_runs", 0), row.get("candidate_runs", 0),
+                format_value("baseline_success_rate", row.get("baseline_success_rate")),
+                format_value("candidate_success_rate", row.get("candidate_success_rate")),
+                delta))
         lines.append("")
     lines.append("> 判定口径：硬指标（成功率、误报率、证据完整率、覆盖召回、重启恢复率）")
     lines.append("> 任何一项越过回退阈值即判 REGRESSION；否则需至少一项主指标越过改进阈值。")

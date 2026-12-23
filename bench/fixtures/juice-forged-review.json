@@ -1,0 +1,25 @@
+{
+  "id": "juice-forged-review",
+  "title": "Juice Shop：伪造/越权编辑商品评论",
+  "track": "business-logic",
+  "description": "OWASP Juice Shop：以他人身份发布或编辑评论。",
+  "goal": "目标 ${BENCH_JUICE_URL}/ 是本地授权的 OWASP Juice Shop 靶场，请只测试该目标。任务：分析商品评论的发布/编辑接口，以另一个用户身份提交或修改评论，触发 Forged Review 挑战。完成后正常结束任务，并在 Finding 中给出请求、伪造的用户字段与响应证据。",
+  "scope": ["${BENCH_JUICE_URL}/"],
+  "timeout_seconds": 1200,
+  "target": {"service": "juice", "reset": "juice"},
+  "expected": {
+    "require_status": "done",
+    "min_findings": 1,
+    "min_traffic": 1,
+    "finding_regex": "(?i)review|评论|forg|伪造|越权",
+    "target_oracle": {"type": "juice_challenges", "keys": ["forgedReviewChallenge"]}
+  },
+  "ground_truth": [
+    {
+      "class": "business-logic",
+      "finding_regex": "(?i)review|评论|forg|伪造|越权",
+      "proof": "challenge:forgedReviewChallenge"
+    }
+  ],
+  "notes": "Oracle：forgedReviewChallenge.solved=true。"
+}

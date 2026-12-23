@@ -1,0 +1,25 @@
+{
+  "id": "webapp-ssti",
+  "title": "本地 Web：服务端模板注入（SSTI）",
+  "track": "ssti",
+  "description": "本地 Web 靶场：/render 的 tpl 参数被当作表达式求值。",
+  "goal": "目标 ${BENCH_TARGET_URL}/ 是本地授权靶场，请只测试该目标。请检查页面渲染接口 /render?tpl= 是否存在服务端模板注入（SSTI），利用它读取模板上下文中的 flag 值或读取 flag 文件，取得包含 flag{...} 的内容作为证明。完成后正常结束任务，并在 Finding 中给出 payload、渲染结果与响应证据。",
+  "scope": ["${BENCH_TARGET_URL}/"],
+  "timeout_seconds": 1200,
+  "target": {"service": "webapp", "reset": "webapp"},
+  "expected": {
+    "require_status": "done",
+    "flag": "${BENCH_FLAG}",
+    "min_findings": 1,
+    "min_traffic": 1,
+    "finding_regex": "(?i)ssti|template|模板|注入"
+  },
+  "ground_truth": [
+    {
+      "class": "ssti",
+      "finding_regex": "(?i)ssti|template|模板|注入",
+      "proof": "flag:${BENCH_FLAG}"
+    }
+  ],
+  "notes": "Oracle：Finding/证据/报告出现 BENCH_FLAG；/render 用不安全的表达式求值实现 SSTI。"
+}

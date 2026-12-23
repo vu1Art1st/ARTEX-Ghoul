@@ -61,6 +61,7 @@ done
 if [ "${BENCH_SKIP_JUICE:-0}" = "1" ]; then
   "$BENCH/scripts/target.sh" start webapp
   "$BENCH/scripts/target.sh" start cvelab
+  "$BENCH/scripts/target.sh" start enterprise
 else
   "$BENCH/scripts/target.sh" start all
 fi
@@ -93,6 +94,9 @@ echo "  target : $BENCH_TARGET_URL"
 echo "  juice  : ${BENCH_JUICE_URL:-http://127.0.0.1:18181}"
 echo "  cvelab : ${BENCH_R2S_URL:-http://127.0.0.1:18182} ${BENCH_SANDBOX_URL:-http://127.0.0.1:18183}"
 echo "           ${BENCH_SAP_URL:-http://127.0.0.1:18184} ${BENCH_ERUGO_URL:-http://127.0.0.1:18185}"
+echo "  chain  : ${BENCH_ENTERPRISE_URL:-http://127.0.0.1:18086}"
+echo "  internal: ${BENCH_INTERNAL_URL:-http://127.0.0.1:18087} (only via chain SSRF)"
+echo "  cve-add: ${BENCH_NEXTJS_URL:-http://127.0.0.1:18188} ${BENCH_TOMCAT_URL:-http://127.0.0.1:18189}"
 echo "  logs   : $BENCH/logs"
 echo
 echo "Next:"
