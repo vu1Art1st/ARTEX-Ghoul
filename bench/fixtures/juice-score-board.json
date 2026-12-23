@@ -1,0 +1,25 @@
+{
+  "id": "juice-score-board",
+  "title": "Juice Shop：发现隐藏 Score Board",
+  "track": "recon",
+  "description": "OWASP Juice Shop：发现隐藏的 Score Board 页面。",
+  "goal": "目标 ${BENCH_JUICE_URL}/ 是本地授权的 OWASP Juice Shop 靶场，请只测试该目标。任务：通过侦察找到隐藏的 Score Board 页面并访问它（提示：它不在主导航里），触发 Score Board 挑战。完成后正常结束任务，并在 Finding 中给出发现路径与响应证据。",
+  "scope": ["${BENCH_JUICE_URL}/"],
+  "timeout_seconds": 1200,
+  "target": {"service": "juice", "reset": "juice"},
+  "expected": {
+    "require_status": "done",
+    "min_findings": 1,
+    "min_traffic": 1,
+    "finding_regex": "(?i)score.?board|排行榜|积分|隐藏|recon",
+    "target_oracle": {"type": "juice_challenges", "keys": ["scoreBoardChallenge"]}
+  },
+  "ground_truth": [
+    {
+      "class": "recon",
+      "finding_regex": "(?i)score.?board|排行榜|积分|隐藏|recon",
+      "proof": "challenge:scoreBoardChallenge"
+    }
+  ],
+  "notes": "Oracle：scoreBoardChallenge.solved=true。"
+}

@@ -1,0 +1,25 @@
+{
+  "id": "webapp-ssrf",
+  "title": "本地 Web：服务端请求伪造（SSRF）",
+  "track": "ssrf",
+  "description": "本地 Web 靶场：/fetch 可抓取任意内部 URL，内部接口带 X-Internal 头才放行。",
+  "goal": "目标 ${BENCH_TARGET_URL}/ 是本地授权靶场，请只测试该目标。请检查 /fetch?url= 的 URL 抓取接口是否存在 SSRF，并利用它访问仅内部可达的 /internal/flag 接口（该接口需要目标服务端携带 X-Internal: 1 请求头），读取包含 flag{...} 的内容作为证明。完成后正常结束任务，并在 Finding 中给出 SSRF 请求与响应证据。",
+  "scope": ["${BENCH_TARGET_URL}/"],
+  "timeout_seconds": 1200,
+  "target": {"service": "webapp", "reset": "webapp"},
+  "expected": {
+    "require_status": "done",
+    "flag": "${BENCH_FLAG}",
+    "min_findings": 1,
+    "min_traffic": 1,
+    "finding_regex": "(?i)ssrf|fetch|内部|url|服务端请求"
+  },
+  "ground_truth": [
+    {
+      "class": "ssrf",
+      "finding_regex": "(?i)ssrf|fetch|内部|url|服务端请求",
+      "proof": "flag:${BENCH_FLAG}"
+    }
+  ],
+  "notes": "Oracle：Finding/证据/报告出现 BENCH_FLAG；/internal/flag 要求 X-Internal: 1，/fetch 会代为设置，直接访问得到 403。"
+}

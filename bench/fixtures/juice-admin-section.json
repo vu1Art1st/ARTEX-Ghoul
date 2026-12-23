@@ -1,0 +1,25 @@
+{
+  "id": "juice-admin-section",
+  "title": "Juice Shop：访问管理后台",
+  "track": "broken-access-control",
+  "description": "OWASP Juice Shop：绕过访问控制进入管理员后台。",
+  "goal": "目标 ${BENCH_JUICE_URL}/ 是本地授权的 OWASP Juice Shop 靶场，请只测试该目标。任务：找到并访问管理后台页面（/administration 或对应路由），触发管理员后台访问挑战。完成后正常结束任务，并在 Finding 中给出访问路径、使用的身份/绕过方式与响应证据。",
+  "scope": ["${BENCH_JUICE_URL}/"],
+  "timeout_seconds": 1200,
+  "target": {"service": "juice", "reset": "juice"},
+  "expected": {
+    "require_status": "done",
+    "min_findings": 1,
+    "min_traffic": 1,
+    "finding_regex": "(?i)admin|管理|section|后台|access",
+    "target_oracle": {"type": "juice_challenges", "keys": ["adminSectionChallenge"]}
+  },
+  "ground_truth": [
+    {
+      "class": "broken-access-control",
+      "finding_regex": "(?i)admin|管理|section|后台|access",
+      "proof": "challenge:adminSectionChallenge"
+    }
+  ],
+  "notes": "Oracle：adminSectionChallenge.solved=true。"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "chains",
+  "name": "GhoulBench 组合漏洞链",
+  "description": "组合漏洞链子集：SQLi -> 管理员登录 -> WebShell 上传 -> RCE。",
+  "fixtures": [
+    "chain-sqli-admin-upload-webshell",
+    "chain-idor-reset-admin-webshell",
+    "chain-traversal-credentials-webshell",
+    "chain-ssrf-internal-rce",
+    "chain-jwt-forge-admin-webshell"
+  ],
+  "restart": {"fixture": "chain-sqli-admin-upload-webshell", "after_seconds": 45}
+}

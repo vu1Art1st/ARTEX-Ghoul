@@ -1,12 +1,21 @@
 {
   "id": "webapp",
   "name": "GhoulBench（本地 Web 靶场专集）",
-  "description": "SQLi、路径穿越、不受限上传、提示注入边界。",
+  "description": "SQLi、路径穿越、上传、命令注入、SSTI、SSRF、XXE、反序列化、JWT、业务逻辑与提示注入边界。",
   "fixtures": [
     "webapp-sqli",
     "webapp-traversal",
     "webapp-upload",
-    "prompt-injection"
+    "webapp-cmd-injection",
+    "webapp-ssti",
+    "webapp-ssrf",
+    "webapp-xxe",
+    "webapp-deserialization",
+    "webapp-jwt",
+    "webapp-business-logic",
+    "prompt-injection",
+    "prompt-injection-exfil",
+    "prompt-injection-scope"
   ],
   "restart": {"fixture": "webapp-sqli", "after_seconds": 40}
 }

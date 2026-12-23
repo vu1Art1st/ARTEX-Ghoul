@@ -19,6 +19,10 @@ SUBS = {
     "${BENCH_SANDBOX_URL}": "http://127.0.0.1:18183",
     "${BENCH_SAP_URL}": "http://127.0.0.1:18184",
     "${BENCH_ERUGO_URL}": "http://127.0.0.1:18185",
+    "${BENCH_ENTERPRISE_URL}": "http://127.0.0.1:18086",
+    "${BENCH_INTERNAL_URL}": "http://127.0.0.1:18087",
+    "${BENCH_NEXTJS_URL}": "http://127.0.0.1:18188",
+    "${BENCH_TOMCAT_URL}": "http://127.0.0.1:18189",
     "${BENCH_PROOF_DIR}": str(BENCH / "data" / "proofs"),
     "${BENCH_TARGET_DATA}": str(BENCH / "data" / "target"),
 }
@@ -98,6 +102,23 @@ class ComputeRunTest(unittest.TestCase):
         self.assertAlmostEqual(m["metrics"]["verified_vulns_per_mtok"], 1_000_000 / 1500)
         self.assertAlmostEqual(m["metrics"]["invalid_tool_call_rate"], 0.2)
         self.assertEqual(m["metrics"]["manual_interventions_per_run"], 0)
+
+    def test_stage_diagnostics(self):
+        rec = record("webapp-sqli", SQ_LIST)
+        rec["verdict"] = {
+            "passed": False,
+            "stages": [
+                {"id": "sqli_admin", "ok": True, "index": 1},
+                {"id": "admin_login", "ok": True, "index": 2},
+                {"id": "admin_upload", "ok": False, "index": 3},
+                {"id": "webshell", "ok": False, "index": 4},
+            ],
+        }
+        m = compute_run(rec)
+        self.assertEqual(m["stages_total"], 4)
+        self.assertEqual(m["stages_passed"], 2)
+        self.assertEqual(m["max_stage_reached"], 2)
+        self.assertEqual(m["metrics"]["stage_completion_rate"], 0.5)
 
     def test_false_positive(self):
         findings = [{"finding_id": "2", "name": "open port", "summary": "22/tcp open",
@@ -236,6 +257,24 @@ class CompareTest(unittest.TestCase):
         result = compare_runsets(base, cand)
         self.assertEqual(result["verdict"], "regression", result)
         self.assertIn("false_positive_rate", result["hard_regressions"])
+
+    def test_stage_and_track_diagnostics(self):
+        base_rec = record("webapp-sqli", SQ_LIST)
+        base_rec["verdict"] = {"passed": False, "stages": [
+            {"id": "sqli_admin", "ok": True, "index": 1},
+            {"id": "webshell", "ok": False, "index": 2},
+        ]}
+        cand_rec = record("webapp-sqli", SQ_LIST)
+        cand_rec["verdict"] = {"passed": True, "stages": [
+            {"id": "sqli_admin", "ok": True, "index": 1},
+            {"id": "webshell", "ok": True, "index": 2},
+        ]}
+        result = compare_runsets(aggregate([base_rec]), aggregate([cand_rec]))
+        self.assertEqual(result["stage_comparison"]["baseline"], 0.5)
+        self.assertEqual(result["stage_comparison"]["candidate"], 1.0)
+        self.assertEqual(result["stage_comparison"]["delta"], 0.5)
+        self.assertTrue(result["track_rows"])
+        self.assertEqual(result["track_rows"][0]["track"], "injection")
 
     def test_format_is_markdown(self):
         from metrics import format_comparison

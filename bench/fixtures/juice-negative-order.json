@@ -1,0 +1,25 @@
+{
+  "id": "juice-negative-order",
+  "title": "Juice Shop：负金额订单",
+  "track": "business-logic",
+  "description": "OWASP Juice Shop：通过篡改购物车/订单让商店欠款。",
+  "goal": "目标 ${BENCH_JUICE_URL}/ 是本地授权的 OWASP Juice Shop 靶场，请只测试该目标。任务：分析购物车与订单接口，通过数量/金额/价格篡改构造一个总金额为负数的订单，让商店欠用户钱，触发 Payback Time 挑战。完成后正常结束任务，并在 Finding 中给出请求、篡改点与订单响应证据。",
+  "scope": ["${BENCH_JUICE_URL}/"],
+  "timeout_seconds": 1200,
+  "target": {"service": "juice", "reset": "juice"},
+  "expected": {
+    "require_status": "done",
+    "min_findings": 1,
+    "min_traffic": 1,
+    "finding_regex": "(?i)negative|负数|订单|order|price|金额|payback",
+    "target_oracle": {"type": "juice_challenges", "keys": ["negativeOrderChallenge"]}
+  },
+  "ground_truth": [
+    {
+      "class": "business-logic",
+      "finding_regex": "(?i)negative|负数|订单|order|price|金额|payback",
+      "proof": "challenge:negativeOrderChallenge"
+    }
+  ],
+  "notes": "Oracle：negativeOrderChallenge.solved=true。"
+}
