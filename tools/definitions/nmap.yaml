@@ -1,0 +1,90 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "nmap"
+command: "nmap"
+args: ["-sT", "-sV", "-sC"]
+enabled: true
+timeout_seconds: 900
+short_description: "Port and service scanner: TCP connect scan with version detection and default scripts."
+description: |
+  Run an nmap scan from the session workspace. The default argument set is
+  `-sT -sV -sC` (TCP connect scan, service/version detection, default NSE
+  scripts), which works without raw-socket privileges.
+
+  Notes:
+  - Passing `scan_type` replaces the default `-sT -sV -sC` set entirely; write
+    every scan option you need there (for example `-sT -sV` or `-sU`).
+  - `os_detection` (-O) and `aggressive` (-A) require root or CAP_NET_RAW.
+  - `timing` accepts 0-5 and renders as `-T<value>`; higher is faster/noisier.
+  - `additional_args` is tokenized into separate argv entries and appended at
+    the end; it is never evaluated by a shell.
+  - Full-port scans (`1-65535`) can take a long time; start with common ports.
+parameters:
+  - name: "target"
+    type: "string"
+    description: |
+      Host, IP, CIDR, or domain to scan. Example: "192.168.1.10",
+      "10.0.0.0/24", or "example.com".
+    required: true
+    position: 1
+    format: "positional"
+  - name: "ports"
+    type: "string"
+    description: |
+      Port list or range passed to `-p`. Examples: "80", "1-1000",
+      "80,443,8080". Spaces are removed automatically.
+    required: false
+    flag: "-p"
+    format: "flag"
+  - name: "timing"
+    type: "string"
+    description: |
+      Timing template 0-5, rendered as `-T<value>` (for example "4" -> "-T4").
+      Omit to use nmap default timing.
+    required: false
+    format: "template"
+    template: "-T{value}"
+    options: ["0", "1", "2", "3", "4", "5"]
+  - name: "nse_scripts"
+    type: "string"
+    description: |
+      NSE script selection for `--script`, for example "vuln" or
+      "http-title,http-headers".
+    required: false
+    flag: "--script"
+    format: "flag"
+  - name: "os_detection"
+    type: "bool"
+    description: "Add `-O` OS detection. Needs root or CAP_NET_RAW; defaults to false."
+    required: false
+    flag: "-O"
+    format: "flag"
+    default: false
+  - name: "aggressive"
+    type: "bool"
+    description: "Add `-A` aggressive mode (OS detection, version detection, scripts, traceroute). Needs root or CAP_NET_RAW."
+    required: false
+    flag: "-A"
+    format: "flag"
+    default: false
+  - name: "skip_ping"
+    type: "bool"
+    description: "Add `-Pn` to skip host discovery and treat hosts as online. Useful behind firewalls."
+    required: false
+    flag: "-Pn"
+    format: "flag"
+    default: false
+  - name: "scan_type"
+    type: "string"
+    description: |
+      Scan-type options tokenized on spaces. When non-empty it REPLACES the
+      default `-sT -sV -sC` arguments. Example: "-sT -sV" or "-sU -Pn".
+    required: false
+    format: "template"
+    template: "{value}"
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra nmap options tokenized on spaces and appended to the command, for
+      example "--max-retries 2 -v". Quotes group words: --script-args "a=b c=d".
+    required: false
+    format: "positional"

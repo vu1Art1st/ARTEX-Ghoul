@@ -1,0 +1,115 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "naabu"
+command: "naabu"
+args: []
+enabled: true
+timeout_seconds: 900
+short_description: "Fast port scanner: discover open TCP ports on hosts or CIDRs."
+description: |
+  Scan hosts for open ports with naabu.
+
+  Notes:
+  - `target` is passed via `-host`; comma-separated hosts and CIDRs are
+    accepted.
+  - Select ports with `ports` (`-p`, e.g. "80,443" or "1-1000") and/or
+    `top_ports` (`-top-ports`, e.g. "100" or "full").
+  - `scan_type` chooses "s" (SYN, needs raw sockets) or "c" (TCP connect).
+  - `timeout` is per-probe in milliseconds; `rate` is packets per second.
+  - `-silent -nc` are enabled by default for compact output.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Host, IP, CIDR, or comma-separated list of targets (-host)."
+    required: true
+    flag: "-host"
+    format: "flag"
+  - name: "ports"
+    type: "string"
+    description: "Ports to scan: ranges or comma lists, e.g. 1-1000 or 80,443,8080 (-p)."
+    required: false
+    flag: "-p"
+    format: "flag"
+  - name: "top_ports"
+    type: "string"
+    description: "Scan the top N ports instead of an explicit list, e.g. 100 or full (-top-ports)."
+    required: false
+    flag: "-top-ports"
+    format: "flag"
+  - name: "exclude_ports"
+    type: "string"
+    description: "Ports to exclude from the scan (-exclude-ports)."
+    required: false
+    flag: "-exclude-ports"
+    format: "flag"
+  - name: "scan_type"
+    type: "string"
+    description: "Scan type: s for SYN or c for TCP connect (-scan-type)."
+    required: false
+    flag: "-scan-type"
+    format: "flag"
+    options: ["s", "c"]
+  - name: "rate"
+    type: "int"
+    description: "Packets per second (-rate)."
+    required: false
+    flag: "-rate"
+    format: "flag"
+  - name: "concurrency"
+    type: "int"
+    description: "Number of internal worker threads (-c)."
+    required: false
+    flag: "-c"
+    format: "flag"
+  - name: "timeout"
+    type: "int"
+    description: "Per-probe timeout in milliseconds (-timeout)."
+    required: false
+    flag: "-timeout"
+    format: "flag"
+  - name: "retries"
+    type: "int"
+    description: "Number of retries per probe (-retries)."
+    required: false
+    flag: "-retries"
+    format: "flag"
+  - name: "verify"
+    type: "bool"
+    description: "Re-validate discovered ports with a TCP connection (-verify). Defaults to false."
+    required: false
+    flag: "-verify"
+    format: "flag"
+    default: false
+  - name: "json"
+    type: "bool"
+    description: "Emit JSON output (-json). Defaults to false."
+    required: false
+    flag: "-json"
+    format: "flag"
+    default: false
+  - name: "silent"
+    type: "bool"
+    description: "Suppress banner and diagnostics (-silent). Defaults to true."
+    required: false
+    flag: "-silent"
+    format: "flag"
+    default: true
+  - name: "no_color"
+    type: "bool"
+    description: "Disable ANSI colors (-nc). Defaults to true."
+    required: false
+    flag: "-nc"
+    format: "flag"
+    default: true
+  - name: "output"
+    type: "string"
+    description: "Write results to this file (-o), relative to the session workspace."
+    required: false
+    flag: "-o"
+    format: "flag"
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra naabu flags tokenized into argv entries, for example
+      "-exclude-cdn -passive". Never evaluated by a shell.
+    required: false
+    format: "positional"

@@ -95,8 +95,12 @@ import type {
   LLMRetryOverride,
   LLMRetryPolicy,
   LLMTask,
+  CatalogItem,
   MCPServer,
   MCPTool,
+  McpInventory,
+  McpTestResult,
+  McpToolSetting,
   MissingSkill,
   ModelTokenStat,
   NotificationChannel,
@@ -143,6 +147,8 @@ import type {
   TokenTotal,
   TokenUsage,
   Tool,
+  ToolCatalogResponse,
+  ToolRegistryResponse,
   ToolStat,
   TrafficDetail,
   TrafficEvidenceRef,
@@ -159,6 +165,7 @@ import type {
   WorkspaceListing,
   HostInstallJob,
   HostenvStatus,
+  YamlToolsResponse,
   PythonPackage,
   RepeaterSendRequest,
   RepeaterSendResponse,
@@ -1669,6 +1676,41 @@ export const api = {
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
+  // 显式触发一次连接测试；连接失败也返回 200（ok=false），由调用方提示。
+  testMcpServer: (id: number) => post<McpTestResult>(`/mcp/${id}/test`, {}),
+  // 按工具启停设置：未设置=启用。
+  mcpToolSettings: () =>
+    get<{ items: McpToolSetting[] }>("/mcp/tools").then((r) => ({ items: arr(r.items) })),
+  saveMcpToolSettings: (items: Pick<McpToolSetting, "server_name" | "tool_name" | "enabled">[]) =>
+    put<{ ok: boolean; updated?: number }>("/mcp/tools", { items }),
+  // 只读工具清单（直接/延迟/MCP/平台工具汇总）。
+  mcpInventory: () =>
+    get<McpInventory>("/mcp/tool-inventory").then((r) => ({
+      ...r,
+      tools: arr(r.tools),
+      servers: arr(r.servers),
+    })),
+
+  // ---- Tool Catalog ----
+  toolCatalog: () =>
+    get<ToolCatalogResponse>("/tools/catalog").then((r) => ({ ...r, items: arr(r.items) })),
+  // verify/install 直接返回对应条目的状态对象；非 2xx 时由 http() 抛出 {error}。
+  toolCatalogVerify: (name: string) =>
+    post<CatalogItem>(`/tools/catalog/${encodeURIComponent(name)}/verify`, {}),
+  toolCatalogInstall: (name: string, body: { confirm: true; force?: boolean }) =>
+    post<CatalogItem>(`/tools/catalog/${encodeURIComponent(name)}/install`, body),
+
+  // ---- Agent 工具注册表 / 动态 PATH / YAML 工具 ----
+  toolRegistry: () =>
+    get<ToolRegistryResponse>("/tools/registry").then((r) => ({
+      tools: arr(r.tools),
+      paths: arr(r.paths),
+      env_overrides: r.env_overrides ?? {},
+    })),
+  deleteToolRegistry: (id: number, kind: "tool" | "path") =>
+    del<{ ok: boolean }>(`/tools/registry/${id}?kind=${kind}`),
+  yamlTools: () =>
+    get<YamlToolsResponse>("/tools/yaml").then((r) => ({ ...r, items: arr(r.items) })),
 
   // ---- 资产同步 (ScopeSentry 数据源) ----
   ssStatus: () =>

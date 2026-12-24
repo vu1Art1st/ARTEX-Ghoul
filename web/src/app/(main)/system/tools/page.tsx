@@ -1,9 +1,30 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
-import { PlayIcon, PlusIcon, RotateCcwIcon, SaveIcon, SearchIcon, Trash2Icon } from "lucide-react";
+import {
+  CheckIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  SaveIcon,
+  SearchIcon,
+  Trash2Icon,
+  XCircleIcon,
+} from "lucide-react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,7 +56,65 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { api } from "@/lib/api";
-import type { Agent, Tool } from "@/lib/types";
+import type { Agent, AgentTool, AgentToolPath, Tool, YamlTool } from "@/lib/types";
+
+function registryStatusLabel(status?: string): string {
+  switch ((status ?? "").toLowerCase()) {
+    case "verified":
+      return "已验证";
+    case "unverified":
+      return "未验证";
+    case "registered":
+      return "已登记";
+    case "error":
+    case "failed":
+      return "异常";
+    default:
+      return status || "未知";
+  }
+}
+
+function registryStatusVariant(status?: string): "default" | "secondary" | "destructive" | "outline" {
+  switch ((status ?? "").toLowerCase()) {
+    case "verified":
+      return "default";
+    case "unverified":
+      return "secondary";
+    case "error":
+    case "failed":
+      return "destructive";
+    default:
+      return "outline";
+  }
+}
+
+function scopeLabel(scope: string): string {
+  switch (scope) {
+    case "session":
+      return "session · 会话";
+    case "project":
+      return "project · 项目";
+    case "global":
+      return "global · 全局";
+    default:
+      return scope || "未知";
+  }
+}
+
+const ENV_OVERRIDE_LABELS: Record<string, string> = {
+  yaml_tools_enabled: "YAML 工具模式",
+  yaml_tools_dir: "YAML 定义目录",
+  tools_path_extra: "额外 PATH 目录",
+  agent_tool_registry_enabled: "Agent 工具注册表总开关",
+};
+
+function SettingsLink() {
+  return (
+    <Link href="/system/settings" className="text-primary underline underline-offset-4">
+      系统配置 → 工具与扩展
+    </Link>
+  );
+}
 
 // Traffic tools are host tools gated by the global 流量捕获 switch: bindable, but
 // only usable when capture is on. Keep in sync with traffic.SeedToolMetas.
@@ -370,14 +449,114 @@ export default function ToolsPage() {
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
   const [customEdit, setCustomEdit] = React.useState<Tool | "new" | null>(null);
 
+  // Agent 工具注册表 / 动态 PATH / YAML 工具。
+  const [registryEnabled, setRegistryEnabled] = React.useState<boolean | null>(null);
+  const [yamlEnabled, setYamlEnabled] = React.useState<boolean | null>(null);
+  const [registry, setRegistry] = React.useState<AgentTool[]>([]);
+  const [paths, setPaths] = React.useState<AgentToolPath[]>([]);
+  const [registryOverrides, setRegistryOverrides] = React.useState<Record<string, boolean>>({});
+  const [registryLoading, setRegistryLoading] = React.useState(false);
+  const [registryError, setRegistryError] = React.useState("");
+  const [yamlList, setYamlList] = React.useState<YamlTool[]>([]);
+  const [yamlMode, setYamlMode] = React.useState("");
+  const [yamlDir, setYamlDir] = React.useState("");
+  const [yamlLoading, setYamlLoading] = React.useState(false);
+  const [yamlError, setYamlError] = React.useState("");
+  const [deletingKey, setDeletingKey] = React.useState("");
+  const [pendingDelete, setPendingDelete] = React.useState<{
+    kind: "tool" | "path";
+    id: number;
+    label: string;
+  } | null>(null);
+
   const reload = React.useCallback(() => {
     api.tools().then(setTools).catch(() => setTools([]));
   }, []);
+
+  const loadRegistry = React.useCallback(() => {
+    setRegistryLoading(true);
+    api
+      .toolRegistry()
+      .then((r) => {
+        setRegistry(r.tools);
+        setPaths(r.paths);
+        setRegistryOverrides(r.env_overrides ?? {});
+        setRegistryError("");
+      })
+      .catch((e) => setRegistryError((e as Error).message))
+      .finally(() => setRegistryLoading(false));
+  }, []);
+
+  const loadYaml = React.useCallback(() => {
+    setYamlLoading(true);
+    api
+      .yamlTools()
+      .then((r) => {
+        setYamlList(r.items);
+        setYamlMode(r.mode ?? "");
+        setYamlDir(r.dir ?? "");
+        setYamlError("");
+      })
+      .catch((e) => setYamlError((e as Error).message))
+      .finally(() => setYamlLoading(false));
+  }, []);
+
   React.useEffect(() => {
     reload();
     api.agents().then(setAgents).catch(() => {});
-    api.settings().then((s) => setCaptureOn(!!s.traffic_capture)).catch(() => {});
+    let cancelled = false;
+    api
+      .settings()
+      .then((s) => {
+        if (cancelled) return;
+        setCaptureOn(!!s.traffic_capture);
+        setRegistryEnabled(s.agent_tool_registry_enabled === true);
+        setYamlEnabled(s.yaml_tools_enabled === "on" || s.yaml_tools_enabled === "reviewed");
+      })
+      .catch(() => {
+        // 读取设置失败时仍尝试请求接口，由各区块自行提示错误。
+        if (cancelled) return;
+        setRegistryEnabled(true);
+        setYamlEnabled(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [reload]);
+
+  React.useEffect(() => {
+    if (registryEnabled) loadRegistry();
+    else if (registryEnabled === false) {
+      setRegistry([]);
+      setPaths([]);
+      setRegistryError("");
+    }
+  }, [registryEnabled, loadRegistry]);
+
+  React.useEffect(() => {
+    if (yamlEnabled) loadYaml();
+    else if (yamlEnabled === false) {
+      setYamlList([]);
+      setYamlError("");
+    }
+  }, [yamlEnabled, loadYaml]);
+
+  const confirmDeleteRegistry = async () => {
+    const target = pendingDelete;
+    if (!target) return;
+    setDeletingKey(`${target.kind}:${target.id}`);
+    try {
+      await api.deleteToolRegistry(target.id, target.kind);
+      toast.success(`已删除${target.kind === "tool" ? "注册工具" : "PATH 条目"}：${target.label}`);
+      setPendingDelete(null);
+      loadRegistry();
+    } catch (e) {
+      toast.error(`删除失败：${(e as Error).message}`);
+      setPendingDelete(null);
+    } finally {
+      setDeletingKey("");
+    }
+  };
 
   const [query, setQuery] = React.useState("");
 
@@ -416,10 +595,19 @@ export default function ToolsPage() {
         </div>
       </div>
 
-      <Tabs defaultValue="system">
+      <Tabs
+        defaultValue="system"
+        onValueChange={(v) => {
+          // 切到注册表 tab 时刷新列表，看到 Agent 运行期间新增的注册项。
+          if (v !== "registry") return;
+          if (registryEnabled) loadRegistry();
+          if (yamlEnabled) loadYaml();
+        }}
+      >
         <TabsList>
           <TabsTrigger value="system">系统工具</TabsTrigger>
           <TabsTrigger value="custom">自定义工具</TabsTrigger>
+          <TabsTrigger value="registry">Agent 工具注册表</TabsTrigger>
         </TabsList>
 
         <TabsContent value="system">
@@ -480,6 +668,271 @@ export default function ToolsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        <TabsContent value="registry">
+          <div className="flex flex-col gap-4">
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <CardTitle>YAML 工具</CardTitle>
+                    <CardDescription>
+                      {yamlEnabled
+                        ? `本地 YAML 定义的工具${yamlMode ? ` · 当前模式：${yamlMode}` : ""}${yamlDir ? ` · 定义目录：${yamlDir}` : ""}；自检结果来自加载时的校验。`
+                        : yamlEnabled === null
+                          ? "正在读取 YAML 本地工具开关…"
+                          : "YAML 本地工具当前未开启（默认 off）。"}
+                    </CardDescription>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={loadYaml}
+                    disabled={!yamlEnabled || yamlLoading}
+                  >
+                    <RefreshCwIcon className={yamlLoading ? "animate-spin" : ""} /> 刷新
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {yamlEnabled === false ? (
+                  <div className="text-muted-foreground rounded-md border border-dashed p-4 text-sm">
+                    YAML 本地工具当前未开启。请前往 <SettingsLink /> 将「YAML 本地工具模式」设为{" "}
+                    <code>on</code> 或 <code>reviewed</code> 后刷新本页。
+                  </div>
+                ) : yamlEnabled === null || (yamlLoading && yamlList.length === 0) ? (
+                  <p className="text-muted-foreground text-sm">加载中…</p>
+                ) : yamlError ? (
+                  <div className="border-destructive/40 bg-destructive/5 rounded-md border p-3 text-xs">
+                    <p className="text-destructive">读取 YAML 工具失败：{yamlError}</p>
+                    <Button size="sm" variant="outline" className="mt-2" onClick={loadYaml}>
+                      重试
+                    </Button>
+                  </div>
+                ) : yamlList.length === 0 ? (
+                  <p className="text-muted-foreground text-sm">
+                    当前没有可用的 YAML 工具。请检查定义目录{yamlDir ? `（${yamlDir}）` : ""}
+                    下的定义文件，或在 <SettingsLink /> 确认「YAML 本地工具模式」已开启。
+                  </p>
+                ) : (
+                  <div className="grid gap-2">
+                    {yamlList.map((t) => (
+                      <div key={t.name} className="grid gap-1.5 rounded-md border p-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-medium">{t.name}</span>
+                          <Badge variant={t.enabled ? "default" : "secondary"}>
+                            {t.enabled ? "已启用" : "已停用"}
+                          </Badge>
+                          {t.error && <Badge variant="destructive">加载异常</Badge>}
+                        </div>
+                        <p className="text-muted-foreground text-xs leading-relaxed">
+                          {t.description || "（无描述）"}
+                        </p>
+                        {t.checks && t.checks.length > 0 && (
+                          <div className="flex flex-wrap gap-x-3 gap-y-1">
+                            {t.checks.map((c, i) => (
+                              <span
+                                key={`${c.name}:${i}`}
+                                className={
+                                  c.ok
+                                    ? "text-muted-foreground inline-flex items-center gap-1 text-[11px]"
+                                    : "text-destructive inline-flex items-center gap-1 text-[11px]"
+                                }
+                                title={c.detail}
+                              >
+                                {c.ok ? <CheckIcon className="size-3" /> : <XCircleIcon className="size-3" />}
+                                {c.name}
+                                {c.detail ? `：${c.detail}` : ""}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {t.error && <p className="text-destructive text-xs">错误：{t.error}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <CardTitle>Agent 工具注册表</CardTitle>
+                    <CardDescription>
+                      会话 / 项目 / 全局作用域下登记的工具与动态 PATH；环境变量值仅以 <code>***</code>{" "}
+                      脱敏回显。删除后 Agent 将不再看到对应工具或 PATH。
+                    </CardDescription>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={loadRegistry}
+                    disabled={!registryEnabled || registryLoading}
+                  >
+                    <RefreshCwIcon className={registryLoading ? "animate-spin" : ""} /> 刷新
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                {registryEnabled === false ? (
+                  <div className="text-muted-foreground rounded-md border border-dashed p-4 text-sm">
+                    Agent 工具注册表当前未开启（默认关闭）。请前往 <SettingsLink /> 开启「Agent 工具注册表与动态
+                    PATH」后刷新本页。
+                  </div>
+                ) : registryEnabled === null ||
+                  (registryLoading && registry.length === 0 && paths.length === 0) ? (
+                  <p className="text-muted-foreground text-sm">加载中…</p>
+                ) : registryError ? (
+                  <div className="border-destructive/40 bg-destructive/5 rounded-md border p-3 text-xs">
+                    <p className="text-destructive">读取 Agent 工具注册表失败：{registryError}</p>
+                    <Button size="sm" variant="outline" className="mt-2" onClick={loadRegistry}>
+                      重试
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    {(() => {
+                      const pinned = Object.entries(registryOverrides)
+                        .filter(([, on]) => on)
+                        .map(([k]) => ENV_OVERRIDE_LABELS[k] ?? k);
+                      return pinned.length > 0 ? (
+                        <p className="text-muted-foreground text-xs">
+                          以下相关设置由环境变量覆盖并锁定：{pinned.join("、")}
+                        </p>
+                      ) : null;
+                    })()}
+
+                    <div className="border-amber-500/40 bg-amber-500/10 text-muted-foreground rounded-md border px-3 py-2 text-xs">
+                      安全提示：注册工具的命令、参数与动态 PATH 会注入 Agent 的运行环境，请定期核对并删除不再需要的条目；环境变量值由后端脱敏，页面不会显示明文。
+                    </div>
+
+                    <div className="grid gap-2">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-medium">已注册工具（{registry.length}）</h3>
+                        <span className="text-muted-foreground text-xs">
+                          命令与参数随注册信息由 Agent 或管理员写入；环境变量不回传明文
+                        </span>
+                      </div>
+                      {registry.length === 0 ? (
+                        <p className="text-muted-foreground text-sm">
+                          注册表中暂无工具。若刚开启开关仍为空，请确认 Agent 运行期间是否调用过工具注册/执行类工具，或到{" "}
+                          <SettingsLink /> 检查总开关。
+                        </p>
+                      ) : (
+                        registry.map((t) => (
+                          <div key={t.id} className="grid gap-2 rounded-md border p-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-sm font-medium">{t.name}</span>
+                              <Badge variant="outline">{scopeLabel(t.scope)}</Badge>
+                              <Badge variant={registryStatusVariant(t.status)}>
+                                {registryStatusLabel(t.status)}
+                              </Badge>
+                              {t.enabled === false && <Badge variant="secondary">已停用</Badge>}
+                              {t.source && (
+                                <span className="text-muted-foreground text-xs">来源：{t.source}</span>
+                              )}
+                              {t.version && (
+                                <span className="text-muted-foreground text-xs">版本：{t.version}</span>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-destructive ml-auto"
+                                disabled={deletingKey === `tool:${t.id}`}
+                                onClick={() => setPendingDelete({ kind: "tool", id: t.id, label: t.name })}
+                              >
+                                <Trash2Icon /> 删除
+                              </Button>
+                            </div>
+                            <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
+                              <span className="break-all">
+                                命令：{[t.command, ...(t.args ?? [])].filter(Boolean).join(" ") || "—"}
+                              </span>
+                              {t.project_id && <span>任务：{t.project_id}</span>}
+                              {t.conversation_id && <span>会话：{t.conversation_id}</span>}
+                              {Number(t.shared_asset_id) > 0 && (
+                                <span>
+                                  共享资产：#{t.shared_asset_id}
+                                  {Number(t.shared_version) > 0 ? ` · 版本 ${t.shared_version}` : ""}
+                                </span>
+                              )}
+                            </div>
+                            {t.env && Object.keys(t.env).length > 0 ? (
+                              <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px]">
+                                <span>环境变量（已脱敏）：</span>
+                                {Object.entries(t.env).map(([k, v]) => (
+                                  <span key={k} className="bg-muted rounded px-1.5 py-0.5">
+                                    {k}={v}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : t.env_keys && t.env_keys.length > 0 ? (
+                              <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px]">
+                                <span>环境变量（已脱敏）：</span>
+                                {t.env_keys.map((k) => (
+                                  <span key={k} className="bg-muted rounded px-1.5 py-0.5">
+                                    {k}=***
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                            {t.health_check && t.health_check.length > 0 && (
+                              <div className="text-muted-foreground font-mono text-[11px]">
+                                健康检查：{t.health_check.join(" / ")}
+                              </div>
+                            )}
+                            {t.last_error && (
+                              <p className="text-destructive text-xs">最近错误：{t.last_error}</p>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="grid gap-2 border-t pt-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-medium">动态 PATH（{paths.length}）</h3>
+                        <span className="text-muted-foreground text-xs">
+                          仅接受存在的绝对目录；删除后对之后启动的 Agent 生效
+                        </span>
+                      </div>
+                      {paths.length === 0 ? (
+                        <p className="text-muted-foreground text-sm">
+                          暂无动态 PATH 条目。Agent 可通过注册表相关工具添加目录，也可在「系统配置 →
+                          工具与扩展」中设置额外 PATH 目录。
+                        </p>
+                      ) : (
+                        paths.map((p) => (
+                          <div key={p.id} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
+                            <Badge variant="outline">{scopeLabel(p.scope)}</Badge>
+                            <span className="min-w-0 flex-1 break-all font-mono text-xs">{p.path}</span>
+                            {p.project_id && (
+                              <span className="text-muted-foreground text-xs">任务：{p.project_id}</span>
+                            )}
+                            {p.conversation_id && (
+                              <span className="text-muted-foreground text-xs">会话：{p.conversation_id}</span>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-destructive"
+                              disabled={deletingKey === `path:${p.id}`}
+                              onClick={() => setPendingDelete({ kind: "path", id: p.id, label: p.path })}
+                            >
+                              <Trash2Icon /> 删除
+                            </Button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
       </Tabs>
 
       <Sheet open={!!selected} onOpenChange={(o) => !o && setSelectedKey(null)}>
@@ -515,6 +968,47 @@ export default function ToolsPage() {
           reload();
         }}
       />
+
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(o) => {
+          if (!o && !deletingKey) setPendingDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              删除{pendingDelete?.kind === "path" ? "动态 PATH 条目" : "注册工具"}？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete?.kind === "path" ? (
+                <>
+                  将移除 PATH 条目 <span className="font-mono">{pendingDelete?.label}</span>
+                  。已启动的 Agent 不受影响，之后启动的 Agent 将不再注入该目录。此操作不可撤销。
+                </>
+              ) : (
+                <>
+                  将删除注册工具 <span className="font-mono">{pendingDelete?.label}</span>
+                  （ID #{pendingDelete?.id}）。删除后 Agent 将无法再通过注册表发现或运行它；共享资产不会被删除。此操作不可撤销。
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!deletingKey}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={!!deletingKey}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDeleteRegistry();
+              }}
+            >
+              {deletingKey ? "删除中…" : "确认删除"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

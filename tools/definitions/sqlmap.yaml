@@ -1,0 +1,157 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "sqlmap"
+command: "sqlmap"
+args: ["--batch"]
+enabled: true
+timeout_seconds: 900
+short_description: "SQL injection detection and exploitation with sqlmap in non-interactive batch mode."
+description: |
+  Run sqlmap against an authorized target. `--batch` is always applied so the
+  process never blocks waiting for interactive answers.
+
+  Notes:
+  - Provide the request surface with `target` (-u), plus optional `data`
+    (--data), `cookie`, `header` (-H), and `method`.
+  - Tune detection with `level` (1-5), `risk` (1-3), `dbms`, `technique`
+    (BEUSTQ), `test_parameter` (-p), and `tamper`.
+  - Enumeration switches are separate booleans: `current_db`, `dbs`, `tables`,
+    `dump`. Example: target + `dbs=true` lists databases.
+  - `additional_args` is tokenized into argv entries (for example
+    "-D app -T users") and is never evaluated by a shell.
+  - Only test systems you are explicitly authorized to assess; SQL injection
+    testing can modify or overload the target.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Target URL including parameters, passed to -u. Example: http://10.0.0.5/item.php?id=1."
+    required: true
+    flag: "-u"
+    format: "flag"
+  - name: "data"
+    type: "string"
+    description: "POST body data string (--data), e.g. id=1&name=test."
+    required: false
+    flag: "--data"
+    format: "flag"
+  - name: "cookie"
+    type: "string"
+    description: "Cookie header value (--cookie)."
+    required: false
+    flag: "--cookie"
+    format: "flag"
+  - name: "header"
+    type: "string"
+    description: "One extra request header (-H), e.g. X-Forwarded-For: 127.0.0.1."
+    required: false
+    flag: "-H"
+    format: "flag"
+  - name: "method"
+    type: "string"
+    description: "Force the HTTP method (--method): GET, POST, PUT, DELETE, or PATCH."
+    required: false
+    flag: "--method"
+    format: "flag"
+    options: ["GET", "POST", "PUT", "DELETE", "PATCH"]
+  - name: "test_parameter"
+    type: "string"
+    description: "Parameter(s) to test (-p), e.g. id or id,name."
+    required: false
+    flag: "-p"
+    format: "flag"
+  - name: "level"
+    type: "int"
+    description: "Detection level 1-5 (--level); higher tests more payloads."
+    required: false
+    flag: "--level"
+    format: "flag"
+  - name: "risk"
+    type: "int"
+    description: "Risk level 1-3 (--risk); 3 includes heavy time-based tests."
+    required: false
+    flag: "--risk"
+    format: "flag"
+  - name: "dbms"
+    type: "string"
+    description: "Force the back-end DBMS (--dbms), e.g. mysql or postgresql."
+    required: false
+    flag: "--dbms"
+    format: "flag"
+  - name: "technique"
+    type: "string"
+    description: "Injection techniques (--technique), e.g. BEUSTQ (default) or U."
+    required: false
+    flag: "--technique"
+    format: "flag"
+  - name: "tamper"
+    type: "string"
+    description: "Tamper script(s) (--tamper), comma-separated, e.g. space2comment."
+    required: false
+    flag: "--tamper"
+    format: "flag"
+  - name: "current_db"
+    type: "bool"
+    description: "Request the current database name (--current-db). Defaults to false."
+    required: false
+    flag: "--current-db"
+    format: "flag"
+    default: false
+  - name: "dbs"
+    type: "bool"
+    description: "Enumerate database names (--dbs). Defaults to false."
+    required: false
+    flag: "--dbs"
+    format: "flag"
+    default: false
+  - name: "tables"
+    type: "bool"
+    description: "Enumerate tables (--tables); combine with -D via additional_args. Defaults to false."
+    required: false
+    flag: "--tables"
+    format: "flag"
+    default: false
+  - name: "dump"
+    type: "bool"
+    description: "Dump table entries (--dump); combine with -D/-T/-C via additional_args. Defaults to false."
+    required: false
+    flag: "--dump"
+    format: "flag"
+    default: false
+  - name: "threads"
+    type: "int"
+    description: "Maximum concurrent HTTP requests (--threads)."
+    required: false
+    flag: "--threads"
+    format: "flag"
+  - name: "timeout"
+    type: "int"
+    description: "Per-request connect timeout in seconds (--timeout)."
+    required: false
+    flag: "--timeout"
+    format: "flag"
+  - name: "random_agent"
+    type: "bool"
+    description: "Use a random User-Agent (--random-agent). Defaults to false."
+    required: false
+    flag: "--random-agent"
+    format: "flag"
+    default: false
+  - name: "proxy"
+    type: "string"
+    description: "HTTP proxy URL (--proxy), e.g. http://127.0.0.1:8080."
+    required: false
+    flag: "--proxy"
+    format: "flag"
+  - name: "flush_session"
+    type: "bool"
+    description: "Discard stored session data for the target (--flush-session). Defaults to false."
+    required: false
+    flag: "--flush-session"
+    format: "flag"
+    default: false
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra sqlmap flags tokenized into argv entries, for example
+      "-D app -T users -C password --dump". Never evaluated by a shell.
+    required: false
+    format: "positional"

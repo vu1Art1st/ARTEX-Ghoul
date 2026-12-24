@@ -30,6 +30,8 @@ import { McpServerCard } from "./_components/mcp-server-card";
 import { SandboxCard } from "./_components/sandbox-card";
 import { UpdateCard } from "./_components/update-card";
 import { BasicAuthCard } from "./_components/basic-auth-card";
+import { ToolsExtCard } from "./_components/tools-ext-card";
+import { WebShellCard } from "./_components/webshell-card";
 
 export default function SystemSettingsPage() {
   const [trafficCapture, setTrafficCapture] = React.useState(false);
@@ -477,6 +479,8 @@ export default function SystemSettingsPage() {
         <McpServerCard />
         <SandboxCard />
         <BackupCard />
+        <ToolsExtCard />
+        <WebShellCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>

@@ -532,7 +532,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		displayRunDir = sandbox.HostToContainerPath(sbHostRoot, runDir)
 		displayDataDir = sandbox.ContainerWorkDir
 	} else {
-		base, tmpDir, bashEnv = isolateRunTools(base, taskRoot, "i"+strconv.FormatInt(intent.ID, 10), RuntimeEnv(w.workDir, runProxyAddr, runProxyCACert))
+		base, tmpDir, bashEnv = isolateRunTools(base, taskRoot, "i"+strconv.FormatInt(intent.ID, 10), RuntimeEnv(w.workDir, runProxyAddr, runProxyCACert, ToolPathsFor(ctx)...))
 	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)

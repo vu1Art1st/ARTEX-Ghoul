@@ -1432,6 +1432,30 @@ export interface Settings {
   notify_enabled?: boolean; // 推送总开关，默认开；用于维护期一键止血
   notify_public_base_url?: string; // 漏洞详情回链的外部访问地址；空=消息不带回链
   notify_digest_interval_min?: number; // 汇总模式周期（分钟），默认 30
+  // ---- 工具扩展 / WebShell 与隧道（可由环境变量覆盖并锁定）----
+  yaml_tools_enabled?: "off" | "on" | "reviewed"; // YAML 本地工具模式
+  yaml_tools_dir?: string; // YAML 定义目录，空=默认目录
+  tools_path_extra?: string; // 额外注入 Agent PATH 的目录（按分隔符拆分）
+  agent_tool_registry_enabled?: boolean; // Agent 工具注册表与动态 PATH 总开关
+  tool_catalog_enabled?: boolean; // Tool Catalog 只读状态/校验/安装
+  tool_catalog_source_build_enabled?: boolean; // 允许源码构建兜底（默认关）
+  tool_catalog_agent_install_enabled?: boolean; // 允许 Agent 触发 Catalog 安装（默认关）
+  mcp_max_concurrent_per_server?: number; // 单个 MCP 服务并发上限，0=不限
+  mcp_max_concurrent_total?: number; // MCP 全局并发上限，0=不限
+  mcp_structured_content_enabled?: boolean; // 透传 MCP structuredContent（默认关）
+  webshell_enabled?: boolean; // WebShell 扩展（Godzilla 桥/会话/Payload）总门
+  godzilla_enabled?: boolean; // Godzilla 会话驱动
+  godzilla_jar?: string; // gsl5.jar 路径，空=自动查找
+  godzilla_tls_verify?: boolean; // Godzilla 连接校验 TLS 证书
+  godzilla_timeout?: number; // Godzilla 请求超时（秒）
+  jdk17_dir?: string; // JDK17 目录，空=自动查找
+  payload_factory_enabled?: boolean; // Payload Factory
+  payload_plaintext_secrets?: boolean; // Payload 配置中明文回显密钥（默认关）
+  tunnel_allow_proxy?: boolean; // 允许隧道经代理（默认关）
+  suo5_path?: string; // suo5 可执行文件路径
+  suo5_payloads_dir?: string; // suo5 模板目录
+  // 被显式环境变量固定的设置项（键=设置名）；对应控件应禁用并提示。
+  sophon_env_overrides?: Record<string, boolean>;
 }
 
 export interface ProxyPoolEntry {
@@ -1682,6 +1706,134 @@ export interface MCPServer {
   insecure?: boolean; // http: skip TLS cert verification (self-signed servers)
   tool_allowlist?: string[]; // Ghoul-side allowlist applied after MCP tools/list
   tools?: string[]; // mcp_tools_cache (names only, for the count)
+  status?: string; // 最近一次连接/发现状态（如 connected / error / unknown）
+  last_error?: string; // 最近一次失败原因
+  tool_count?: number; // 最近一次发现的工具数
+}
+
+// MCP 按工具启停设置。未设置=启用。
+export interface McpToolSetting {
+  server_name: string;
+  tool_name: string;
+  enabled: boolean;
+  updated_at?: string;
+}
+
+export interface McpTestResult {
+  ok: boolean;
+  status?: string;
+  last_error?: string;
+  tool_count?: number;
+  tools?: Array<{ name: string; description?: string }>;
+}
+
+export interface McpInventoryTool {
+  name: string;
+  source?: string;
+  description?: string;
+  server?: string;
+  deferred?: boolean;
+  enabled?: boolean;
+}
+
+export interface McpInventoryServer {
+  name: string;
+  status?: string;
+  tool_count?: number;
+  last_error?: string;
+}
+
+export interface McpInventory {
+  tools: McpInventoryTool[];
+  servers?: McpInventoryServer[];
+}
+
+// ---- Tool Catalog ----
+export interface CatalogItem {
+  name: string;
+  version: string;
+  description: string;
+  license?: string;
+  architecture: string;
+  source: string;
+  installable: boolean;
+  installed: boolean;
+  installedVersion?: string;
+  executable: string; // 可执行入口的绝对路径；空=无可用入口（如数据型 JAR 或未安装）
+  toolDefinitionExists?: boolean; // 可选：后端可能不返回
+  state: string;
+  detail?: string;
+  sha256?: string;
+}
+
+export interface ToolCatalogResponse {
+  items: CatalogItem[];
+  sourceBuildEnabled: boolean;
+  agentInstallEnabled: boolean;
+}
+
+// ---- Agent 工具注册表 / 动态 PATH / YAML 工具 ----
+export type AgentToolScope = "session" | "project" | "global";
+
+export interface AgentTool {
+  id: number;
+  scope: AgentToolScope | string;
+  owner_user_id?: string;
+  conversation_id?: string;
+  project_id?: string; // 任务作用域关联的任务 ID（字符串）
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>; // 后端脱敏：值以 *** 回显
+  env_keys?: string[]; // 环境变量名列表（值不回传）
+  version?: string;
+  source?: string;
+  health_check?: string[];
+  enabled?: boolean;
+  status?: string;
+  last_error?: string;
+  shared_asset_id?: number | string;
+  shared_version?: number | string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AgentToolPath {
+  id: number;
+  scope: AgentToolScope | string;
+  owner_user_id?: string;
+  conversation_id?: string;
+  project_id?: string;
+  path: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ToolRegistryResponse {
+  tools: AgentTool[];
+  paths: AgentToolPath[];
+  // 被环境变量覆盖的相关设置项（键=设置名）。
+  env_overrides?: Record<string, boolean>;
+}
+
+export interface YamlToolCheck {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface YamlTool {
+  name: string;
+  description: string;
+  enabled: boolean;
+  checks?: YamlToolCheck[];
+  error?: string;
+}
+
+export interface YamlToolsResponse {
+  items: YamlTool[];
+  mode?: string;
+  dir?: string;
 }
 
 export interface MCPTool {

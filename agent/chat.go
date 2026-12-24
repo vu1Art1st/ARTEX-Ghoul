@@ -148,7 +148,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		displayWorkDir = sandbox.ContainerWorkDir
 		displayDataDir = sandbox.ContainerWorkDir
 	} else {
-		base, tmpDir, bashEnv = isolateRunTools(guardedDefaultTools(), sessionWorkDir, "", RuntimeEnv(c.workDir, c.proxyAddr, c.proxyCACert))
+		base, tmpDir, bashEnv = isolateRunTools(guardedDefaultTools(), sessionWorkDir, "", RuntimeEnv(c.workDir, c.proxyAddr, c.proxyCACert, ToolPathsFor(ctx)...))
 	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, WorkDir: sessionWorkDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)

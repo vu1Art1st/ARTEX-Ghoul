@@ -7,16 +7,24 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/envcompat"
+	"github.com/Autumn-27/artex/localtools"
+	"github.com/Autumn-27/artex/toolcatalog"
 	"github.com/Autumn-27/artex/tools"
 )
 
@@ -166,6 +174,159 @@ func runDoctor(args []string) int {
 		}
 	}
 
+	// 5b. suo5 payload 模板文件（清单带 files 的目录条目）:存在性 + sha256
+	{
+		var notes []string
+		filesChecked := 0
+		for _, r := range results {
+			if len(r.Entry.Files) == 0 {
+				continue
+			}
+			bad := 0
+			for name, want := range r.Entry.Files {
+				filesChecked++
+				p := filepath.Join(r.Path, filepath.FromSlash(name))
+				info, err := os.Stat(p)
+				if err != nil || info.IsDir() {
+					bad++
+					continue
+				}
+				if want = strings.ToLower(strings.TrimSpace(want)); want != "" {
+					if sum, err := doctorFileSHA256(p); err != nil || sum != want {
+						bad++
+					}
+				}
+			}
+			if bad == 0 {
+				notes = append(notes, fmt.Sprintf("%s 完整(%d 文件)", r.Entry.Name, len(r.Entry.Files)))
+			} else {
+				notes = append(notes, fmt.Sprintf("%s 有 %d/%d 个文件缺失或哈希不符", r.Entry.Name, bad, len(r.Entry.Files)))
+			}
+		}
+		switch {
+		case filesChecked == 0:
+			// 旧清单没有 files 字段：不增加噪音
+		case strings.Contains(strings.Join(notes, ";"), "缺失或哈希不符"):
+			check(docWarn, "suo5 模板", strings.Join(notes, "; ")+"（可从 packaging/suo5-payloads 复制到 "+filepath.Join(*dataDir, "tools", "suo5-payloads")+"）")
+		default:
+			check(docOK, "suo5 模板", strings.Join(notes, "; "))
+		}
+	}
+
+	// 5c. Godzilla 桥运行物料：gsl5.jar + JDK17
+	{
+		jarPath, jarSrc := doctorFirstFile([]string{
+			envcompat.Get("GHOUL_GODZILLA_JAR", "ARTEX_GODZILLA_JAR"),
+			filepath.Join(*dataDir, "tools", "godzilla", "gsl5.jar"),
+			filepath.Join(*dataDir, "tools", "gsl5.jar"),
+			filepath.Join(config.BaseDir(), "packaging", "godzilla", "gsl5.jar"),
+		})
+		if jarPath == "" {
+			check(docWarn, "Godzilla JAR", "未找到 gsl5.jar（Godzilla 桥/Payload Factory Godzilla 家族不可用；可设置 GHOUL_GODZILLA_JAR 或在页面指定）")
+		} else {
+			sum, err := doctorFileSHA256(jarPath)
+			switch {
+			case err != nil:
+				check(docWarn, "Godzilla JAR", "读取失败: "+err.Error())
+			case strings.EqualFold(sum, doctorGodzillaJarSHA256):
+				check(docOK, "Godzilla JAR", fmt.Sprintf("%s (3.1.9.2 sha256 一致%s)", jarPath, jarSrc))
+			default:
+				check(docWarn, "Godzilla JAR", fmt.Sprintf("%s 存在但 sha256=%s 非钉版 3.1.9.2（若为自备 jar 请确认来源/许可）", jarPath, sum))
+			}
+		}
+		java, javac := "", ""
+		for _, dir := range []string{envcompat.Get("GHOUL_JDK17_DIR", "ARTEX_JDK17_DIR"), envcompat.Get("GHOUL_JAVA_HOME", "ARTEX_JAVA_HOME"), filepath.Join(*dataDir, "tools", "jdk17")} {
+			if strings.TrimSpace(dir) == "" {
+				continue
+			}
+			if j := filepath.Join(dir, "bin", "java"); doctorExecutable(j) {
+				java = j
+			}
+			if c := filepath.Join(dir, "bin", "javac"); doctorExecutable(c) {
+				javac = c
+			}
+			if java != "" && javac != "" {
+				break
+			}
+		}
+		if java == "" || javac == "" {
+			java, _ = exec.LookPath("java")
+			javac, _ = exec.LookPath("javac")
+		}
+		switch {
+		case java != "" && javac != "":
+			check(docOK, "JDK17 (Godzilla 桥)", fmt.Sprintf("java=%s javac=%s", java, javac))
+		case java != "":
+			check(docWarn, "JDK17 (Godzilla 桥)", "只有 java 没有 javac——无法编译自写桥 helper；请运行 scripts/install-jdk17.sh 或设置 GHOUL_JDK17_DIR")
+		default:
+			check(docWarn, "JDK17 (Godzilla 桥)", "未找到 java/javac——Godzilla 桥不可用；请运行 scripts/install-jdk17.sh（离线 Temurin 17）")
+		}
+	}
+
+	// 5d. Tool Catalog（manifest 可读 + 已安装状态汇总；只读）
+	{
+		catalogDir := strings.TrimSpace(envcompat.Get("GHOUL_TOOL_CATALOG_DIR", "ARTEX_TOOL_CATALOG_DIR"))
+		if catalogDir == "" {
+			catalogDir = filepath.Join(config.BaseDir(), "packaging", "tool-catalog")
+		}
+		if info, err := os.Stat(catalogDir); err != nil || !info.IsDir() {
+			check(docWarn, "Tool Catalog", fmt.Sprintf("manifest 目录不存在: %s（可设置 GHOUL_TOOL_CATALOG_DIR；不影响自行下载工具）", catalogDir))
+		} else {
+			cat := toolcatalog.New(toolcatalog.Options{
+				CatalogDir:  catalogDir,
+				InstallRoot: filepath.Join(*dataDir, "tools"),
+				StateDir:    filepath.Join(*dataDir, ".catalog"),
+				CacheDir:    filepath.Join(*dataDir, "tool-catalog-cache"),
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			items, err := cat.List(ctx)
+			cancel()
+			if err != nil {
+				check(docWarn, "Tool Catalog", "manifest 读取失败: "+err.Error())
+			} else {
+				installed := []string{}
+				for _, it := range items {
+					if it.Installed {
+						installed = append(installed, it.Name)
+					}
+				}
+				note := fmt.Sprintf("%d 个 manifest，已安装 %d 个（%s）", len(items), len(installed), strings.Join(installed, ", "))
+				if len(installed) == 0 {
+					note += "——按需在 hostenv 页安装/校验"
+				}
+				check(docOK, "Tool Catalog", note)
+			}
+		}
+	}
+
+	// 5e. YAML 工具定义（首启需 GHOUL_TOOLS_DIR 指向定义目录；缺工具二进制仅提示）
+	{
+		yamlDir := strings.TrimSpace(envcompat.Get("GHOUL_TOOLS_DIR", "ARTEX_TOOLS_DIR"))
+		if yamlDir == "" {
+			candidate := filepath.Join(config.BaseDir(), "tools", "definitions")
+			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+				yamlDir = candidate
+			}
+		}
+		switch {
+		case yamlDir == "":
+			check(docSkip, "YAML 工具", "未设置 GHOUL_TOOLS_DIR（YAML 工具默认关闭；启用时指向 tools/definitions）")
+		default:
+			defs, err := localtools.LoadDir(yamlDir)
+			if err != nil {
+				check(docWarn, "YAML 工具", "定义加载失败: "+err.Error())
+			} else {
+				enabled := 0
+				for _, d := range defs {
+					if d.Enabled {
+						enabled++
+					}
+				}
+				check(docOK, "YAML 工具", fmt.Sprintf("%s 下 %d 个定义（启用 %d；依赖缺失会在首次调用/自检提示）", yamlDir, len(defs), enabled))
+			}
+		}
+	}
+
 	// 6. 门控状态：监听地址非 loopback 时 ARTEX_GATE 是否生效（与 server.NewGate 同规则）
 	{
 		gateEnv := strings.ToLower(strings.TrimSpace(envcompat.Get("GHOUL_GATE", "ARTEX_GATE")))
@@ -221,6 +382,39 @@ func runDoctor(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+const doctorGodzillaJarSHA256 = "b071004c6f6df0f294bac799f95ed72e15cfe3ce72200c3dafde3827d952cf31"
+
+func doctorFirstFile(candidates []string) (string, string) {
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c, ""
+		}
+	}
+	return "", ""
+}
+
+func doctorExecutable(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
+}
+
+func doctorFileSHA256(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // doctorToolNote 渲染单个工具的自检片段（doctor 报告用）。

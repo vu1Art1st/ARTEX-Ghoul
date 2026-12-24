@@ -1,0 +1,19 @@
+name: chisel
+version: 1.13.1
+description: "反向 TCP 隧道工具：目标可出网时建立反向 SOCKS5 或单端口转发（上游 jpillora/chisel）。"
+license: MIT
+verify_args:
+  - "--version"
+artifacts:
+  linux-amd64:
+    url: https://github.com/jpillora/chisel/releases/download/v1.13.1/chisel_1.13.1_linux_amd64.gz
+    sha256: 7bf37f8e577d702eecf8c479d56a8aef14f75a34e46d0c91f5072dca47be4c61
+    destination: chisel
+    mode: "0755"
+    archive: gz
+  linux-arm64:
+    url: https://github.com/jpillora/chisel/releases/download/v1.13.1/chisel_1.13.1_linux_arm64.gz
+    sha256: 6b820301588e7ba20929d9305a687cd8a960ba6fd087dcdf4c9616d2c995bc6b
+    destination: chisel
+    mode: "0755"
+    archive: gz

@@ -46,6 +46,16 @@ const legacyPlannerWorkerGuidance = "；不要改写命令、替换网络工具�
 // plannerWorkerGuidance 统一追加的处置指引：旧指引 + 查资料通道（web_search/WebFetch）。
 const plannerWorkerGuidance = legacyPlannerWorkerGuidance + "；查询公开资料请改用 web_search/WebFetch，不要用 Bash curl/wget"
 
+// B6 名称对齐：旧规则只匹配 mcp__* 且把不存在的 godzilla/shell_test 当工具名举例；
+// 现同时拦截实际工具 webshell_godzilla / register_session，并保留 MCP 通道拦截。
+const (
+	legacyPlannerMCPRuleName = "planner 工具拦截：MCP WebShell/远程命令"
+	plannerMCPRuleName       = "planner 工具拦截：WebShell/远程命令"
+	legacyPlannerMCPPattern  = `(?i)^mcp__((godzilla|antsword|behinder|rebeyond|webshell|shell)__|[^_]+__.*(webshell|shell_create|shell_add|shell_test|shell_exec|shell_connect|shell_list|cmd_exec|exec_cmd|execute_command|run_command|remote_exec|terminal_exec))`
+	plannerMCPPattern        = `(?i)^(?:webshell_godzilla|register_session)$|^mcp__((godzilla|antsword|behinder|rebeyond|webshell|shell)__|[^_]+__.*(webshell|shell_create|shell_add|shell_test|shell_exec|shell_connect|shell_list|cmd_exec|exec_cmd|execute_command|run_command|remote_exec|terminal_exec))`
+	plannerMCPMessage        = "不允许 planner 直接调用 webshell_godzilla / register_session，或通过 MCP 工具对目标执行 WebShell 命令或远程命令" + plannerWorkerGuidance
+)
+
 // plannerInterceptSeeds 即原 10 条代码规则的正则化（parse_error 与
 // windows_unsupported 无正则等价物，见文件头说明）。priority=1000 高于普通
 // 用户规则（默认 0，审核确认卡 100），保持「planner 内置规则先行」的判定顺序。
@@ -94,10 +104,10 @@ var plannerInterceptSeeds = []plannerInterceptSeedRule{
 		message: "planner 不允许以变量/替换结果作为命令名（动态命令）" + plannerWorkerGuidance,
 	},
 	{
-		name:        "planner 工具拦截：MCP WebShell/远程命令",
+		name:        plannerMCPRuleName,
 		matchTarget: "tool_name",
-		pattern:     `(?i)^mcp__((godzilla|antsword|behinder|rebeyond|webshell|shell)__|[^_]+__.*(webshell|shell_create|shell_add|shell_test|shell_exec|shell_connect|shell_list|cmd_exec|exec_cmd|execute_command|run_command|remote_exec|terminal_exec))`,
-		message:     "不允许 planner 通过 MCP 工具对目标执行 WebShell 命令或远程命令" + plannerWorkerGuidance,
+		pattern:     plannerMCPPattern,
+		message:     plannerMCPMessage,
 	},
 }
 
@@ -149,6 +159,33 @@ func (s *Server) seedPlannerInterceptRules() {
 		}
 		existing[idx] = updated
 		log.Printf("[planner-seed] 旧规则迁移：%s → %s（标签 %s）", r.Name, updated.Name, plannerInterceptTag)
+	}
+	// ②b B6 名称对齐：旧「MCP WebShell/远程命令」规则迁到新名称，内置旧正则/文案
+	// 升级为同时拦截 webshell_godzilla / register_session；用户改过正则/文案的行保留
+	// 原内容只改名（新名称已存在则跳过，幂等）。
+	haveName := make(map[string]bool, len(existing))
+	for _, r := range existing {
+		haveName[r.Name] = true
+	}
+	for idx, r := range existing {
+		if r.Name != legacyPlannerMCPRuleName || haveName[plannerMCPRuleName] {
+			continue
+		}
+		newPattern, newMessage := r.Pattern, r.Message
+		if strings.TrimSpace(r.Pattern) == legacyPlannerMCPPattern {
+			newPattern = plannerMCPPattern
+			newMessage = plannerMCPMessage
+		}
+		updated, uerr := pg.UpdateInterceptRuleWithMeta(r.ID, plannerMCPRuleName, r.MatchTarget, r.MatchType,
+			newPattern, r.Action, newMessage, r.Priority, r.Enabled,
+			r.TimeoutEnabled, r.TimeoutSeconds, r.TimeoutAction, r.Tags, r.Agents)
+		if uerr != nil {
+			log.Printf("[planner-seed] 规则名称对齐失败 %s: %v", r.Name, uerr)
+			continue
+		}
+		existing[idx] = updated
+		haveName[plannerMCPRuleName] = true
+		log.Printf("[planner-seed] 规则名称对齐：%s → %s", legacyPlannerMCPRuleName, plannerMCPRuleName)
 	}
 	// ③ deny 文案升级：消息仍以旧统一指引结尾（=未被用户改过结尾）的 planner
 	// 种子行，替换为含查资料通道的新指引；用户自定义过结尾的消息不动。

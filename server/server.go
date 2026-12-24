@@ -354,6 +354,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 			return a.TaskTimeoutWrapupMaxTurns, true
 		}
+		mcpRuntimeHook = func() (int, int, bool) {
+			return s.mcpMaxConcurrentPerServer(), s.mcpMaxConcurrentTotal(), s.mcpStructuredContentEnabled()
+		}
+		// Sophon absorption B4: dynamic PATH provider (registry paths + tools dirs + extra).
+		agent.ToolPathProvider = func(ctx context.Context) []string { return s.agentToolSearchPaths(ctx) }
+		yamlToolPathProvider = func(ctx context.Context) []string { return s.agentToolSearchPaths(ctx) }
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
@@ -374,6 +380,24 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		// 存量 assets.auth 一次性回填为 asset_credentials 的 discovered 关系。
 		s.migrateLegacyAssetAuth()
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
+		s.seedAgentToolTools(ctx)  // Sophon B4: 注册表 5 工具 seed + 默认绑定（运行时按开关过滤）
+		if err := s.seedToolCatalogTools(ctx); err != nil { // Sophon B3: catalog 4 工具 seed + 绑定
+			log.Printf("[tool-catalog] seed 失败: %v", err)
+		}
+		toolCatalogStatusForProbe = func(ctx context.Context, name string) (map[string]any, bool) {
+			return s.toolCatalogProbeStatus(ctx, name)
+		}
+		toolCatalogPathLookup = func(ctx context.Context, name string) (string, bool) {
+			p := s.registeredToolPath(ctx, name)
+			return p, p != ""
+		}
+		s.wirePayloadArtifactHook()
+		s.wirePayloadGodzillaGenerator()
+		s.seedPayloadTools(ctx)
+		if err := s.seedYAMLTools(ctx); err != nil { // Sophon B2: YAML 工具 seed（关闭时 no-op；不覆盖已有行）
+			log.Printf("[yaml-tools] seed 失败: %v", err)
+		}
+		s.ensureYAMLInterceptTools() // 执行类 YAML 工具默认进入拦截规则体系（与 Bash 同链）
 		s.initStage(dataDir)       // F13 受管文件投递暂存;失败降级为关闭
 		s.initSessions()           // 期 1a 立足点会话:Registry + 启动恢复
 		s.seedSessionTools()
@@ -1278,12 +1302,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.pgDeleteCustomTool)
 	mux.HandleFunc("POST /api/settings/python/detect", s.pgDetectPython)
 	mux.HandleFunc("POST /api/tools/{key}/reset", s.pgResetTool)
+	s.registerAgentToolRoutes(mux) // Sophon B4: GET /api/tools/registry, DELETE /api/tools/registry/{id}
+	s.toolCatalogRoutes(mux)       // Sophon B3: /api/tools/catalog* (404 when disabled)
+	mux.HandleFunc("GET /api/tools/yaml", s.yamlToolsAPI) // Sophon B2: YAML 工具定义/自检只读视图
 	// MCP CRUD
 	mux.HandleFunc("GET /api/mcp", s.pgListMCP)
 	mux.HandleFunc("POST /api/mcp", s.pgSaveMCP)
 	mux.HandleFunc("DELETE /api/mcp/{id}", s.pgDeleteMCP)
 	mux.HandleFunc("GET /api/mcp/{id}/tools", s.pgMCPTools)
 	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.pgRefreshMCP)
+	// Sophon absorption B1: MCP runtime state, connection test, per-tool switches, inventory.
+	mux.HandleFunc("POST /api/mcp/{id}/test", s.mcpTestConnection)
+	mux.HandleFunc("GET /api/mcp/tools", s.pgMCPToolSettings)
+	mux.HandleFunc("PUT /api/mcp/tools", s.pgSaveMCPToolSettings)
+	mux.HandleFunc("GET /api/mcp/tool-inventory", s.mcpToolInventory)
 	// 资产同步 — ScopeSentry 数据源
 	mux.HandleFunc("GET /api/sync/scopesentry/status", s.syncSSStatus)
 	mux.HandleFunc("POST /api/sync/scopesentry/datasource", s.syncSSDatasource)
@@ -4417,7 +4449,7 @@ func (s *Server) settingsPayload() map[string]any {
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // 关闭时也回显一个合理默认值给 UI
 	}
-	return map[string]any{
+	out := map[string]any{
 		"traffic_capture":            s.m.TrafficEnabled(),
 		"traffic_retention_days":     trafficRetentionDays(s.m.pg),
 		"task_artifacts_enabled":     s.m.pg.GetBool(settingTaskArtifactsEnabled, false),
@@ -4474,6 +4506,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
 	}
+	for k, v := range s.sophonSettingsPayload() {
+		out[k] = v
+	}
+	return out
 }
 
 // notifyPublicBaseURL 读推送回链用的外部地址。
@@ -4575,7 +4611,21 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		AntipollEnabled          *bool   `json:"antipoll_enabled"`
 		TrafficRewriteEnabled    *bool   `json:"traffic_rewrite_enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	var sp sophonSettingsPatch
+	if err := json.Unmarshal(body, &sp); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.applySophonSettings(sp); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}

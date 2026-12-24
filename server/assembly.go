@@ -12,8 +12,10 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/mcphttp"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
+	normamcp "github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -26,6 +28,10 @@ import (
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
 func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.CoreTool, map[string][]string)) {
 	agent.ToolAugment = func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
+		if mcpRuntimeHook != nil {
+			mcphttp.StructuredContentHook = func() bool { _, _, v := currentMCPRuntime(); return v }
+			normamcp.StructuredContentHook = mcphttp.StructuredContentHook
+		}
 		a, err := pg.GetAgentByKey(agentKey)
 		if err != nil || a == nil {
 			return nil, agent.DeferredInfo{}, nil
@@ -96,6 +102,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
 					continue
 				}
+				ts = filterMCPToolsBySettings(ctx, pg, m.Name, ts)
+				ts = wrapMCPToolsWithLimit(m.Name, ts)
 				for _, t := range ts {
 					extra = append(extra, t)
 					allNames = append(allNames, t.Name())

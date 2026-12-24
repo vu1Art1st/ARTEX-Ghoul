@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Autumn-27/artex/config"
@@ -35,6 +36,22 @@ type Entry struct {
 	Path     string `json:"path"`     // 相对 data 目录的路径（文件或目录）
 	Env      string `json:"env"`      // 可选：覆盖路径的环境变量（如 ARTEX_SUO5_PATH)
 	Category string `json:"category"` // tunnel（隧道） | arsenal（军火库）
+
+	// Sophon absorption B5: additive provenance / per-arch artifacts / directory files.
+	// Older manifests that only carry name/version/sha256/path keep working unchanged.
+	Upstream  string                       `json:"upstream,omitempty"`
+	Commit    string                       `json:"commit,omitempty"`
+	License   string                       `json:"license,omitempty"`
+	Artifacts map[string]ManifestArtifact  `json:"artifacts,omitempty"`
+	Files     map[string]string            `json:"files,omitempty"`
+}
+
+// ManifestArtifact is one platform-specific downloadable artifact declared in the
+// tools manifest (e.g. suo5-linux-amd64 / suo5-linux-arm64).
+type ManifestArtifact struct {
+	URL    string `json:"url,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	Path   string `json:"path,omitempty"`
 }
 
 // Manifest 是 tools-manifest.json 的整体结构。
@@ -115,6 +132,11 @@ func CheckEntry(e Entry, dataDir string) CheckResult {
 		return r
 	}
 	want := strings.ToLower(strings.TrimSpace(e.SHA256))
+	// Per-arch artifacts (e.g. suo5 linux/amd64 + linux/arm64) override the legacy
+	// single sha256 so the check matches the binary actually installed for this host.
+	if a, ok := e.Artifacts[runtime.GOOS+"/"+runtime.GOARCH]; ok && strings.TrimSpace(a.SHA256) != "" {
+		want = strings.ToLower(strings.TrimSpace(a.SHA256))
+	}
 	if st.IsDir() || want == "" {
 		r.Status = StatusUnpinned
 		return r

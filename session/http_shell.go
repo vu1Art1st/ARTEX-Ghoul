@@ -182,6 +182,15 @@ type Secret struct {
 	// 加密马（phpenc/jspenc）专有：会话密钥（base64 32B）与锁存的加密模式。
 	Key     string `json:"key,omitempty"`
 	EncMode string `json:"enc_mode,omitempty"`
+	// Godzilla 官方协议桥（B6）专有：仅 godzilla_* 会话使用；既有 HTTP 马恢复
+	// 忽略这些字段，空值不落库（omitempty），传统 secret JSON 形态不变。
+	SecretKey string            `json:"secret_key,omitempty"`
+	Payload   string            `json:"payload,omitempty"`
+	Cryptor   string            `json:"cryptor,omitempty"`
+	Encoding  string            `json:"encoding,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Timeout   float64           `json:"timeout,omitempty"`
+	TLSVerify *bool             `json:"tls_verify,omitempty"`
 }
 
 // Secret 导出当前连接参数（探测后的完整指纹）。

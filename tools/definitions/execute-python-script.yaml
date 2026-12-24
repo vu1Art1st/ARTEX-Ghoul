@@ -1,0 +1,123 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "execute-python-script"
+command: "sh"
+args:
+  - "-c"
+  - |
+    set -eu
+
+    script="${1:-}"
+    env_name="${2:-default}"
+    shared="${GHOUL_SHARED_DIR:-}"
+    base_python="${GHOUL_PYTHON:-}"
+    uv="${GHOUL_UV:-}"
+
+    if [ -z "$script" ]; then
+      echo "execute-python-script: script content is required" >&2
+      exit 2
+    fi
+
+    pick_python() {
+      if [ -n "$base_python" ] && [ -x "$base_python" ]; then
+        printf '%s\n' "$base_python"
+        return 0
+      fi
+      if [ -n "$shared" ] && [ -x "$shared/python/venvs/default/bin/python" ]; then
+        printf '%s\n' "$shared/python/venvs/default/bin/python"
+        return 0
+      fi
+      sys_python="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+      if [ -n "$sys_python" ]; then
+        printf '%s\n' "$sys_python"
+        return 0
+      fi
+      return 1
+    }
+
+    if [ "$env_name" = "default" ] || [ -z "$env_name" ]; then
+      python="$(pick_python || true)"
+      if [ -z "$python" ]; then
+        echo "execute-python-script: no Python interpreter found; set GHOUL_PYTHON or install python3" >&2
+        exit 127
+      fi
+      exec "$python" -c "$script"
+    fi
+
+    case "$env_name" in
+      .|..|*[!A-Za-z0-9._-]*)
+        echo "execute-python-script: env_name may only contain letters, digits, dot, underscore, and hyphen" >&2
+        exit 2
+        ;;
+    esac
+
+    if [ -z "$shared" ]; then
+      echo "execute-python-script: GHOUL_SHARED_DIR is not set; cannot resolve env_name=$env_name" >&2
+      exit 2
+    fi
+
+    venv="$shared/python/venvs/$env_name"
+    python="$venv/bin/python"
+    if [ ! -x "$python" ]; then
+      mkdir -p "$shared/python/venvs"
+      base="$(pick_python || true)"
+      if [ -z "$uv" ]; then
+        uv="$(command -v uv 2>/dev/null || true)"
+      fi
+      if [ -n "$uv" ] && [ -x "$uv" ]; then
+        if [ -n "$base" ] && [ -x "$base" ]; then
+          "$uv" venv --python "$base" "$venv" >/dev/null
+        else
+          "$uv" venv "$venv" >/dev/null
+        fi
+      elif [ -n "$base" ] && [ -x "$base" ]; then
+        "$base" -m venv "$venv" >/dev/null
+      else
+        echo "execute-python-script: cannot create venv $env_name (need uv or a base Python)" >&2
+        exit 127
+      fi
+    fi
+    if [ ! -x "$python" ]; then
+      echo "execute-python-script: venv $env_name has no usable Python at $python" >&2
+      exit 2
+    fi
+    exec "$python" -c "$script"
+  - "_"
+enabled: true
+timeout_seconds: 900
+short_description: "Run Python code in the shared runtime or a named shared venv (approval required)."
+description: |
+  Execute Python source code with the shared Ghoul Python runtime instead of
+  a user-home virtualenv.
+
+  Runtime behavior:
+  - `script` is passed to the interpreter with `-c`; it is not written to disk
+    and is never interpreted by a shell.
+  - Default (`env_name` empty or `default`): uses `GHOUL_PYTHON` from the shared
+    runtime, then the shared default venv, then `python3`/`python` on PATH.
+  - Named `env_name` (letters, digits, dot, underscore, hyphen): maps to
+    `<shared_dir>/python/venvs/<env_name>`. If that venv does not exist yet it
+    is created with `uv venv` when available, otherwise `python -m venv`.
+  - Runs in the session workspace with HOME/TMPDIR redirected into it; output is
+    bounded and the process group is terminated at the timeout (900s).
+  - Approval semantics match the execution-class tools; no shell is involved
+    beyond the fixed launcher above.
+  - Use `install-python-package` first when third-party modules are missing.
+parameters:
+  - name: "script"
+    type: "string"
+    description: |
+      Python source code to execute. Multiple lines are supported.
+      Example: "import sys\nprint(sys.version)"
+    required: true
+    position: 0
+    format: "positional"
+  - name: "env_name"
+    type: "string"
+    description: |
+      Shared virtualenv name. Empty or `default` selects the shared default
+      runtime; any other name maps to `<shared_dir>/python/venvs/<env_name>`
+      and is created on demand when possible.
+    required: false
+    default: "default"
+    position: 1
+    format: "positional"

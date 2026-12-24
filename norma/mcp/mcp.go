@@ -18,6 +18,9 @@ import (
 )
 
 // ToolName builds the three-segment MCP tool name.
+// StructuredContentHook enables appending structuredContent to tool text when set.
+var StructuredContentHook func() bool
+
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
 
 // --- in-process server ---
@@ -234,7 +237,8 @@ func (c *Client) wrap(rt remoteTool) tool.CoreTool {
 					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"content"`
-				IsError bool `json:"isError"`
+				IsError           bool            `json:"isError"`
+				StructuredContent json.RawMessage `json:"structuredContent"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
 				return tool.Errorf("Error: bad MCP response: " + err.Error()), nil
@@ -242,6 +246,9 @@ func (c *Client) wrap(rt remoteTool) tool.CoreTool {
 			var text string
 			for _, blk := range res.Content {
 				text += blk.Text
+			}
+			if len(res.StructuredContent) > 0 && StructuredContentHook != nil && StructuredContentHook() {
+				text += "\n\n[structured_content]\n" + string(res.StructuredContent)
 			}
 			return tool.Result{Content: []llm.ContentBlock{llm.TextBlock(tool.Capture(tc, text))}, IsError: res.IsError}, nil
 		},

@@ -526,7 +526,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		displayWorkDir = sandbox.ContainerWorkDir
 		displayDataDir = sandbox.ContainerWorkDir
 	} else {
-		base, tmpDir, bashEnv = isolateRunTools(base, taskDir, "", RuntimeEnv(p.workDir, p.proxyAddr, p.proxyCACert))
+		base, tmpDir, bashEnv = isolateRunTools(base, taskDir, "", RuntimeEnv(p.workDir, p.proxyAddr, p.proxyCACert, ToolPathsFor(ctx)...))
 	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: taskDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)

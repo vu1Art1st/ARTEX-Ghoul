@@ -50,6 +50,10 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools = append(tools, s.c2Tools()...)
 	tools = append(tools, s.runtimeTools()...)
 	tools = append(tools, s.knowledgeTools()...)
+	tools = append(tools, s.agentToolTools()...)        // Sophon B4: Agent 工具注册表 5 工具（关闭时为空）
+	tools = append(tools, s.agentToolCatalogTools()...) // Sophon B3: tool_catalog_status/install/verify/ensure
+	tools = append(tools, s.agentPayloadTools()...)      // Sophon B7: payload_factory（webshell+payload 开关关闭时为空）
+	tools = append(tools, s.yamlTools()...)             // Sophon B2: YAML 本地工具（总开关 off 时为空）
 	if s.shared != nil {
 		tools = append(tools, agent.SharedTools(s.shared)...)
 	}

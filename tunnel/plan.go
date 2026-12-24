@@ -49,6 +49,20 @@ type Plan struct {
 	PayloadName string `json:"payload_name,omitempty"` // 目标侧随机文件名
 	PayloadPath string `json:"payload_path,omitempty"` // 目标侧完整落盘路径（webshell 同目录）
 	PayloadURL  string `json:"payload_url,omitempty"`  // suo5 -t 的目标 URL
+	// suo5 扩展参数（全部 omitempty，旧 deploy_params 没有这些键也能正常解析；
+	// 缺省值等价于 mode=auto/method=POST/timeout=5/retry=1）。这些字段只影响
+	// suo5 适配器，chisel 计划不会写入它们。
+	TimeoutSec       int               `json:"timeout,omitempty"`            // 请求超时秒数 1-300
+	Retry            int               `json:"retry,omitempty"`              // 请求重试次数 0-10（0 会被 omitempty 省略，缺省按 1 处理）
+	Mode             string            `json:"mode,omitempty"`               // auto | full | half | classic
+	Method           string            `json:"method,omitempty"`             // GET | POST
+	Headers          map[string]string `json:"headers,omitempty"`            // 结构化请求头（对象）
+	HeaderJSON       string            `json:"header_json,omitempty"`        // 原始请求头：单条 "Name: Value"、JSON 字符串/数组/对象
+	UA               string            `json:"ua,omitempty"`                 // User-Agent
+	NoGzip           bool              `json:"no_gzip,omitempty"`            // 禁用 gzip
+	NoBrowserHeaders bool              `json:"no_browser_headers,omitempty"` // 不发浏览器默认头
+	Debug            bool              `json:"debug,omitempty"`              // 调试输出
+	Proxy            string            `json:"proxy,omitempty"`              // 上游代理 URL（受页面开关门控）
 }
 
 // PlanOpts 是计划生成输入。端口分配所需的占用集合与绑定检查由调用方注入，

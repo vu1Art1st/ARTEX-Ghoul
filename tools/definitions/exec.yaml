@@ -1,0 +1,46 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "exec"
+command: "sh"
+args: ["-c"]
+enabled: true
+timeout_seconds: 180
+short_description: "Run a shell command in the session workspace (approval required)."
+description: |
+  Execute one shell command line through `sh -c` or `bash -c` inside the
+  current session workspace.
+
+  Runtime behavior:
+  - The `command` input is handed to the selected shell as a single `-c`
+    argument, so pipes, redirects, variables, and quoting work as usual.
+  - The working directory is always the session workspace. The `workdir`
+    input is accepted for compatibility and ignored, so a call cannot move
+    outside the workspace.
+  - Combined stdout/stderr is captured, bounded, and terminated at the timeout;
+    the whole process group is cleaned up afterwards.
+  - Approval semantics and the catastrophic-command safety floor match the
+    built-in Bash tool. Prefer Bash or dedicated tools when they fit better.
+  - No interactive stdin is attached; avoid commands that prompt for input.
+parameters:
+  - name: "command"
+    type: "string"
+    description: |
+      Shell command line to execute. Supports pipes, redirections, variable
+      expansion, and multi-step commands joined with `;` or `&&`.
+      Example: "ls -la" or "python3 --version".
+    required: true
+    position: 0
+    format: "positional"
+  - name: "shell"
+    type: "string"
+    description: |
+      Shell interpreter for this call: `sh` (default) or `bash`. Any other
+      value is rejected.
+    required: false
+    default: "sh"
+    options: ["sh", "bash"]
+  - name: "workdir"
+    type: "string"
+    description: |
+      Compatibility field only. The runtime always executes in the session
+      workspace and ignores this value.
+    required: false

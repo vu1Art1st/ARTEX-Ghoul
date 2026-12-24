@@ -1,0 +1,17 @@
+name: suo5
+version: 2.2.0
+description: "HTTP 隧道客户端：经 WebShell 建立 SOCKS5 代理（上游 zema1/suo5）。"
+license: MIT
+verify_args:
+  - "--help"
+artifacts:
+  linux-amd64:
+    url: https://github.com/zema1/suo5/releases/download/v2.2.0/suo5-linux-amd64
+    sha256: 629dc3e537d611e2da7e5e0274900213e817d4057b344e6cb82bd95dee937d3b
+    destination: suo5
+    mode: "0755"
+  linux-arm64:
+    url: https://github.com/zema1/suo5/releases/download/v2.2.0/suo5-linux-arm64
+    sha256: 06ce70daa0b33a2abfbac790a8923df732dcd2b524a107763b8ac77df4fc6842
+    destination: suo5
+    mode: "0755"

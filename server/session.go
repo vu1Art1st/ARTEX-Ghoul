@@ -21,6 +21,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/godzilla"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/session"
 	"github.com/Autumn-27/norma/permission"
@@ -64,17 +65,44 @@ func (s *Server) initSessions() {
 		return
 	}
 	restored := 0
+	// B6：Godzilla 驱动仅在双开关开启且 jar/JDK 可解析时恢复，避免把「桥不可用」
+	// 误判成陈旧会话死亡（startupProbeStale 只探注册表内会话）。
+	var godzillaRunner session.GodzillaRunner
+	if s.godzillaFeaturesOn() {
+		gcfg := s.godzillaConfig()
+		if _, rerr := godzilla.Resolve(s.ctx, gcfg); rerr != nil {
+			log.Printf("[session] Godzilla 桥不可用，跳过 Godzilla 会话恢复: %v", rerr)
+		} else {
+			godzillaRunner = session.NewGodzillaRunner(newGodzillaBridge(gcfg))
+		}
+	}
 	for _, rec := range recs {
 		var sec session.Secret
 		if err := json.Unmarshal(rec.Secret, &sec); err != nil {
 			log.Printf("[session] 会话 %d secret 解析失败，跳过: %v", rec.ID, err)
 			continue
 		}
-		var sh *session.HTTPShell
-		switch rec.Kind {
-		case "http_php", "http_phpcmd", "http_jsp", "http_aspx", "http_phpenc", "http_jspenc":
-			sh, err = session.RestoreHTTPShell(rec.ID, sec)
-		case "reverse":
+		var sess session.Session
+		switch {
+		case rec.Kind == "http_php" || rec.Kind == "http_phpcmd" || rec.Kind == "http_jsp" || rec.Kind == "http_aspx" || rec.Kind == "http_phpenc" || rec.Kind == "http_jspenc":
+			sh, rerr := session.RestoreHTTPShell(rec.ID, sec)
+			if rerr != nil {
+				log.Printf("[session] 会话 %d 恢复失败，跳过: %v", rec.ID, rerr)
+				continue
+			}
+			sess = sh
+		case session.IsGodzillaKind(rec.Kind):
+			if godzillaRunner == nil {
+				log.Printf("[session] 会话 %d 是 Godzilla 会话（%s），但 Godzilla 驱动未启用/不可用，跳过恢复", rec.ID, rec.Kind)
+				continue
+			}
+			gsh, rerr := session.RestoreGodzillaShell(rec.ID, sec, godzillaRunner)
+			if rerr != nil {
+				log.Printf("[session] 会话 %d 恢复失败，跳过: %v", rec.ID, rerr)
+				continue
+			}
+			sess = gsh
+		case rec.Kind == "reverse":
 			// 期 5:reverse 会话活在 penelope 进程内存,MCP 接入参数随平台进程
 			// 丢失,不可恢复——initReverse 已统一诚实标 dead,这里静默跳过。
 			continue
@@ -82,11 +110,7 @@ func (s *Server) initSessions() {
 			log.Printf("[session] 会话 %d 类型 %s 本期不支持恢复，跳过", rec.ID, rec.Kind)
 			continue
 		}
-		if err != nil {
-			log.Printf("[session] 会话 %d 恢复失败，跳过: %v", rec.ID, err)
-			continue
-		}
-		s.sessReg.Add(sh)
+		s.sessReg.Add(sess)
 		restored++
 	}
 	if len(recs) > 0 {
@@ -192,7 +216,7 @@ func (s *Server) sessionTools() []actool.CoreTool {
 	if s.sessReg == nil || s.sessStore == nil {
 		return nil
 	}
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		s.registerSessionTool(),
 		s.sessionExecTool(),
 		s.sessionReadTool(),
@@ -200,43 +224,93 @@ func (s *Server) sessionTools() []actool.CoreTool {
 		s.generateWebshellTool(), // 自研加密马生成(phpenc/jspenc)
 		s.sessionReconTool(),     // 期 2 被动侦察(只读命令包 + recon 解析)
 	}
+	// B6：Godzilla 官方协议桥工具仅在 webshell 总门 + godzilla 分门同时开启时注册；
+	// 关闭态工具列表与既有行为不变。
+	if s.godzillaFeaturesOn() {
+		tools = append(tools, s.webshellGodzillaTool())
+	}
+	return tools
 }
 
 // registerSessionTool 让 worker 把拿到的 webshell 登记为平台管理的立足点会话：
 // 先无害探针探测马型，成功才落库登记；失败返回探针回显摘要，不伪造成功。
 func (s *Server) registerSessionTool() actool.CoreTool {
+	godzillaOn := s.godzillaFeaturesOn()
+	description := "【立足点主通道】把已拿到的 webshell 登记为平台管理的会话。" +
+		"马型:PHP eval 一句话(php)、PHP 命令执行马(phpcmd:POST 参数直接是 shell 命令、马体直接 exec 回显,无 eval)、jsp / aspx / auto(自动探测,eval 探针与 cmd 探针分开判型);自研加密马(phpenc/jspenc,由 generate_webshell 生成)," +
+		"加密马全密文通信、每会话独立密钥,登记时必须传 secret=generate_webshell 返回的 key_b64。" +
+		"先向 URL 发无害探针（明文马 echo 哨兵；加密马 op=probe 加密探针）探测马型与可用执行函数，探测成功才登记，" +
+		"返回 session_id、马型（eval/cmd/jsp/aspx/enc)、可用执行函数、disable_functions 指纹与内建 LD_PRELOAD 绕过可用性；" +
+		"失败返回明确原因（区分马不可达/探针协议不匹配/疑似被拦，附回显摘要，不伪造）。登记时目标 host 会过 RoE 任务范围校验。" +
+		"立足点策略：webshell 优先为主通道；后续 session_exec/session_read/session_write 都经它在目标侧执行，注意 OPSEC。"
+	properties := map[string]any{
+		"url":      strParam("webshell 完整 URL，含协议（必填）"),
+		"password": strParam("连接密码（POST 字段名，默认 cmd；加密马不需要）"),
+		"lang":     strParam("马语言：php / phpcmd(PHP 命令执行马,POST 参数直接是 shell 命令) / jsp / aspx / auto（明文马，默认 auto）;phpenc / jspenc（自研加密马）"),
+		"secret":   strParam("加密马密钥（仅 phpenc/jspenc 必填：generate_webshell 返回的 key_b64)"),
+	}
+	if godzillaOn {
+		description += " 也可登记 Godzilla 官方协议马：传 driver=\"godzilla\" 与 secret_key（可选 payload/cryptor/encoding/headers/timeout/tls_verify）；" +
+			"先经 gsl5.jar 官方协议握手验证（不降级简化马），成功后建立 godzilla_* 会话，session_exec/session_read/session_write、session_recon 与 tunnel_deploy(adapter=suo5) 直接可用；不返回 password/secret_key。"
+		properties["driver"] = strParam("驱动类型：省略=既有明文/加密马探测流程；\"godzilla\"=Godzilla 官方协议桥（gsl5.jar）")
+		properties["secret_key"] = strParam("Godzilla 通信密钥（driver=godzilla 时必填；不返回/不落日志）")
+		properties["payload"] = strParam("可选 gsl5 payload 名（如 JavaDynamicPayload）；省略时按 cryptor 推导")
+		properties["cryptor"] = strParam("Godzilla 加密器名或别名（如 JavaAesBase64）；默认 JavaAesBase64；可用 webshell_godzilla operation=list 查看")
+		properties["encoding"] = strParam("Godzilla 目标输出编码，默认 UTF-8")
+		properties["headers"] = map[string]any{
+			"type":                 "object",
+			"description":          "Godzilla 可选 HTTP 请求头对象（最多 32 项，禁止 CR/LF）",
+			"additionalProperties": map[string]any{"type": "string"},
+		}
+		properties["timeout"] = map[string]any{
+			"type":        "number",
+			"description": "Godzilla 目标连接/读取超时秒数，0.5-120；默认取系统设置 godzilla_timeout（默认 10）",
+		}
+		properties["tls_verify"] = map[string]any{
+			"type":        "boolean",
+			"description": "Godzilla HTTPS 是否校验证书，默认 true；显式 false 才跳过（校验含证书链与主机名）",
+		}
+	}
 	return actool.Build(actool.Spec{
-		Name: "register_session",
-		Description: "【立足点主通道】把已拿到的 webshell 登记为平台管理的会话。" +
-			"马型:PHP eval 一句话(php)、PHP 命令执行马(phpcmd:POST 参数直接是 shell 命令、马体直接 exec 回显,无 eval)、jsp / aspx / auto(自动探测,eval 探针与 cmd 探针分开判型);自研加密马(phpenc/jspenc,由 generate_webshell 生成)," +
-			"加密马全密文通信、每会话独立密钥,登记时必须传 secret=generate_webshell 返回的 key_b64。" +
-			"先向 URL 发无害探针（明文马 echo 哨兵；加密马 op=probe 加密探针）探测马型与可用执行函数，探测成功才登记，" +
-			"返回 session_id、马型（eval/cmd/jsp/aspx/enc)、可用执行函数、disable_functions 指纹与内建 LD_PRELOAD 绕过可用性；" +
-			"失败返回明确原因（区分马不可达/探针协议不匹配/疑似被拦，附回显摘要，不伪造）。登记时目标 host 会过 RoE 任务范围校验。" +
-			"立足点策略：webshell 优先为主通道；后续 session_exec/session_read/session_write 都经它在目标侧执行，注意 OPSEC。",
+		Name:        "register_session",
+		Description: description,
 		Schema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"url":      strParam("webshell 完整 URL，含协议（必填）"),
-				"password": strParam("连接密码（POST 字段名，默认 cmd；加密马不需要）"),
-				"lang":     strParam("马语言：php / phpcmd(PHP 命令执行马,POST 参数直接是 shell 命令) / jsp / aspx / auto（明文马，默认 auto）;phpenc / jspenc（自研加密马）"),
-				"secret":   strParam("加密马密钥（仅 phpenc/jspenc 必填：generate_webshell 返回的 key_b64)"),
-			},
-			"required": []any{"url"},
+			"type":       "object",
+			"properties": properties,
+			"required":   []any{"url"},
 		},
 		ReadOnly:    func(json.RawMessage) bool { return false },
 		Permissions: sessionPerm,
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
-				URL      string `json:"url"`
-				Password string `json:"password"`
-				Lang     string `json:"lang"`
-				Secret   string `json:"secret"`
+				URL       string            `json:"url"`
+				Password  string            `json:"password"`
+				Lang      string            `json:"lang"`
+				Secret    string            `json:"secret"`
+				Driver    string            `json:"driver"`
+				SecretKey string            `json:"secret_key"`
+				Payload   string            `json:"payload"`
+				Cryptor   string            `json:"cryptor"`
+				Encoding  string            `json:"encoding"`
+				Headers   map[string]string `json:"headers"`
+				Timeout   *float64          `json:"timeout"`
+				TLSVerify *bool             `json:"tls_verify"`
 			}
 			_ = json.Unmarshal(in, &a)
 			a.URL = strings.TrimSpace(a.URL)
 			if a.URL == "" {
 				return actool.Errorf("url 为必填参数"), nil
+			}
+			a.Driver = strings.ToLower(strings.TrimSpace(a.Driver))
+			if a.Driver != "" && a.Driver != "godzilla" {
+				return actool.Errorf("不支持的 driver: " + a.Driver + "（仅支持 \"godzilla\"，或省略走既有登记流程）"), nil
+			}
+			if a.Driver == "godzilla" {
+				return s.registerGodzillaSession(ctx, godzillaRegisterParams{
+					URL: a.URL, Password: a.Password, SecretKey: a.SecretKey,
+					Payload: a.Payload, Cryptor: a.Cryptor, Encoding: a.Encoding,
+					Headers: a.Headers, Timeout: a.Timeout, TLSVerify: a.TLSVerify,
+				})
 			}
 			warn, roeErr := s.sessionRoECheck(ctx, a.URL)
 			if roeErr != nil {
@@ -565,5 +639,10 @@ func (s *Server) seedSessionTools() {
 		if err := s.m.PG().SeedTool(t.Name(), t.Description(), schema, workerAgents); err != nil {
 			log.Printf("[tools] seed %s 失败： %v", t.Name(), err)
 		}
+	}
+	// B6：Godzilla 开关开启时，把 register_session 的可选 driver/Godzilla 参数合并进
+	// 已 seed 的旧行（SeedTool 首插 only；保留用户已有编辑，只补缺失属性）。
+	if s.godzillaFeaturesOn() {
+		s.mergeRegisterSessionGodzillaSchema()
 	}
 }

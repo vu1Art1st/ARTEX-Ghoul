@@ -154,27 +154,53 @@ func resolveMCPValue(value string) (string, error) {
 	}
 }
 
-// discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
-// names to mcp_tools_cache so the UI shows them without a live connection.
+// discoverAndCacheMCP connects to one MCP, lists its tools, persists the cached
+// tools/schema to mcp_tools_cache, and records the runtime status (status /
+// last_error / tool_count). Discovery failure is persisted too so the UI shows
+// which server is broken without re-testing on every page load.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
+	if m == nil {
+		return fmt.Errorf("nil MCP server")
+	}
 	cl, err := connectMCP(ctx, m)
 	if err != nil {
+		s.markMCPError(ctx, m, err)
 		return err
 	}
 	defer cl.Close()
 	ts, err := cl.Tools(ctx)
 	if err != nil {
+		s.markMCPError(ctx, m, err)
 		return err
 	}
 	tools := make([]db.MCPTool, 0, len(ts))
 	for _, t := range ts {
-		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+		item := db.MCPTool{Name: t.Name(), Description: t.Description()}
+		if schema := t.InputSchema(); len(schema) > 0 {
+			if raw, mErr := json.Marshal(schema); mErr == nil {
+				item.Schema = raw
+			}
+		}
+		tools = append(tools, item)
 	}
 	if err := s.m.pg.SaveMCPTools(m.ID, tools); err != nil {
+		s.markMCPError(ctx, m, err)
 		return err
+	}
+	if err := s.m.pg.UpdateMCPStatus(ctx, m.ID, "connected", "", len(tools)); err != nil {
+		log.Printf("[mcp] %s 状态回写失败: %v", m.Name, err)
 	}
 	log.Printf("[mcp] %s 发现 %d 个工具并已缓存", m.Name, len(tools))
 	return nil
+}
+
+func (s *Server) markMCPError(ctx context.Context, m *db.MCPServer, err error) {
+	if s == nil || s.m == nil || s.m.pg == nil || m == nil || m.ID <= 0 || err == nil {
+		return
+	}
+	if uerr := s.m.pg.UpdateMCPStatus(ctx, m.ID, "error", err.Error(), 0); uerr != nil {
+		log.Printf("[mcp] %s 错误状态回写失败: %v", m.Name, uerr)
+	}
 }
 
 // discoverEmptyMCPsOnStartup fills the tool cache for any enabled MCP that has none

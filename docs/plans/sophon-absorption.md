@@ -1,10 +1,10 @@
 # Sophon 能力吸收计划（原生实现 · 范围收敛 V3）
 
-> 状态：**V3 定稿候选，待你通知开工**（2026-12-22 按 Q1–Q8 确认更新；**当前会话仅完善计划**，未改代码、未跑测试；待你完成其他改动并通知后再开始 B0）
+> 状态：**V3 执行完成（2026-12-24）**（2026-12-22 按 Q1–Q8 确认定稿；2026-12-24 你确认 `gsl5.jar`=官方 3.1.9.2、JDK17 按 Temurin 17 离线、并通知开工；B0–B7 已按本计划实现并验证，见 §8 台账与 `CHANGELOG.md`；B8–B17 不纳入；未自动 commit）
 > 口径：**不做函数级/包级移植，全部原生实现**；在合规前提下参考源项目行为、接口、错误阶段、产物布局与测试规格，不复制源码、注释、文案、脚本、YAML 描述、数据与品牌素材。
 > 范围：只做四块——MCP 与本地工具 / WebShell 与隧道 / Tool Catalog / Agent 工具注册表，并接入 Ghoul 既有共享空间、宿主空间、webshell、suo5 代理；**B8–B17 及 README 其余能力全部不纳入**（第 2.6 节）。
 > 已确认（2026-12-22）：Q1 你提供 `gsl5.jar`、无需授权顾虑，JDK17 走离线运行环境（宿主有 `java`/`javac`；缺失用 `mise` 兜底）；Q2 默认按上表且**所有开关都要在页面有设置**；Q3 按推荐；Q4 按建议但**优先 GitHub Releases 二进制**、源码构建仅兜底（接受 `<dataDir>/tools` 路径）；Q5 按建议；Q6 YAML 工具实现为 norma `CoreTool`、**执行类纳入**、**MCP 增强全做**；Q7 允许启 `docker-compose.test.yml`、宿主有 java/javac 否则 `mise` 安装；Q8 你仍在做其他改动，当前会话只完善计划，待通知后执行，不自动 commit。
-> 工作基线：本仓库 `codex/ghoul-toshell-integration` @ `a51b1567572e4dba603c5e01283a50e66d246d9d`（2026-12-21 23:55:16）。侦察期间并行会话已提交 `4c27955` → `b898482` → `561fdc3` → `981e1c1` → `ea949b7` → `2fdd3aa` → `a51b156`（B3/B4/B5 及 BaaRai B4/B5 完整移植等）；当前 HEAD `a51b156`，工作区有你在改的 bench 文件（`bench/.env.example`、`bench/runner/{metrics,oracle,run}.py`、`bench/scripts/*`、`bench/targets/enterprise/`），本计划未触碰、未 revert；开工前会重新核对 `git status`。
+> 工作基线：计划 V3 定稿于 `a51b156`（2026-12-21 23:55:16，工作区当时有你未提交的 bench 改动）；2026-12-24 开工时已前进到 `714556b`（`chore: consolidate repo layout and bench tooling`，你的 bench 改动已由你提交），工作区干净；本轮实现全部未提交，见 §9。侦察笔记仍在 `.reference/tmp/sophon-*.md`（被 ignore；未删除）。
 > 侦察笔记：`.reference/tmp/sophon-{t1-tools-mcp,t2-webshell-tunnel,t3-agent-core,t4-platform-ui,t5-provenance-baseline}.md` 与 `.reference/tmp/gsl5-README.md`（被 ignore；第四阶段归档时随 `.reference/Sophon` 一并处理）。
 
 ## 0. 结论与范围
@@ -363,29 +363,39 @@
 | Q7 | 允许启 `docker-compose.test.yml`；宿主有 java/javac 则用；否则 `mise install java@17`；离线 JDK17 作为首选/部署物料；缺 JAR/JDK 用例显式 skip |
 | Q8 | 你仍在做其他改动；**当前会话只完善计划**，不改代码/不跑测试/不 commit；你通知后开始 B0，开工前重新核对工作区并避让 |
 
-### 7.2 剩余小项（开工前需要你提供/告知）
+### 7.2 开工前后结论（原剩余小项，已闭环）
 
-1. **`gsl5.jar` 文件**：请把最终采用的 `gsl5.jar` 放到仓库/告知路径（或确认使用 `.reference/Sophon/customTools/vendor/godzilla/gsl5.jar` 的 3.1.7.1，sha256 `d7f47595…`；或改用官方 3.1.9.2，sha256 `b071004c…`）。B0 会计算完整 sha256、读 `RELEASE_TAG`、验证 `list/help/test` 与 `ApplicationConfig` 许可校验；若 3.1.9.x 反射 API 有差异，在 adapter 层适配。若你能提供该 JAR 的上游 release 链接/来源说明，一并写入 `SOURCE.md`。
-2. **离线 JDK17**：默认我会在 B0 获取 Eclipse Temurin 17 LTS（Adoptium，linux-amd64/arm64 tar.gz，固定版本+SHA256+许可）解压到部署物料/`data/tools/jdk17`，不提交进 git；若你有指定离线包/路径，请在开工前告知（否则按 Temurin 17 执行）。当前宿主 `java`=OpenJDK 25、无 `javac`，`mise` 可用。
-3. **开工信号**：你完成其他改动后通知我；我会先核对 HEAD/`git status`（避让你的 bench 等改动）→ B0 → B1。若开工前想调整任何默认开关/工具名/页面位置，直接说；否则按本计划执行。
+1. **`gsl5.jar`**：你确认使用**官方 3.1.9.2** 并直接下载；B0 已下载到 `packaging/godzilla/gsl5.jar`（80,296,769 字节，sha256 `b071004c6f6df0f294bac799f95ed72e15cfe3ce72200c3dafde3827d952cf31`），写入 `packaging/godzilla/SOURCE.md` 并保留内嵌 `licenses/LICENSE.txt`（Apache-2.0）与 `licenses/LICENSE-META`（PostgreSQL）；内嵌 `RELEASE_TAG` 仍报 3.1.9.1（3.1.9.2 发布资产如此），已记录。`GHOUL_GODZILLA_JAR` 可覆盖。
+2. **离线 JDK17**：已按 Temurin 17.0.21.1+2 下载并解压到 `.cache/jdk17`（x64 sha256 `0b0ac5ea…`；arm64 sha256 `1d808f4b…`），新增 `scripts/install-jdk17.sh` 固定 URL/SHA256/许可，不入 git；当前宿主 `java`=OpenJDK 25 无 `javac`，验证/运行通过 `.cache/jdk17`（`GHOUL_JDK17_DIR`）。`mise` 仍为兜底；`AutoInstallJDK` 默认 false（不静默安装）。
+3. **开工信号**：你 2026-12-24 通知开工；开工时 HEAD `714556b`、工作区干净；实现全程未触碰/未 revert 你的 bench 改动。
 
-## 8. 执行台账（第二阶段填写模板）
+## 8. 执行台账（2026-12-24 已填写）
 
-> 每批落地后补：改了什么 / 证据（命令+结果）/ 偏差 / 已知失败（是否相关）/ 回滚方式 / 状态勾选。**当前阶段/V3 更新未运行任何 build/test/冒烟；以下均为未开始；等你通知后启动。**
+> 结果：B0–B7 全部落地并验证；B8–B17 不纳入；未自动 commit；工作区改动与证据见下。
 
-- [ ] **等待开工通知**：你完成其他改动；开工前核对 HEAD/`git status`，避让你的未提交改动
-- [ ] **B0 前置**：接收/固化 `gsl5.jar`（sha256/`RELEASE_TAG`/SOURCE/LICENSE）；离线 JDK17（Temurin 17 或你提供）与 `javac` 验证；启 `docker-compose.test.yml` 隔离 PG；基线 build/vet/测试；页面开关字段/默认值清单确认
-- [ ] **B1 MCP 增强**（M2/M3/M4 全做：状态/测试/按工具启停/并发/structuredContent/inventory/schema；页面开关）
-- [ ] **B2 YAML 本地工具运行时 + 动态 PATH 基础**（CoreTool、首批定义含执行类、guard/审批/共享 uv、PATH 钩子；默认 off）
-- [ ] **B3 Tool Catalog**（Releases 二进制优先、源码构建兜底 off、install confirm、Agent 安装 off、hostenv/doctor/UI、页面开关）
-- [ ] **B4 Agent 工具注册表 + 动态 PATH + 共享/宿主集成**（默认 off；scope/PATH/共享发布/宿主并集/API+UI/页面开关）
-- [ ] **B5 suo5 模板/等待/参数/清单 + 隧道/代理增强**（MIT 模板/自适应等待/扩展参数/resolver/`tunnel_help`/代理门控/页面开关）
-- [ ] **B6 Godzilla 官方协议桥 + gsl5.jar + Java helper + session 接入**（`webshell_godzilla`、`register_session driver`、JDK17、TLS 默认校验、页面开关）
-- [ ] **B7 Payload Factory**（Godzilla/suo5 交付物 + artifacts/webshell 集成；默认 off；secret 边界；页面开关）
-- [ ] **Defer 记录**：B8–B17 全部不纳入；RBAC/智子/Campaign/Deep Path/知识库/92 skills/i18n/部署重写不纳入
-- [ ] **归档**：全部批准批次验收完成后，先 `realpath` 列出 `.reference/Sophon` 与 `.reference/tmp/sophon-*` 绝对路径并确认，再删除；台账勾选“已归档”
+- [x] **等待开工通知**：2026-12-24 收到“可以开工了”；核对 HEAD `714556b`、工作区干净；避让 bench。
+- [x] **B0 前置**：下载官方 `gsl5.jar` 3.1.9.2 并核对 sha256；写入 `packaging/godzilla/SOURCE.md` + licenses；下载/解压 Temurin 17.0.21.1+2 至 `.cache/jdk17`（`scripts/install-jdk17.sh`）；隔离测试库用 bench PG 的 `ghoul_test_sophon_*`（`GHOUL_TEST_PG_DSN`+`GHOUL_TEST_GUARD=1`，不碰 `ghoul_bench`/生产库）；基线 `go build`/`go vet` 通过。
+- [x] **B1 MCP 增强**：`db/schema.sql` 追加 `mcp_servers.status/last_error/tool_count`、`mcp_tools_cache.schema`、`mcp_tool_settings`；`db/config.go` + `db/mcp_settings.go`；`server/mcpdiscover.go`、`server/mcp_sophon.go`、`server/mcp_limits.go`、`server/assembly.go`、`server/server.go`、`mcphttp/client.go`、`norma/mcp/mcp.go`；状态/测试/按工具启停/并发/`structuredContent`/inventory；页面开关。证据：`server -run 'TestMCP|TestSophonSettings'` 通过（含真实 stdio fixture 的 test/缓存 schema/按工具过滤/DB 状态）；`mcphttp` structuredContent 单测通过；`agent` 全包通过。
+- [x] **B2 YAML 工具**：`localtools/`（loader/args/exec/check/safety + 测试）、`tools/definitions/`（13 个自写定义）、`server/localtools_tools.go` + 测试；`server.go`/`orchestration.go`/`sophon_flags.go`/`sophon_wiring.go` 接线（启动 seed、页面开关 seed、`ensureYAMLInterceptTools`、`yamlToolPathProvider`、`GET /api/tools/yaml`）。证据：`go test ./localtools` ok；`server -run 'TestYAML|TestLocalTool'` 4 组通过（含 DB seed/冲突/权限/超时/PATH）；默认 off 时工具/PATH 不变。
+- [x] **B3 Tool Catalog**：`toolcatalog/`（manifest/archive/catalog/build/exec/paths + 测试）、`packaging/tool-catalog/*.yaml`（10 个）、`server/tool_catalog.go`、`server/tool_catalog_tools.go` + 测试；路由/启动 seed/hostenv 并集/tool_probe/doctor 接线；前端 hostenv 区块。证据：`go test ./toolcatalog` ok；`server -run TestToolCatalog` 7 组通过；冒烟真实安装 `chisel 1.13.1`+verify 成功、`chisel --version`=1.13.1；未确认 install=400、url 字段=400。
+- [x] **B4 注册表 + PATH**：`db/agent_tool_registry.go` + 测试、`server/agent_tool_tools.go` + 测试；`server.go`/`orchestration.go` 接线（seed、`agent.ToolPathProvider`、routes）；`agent/runtime.go` + 4 个 BashEnv 调用点（`ToolPathsFor`）；共享 `publish_shared`/`from_shared_asset_id`。证据：`go test ./db -run TestAgentToolRegistry` ok；`server -run 'TestAgentTool|TestToolRegistry'` 7 组通过（含 shared 发布/物化/注册/运行、拦截拒绝、env 脱敏、PATH 关闭态不变）；`agent` 全包通过；冒烟运行期开/关切换后 5 工具出现/消失、PATH 提供器工作。
+- [x] **B5 suo5 补齐**：`packaging/suo5-payloads/`（MIT 模板+LICENSE+SOURCE.md）、`packaging/tools-manifest.json`（保留旧字段，增补 version/artifacts/files/upstream/commit/license）、`tunnel/{suo5,plan,deploy}.go` + 新测试、`server/tunnel.go` + `tunnel_suo5_test.go`、`tools/manifest.go` arch-aware。证据：`go test ./tunnel ./tools ./cmd/ghoul` ok（含 fake CLI 自适应等待/回滚、resolver 优先级、`tunnel_help` 无 auth、旧 `deploy_params` 兼容）；`server -run 'TestSuo5|TestTunnel'` 通过。
+- [x] **B6 Godzilla 桥 + session**：`godzilla/{GodzillaBridge.java,jar,bridge,catalog,probe,errors}.go` + 测试；`session/godzilla.go` + 测试；`server/webshell_godzilla.go` + 测试；`server/session.go`（工具门控/`register_session(driver=godzilla)`/`initSessions` 恢复/`seedSessionTools` 合并）；`session/http_shell.go` 追加字段；`db/sessions.go` 注释；4 个提示/拦截文案对齐；`scripts/install-jdk17.sh`。证据：`go test ./godzilla` 21/21、`./session`、`server -run 'TestGodzilla|TestWebshellGodzilla'` 12/12 通过（真实 bridge `list/help/test` 阶段错误+TLS 默认校验、fake driver 的 register/restore/陈旧探活/加密 secret、旧 HTTP 回归）；`TestPayloadGodzillaGeneratorWiring` 真实 jar 生成通过。
+- [x] **B7 Payload Factory**：`payloadfactory/` + 测试、`server/webshell_payload.go` + 测试、`server/sophon_wiring.go`（`payloadArtifactHook` 接 `RecordArtifact`；`payloadGodzillaGenerator` 接 `godzilla.Generate`）；`orchestration.go`/`server.go` 接线。证据：`go test ./payloadfactory` 12 项通过；`server -run TestPayload` 7/7 通过（含真实 jar 生成、suo5 交付物、secret 边界、0600/0700、失败清理、artifact 登记）；`payload_factory` 在 webshell+payload 开关关闭时不存在。
+- [x] **前端**：`web/src/lib/{types,api}.ts`、`system/settings` 两卡片、`system/mcp`、`system/hostenv`、`system/tools`。证据：`web` `pnpm exec tsc --noEmit` + `pnpm run build:static` 通过（42/42 静态页）。
+- [x] **Defer 记录**：B8–B17 全部不纳入；RBAC/智子/Campaign/Deep Path/知识库/92 skills/i18n/部署重写不纳入（§2.6）。
+- [ ] **归档**：`.reference/Sophon`、`.reference/tmp/sophon-*`、`.cache/jdk17` 等仍保留（未删除）；如需清理，先列出绝对路径并确认后再删。
 
-**单批证据模板**：
+**偏差/已知项（诚实记录）**：
+1. 依赖/命名：`gsl5.jar` 内嵌 `RELEASE_TAG`=3.1.9.1（发布标签 3.1.9.2），未改 JAR；`godzilla` 生成器按官方 `Cryption.generate` 路径；raw 加密器生成物嵌入派生 key 而非字面 password（测试已按此校正）。
+2. Catalog 安装为**同步**请求，未接 `host_install_jobs` 异步 job（C4 的异步 job 化未做）；源构建默认 off；`dirsearch` 上游为 GPL-2.0（仅 release 二进制，无源构建 recipe）。
+3. Godzilla `start_tunnel.py` 为诚实指引脚本（Godzilla 族通过 `register_session(driver=godzilla)`/`webshell_godzilla` 接入），非独立隧道；suo5 族为可执行脚本。
+4. `tool_catalog_agent_install` 默认 off；`GHOUL_WEBSHELL_PAYLOAD_PLAINTEXT` 默认 off；所有危险能力默认关闭，关闭态冒烟验证新工具不出现、PATH/既有工具行为不变。
+5. 提示词/拦截中旧 `godzilla`/`shell_test` 引用已对齐到 `webshell_godzilla`/`register_session`；`trace_cleaner` 在工具未绑定时提示“以既有证据为准”。
+6. 未自动 commit；工作区含你原有 bench 之外的本轮改动（见 §9）。
+7. **测试说明**：全量 `go test ./server -count=1` 在全新隔离库 `ghoul_test_sophon_srvfinal` **735 项通过（exit 0）**；`TestApplyHoneypotBudgetRuntime` 在同一库重复跑时因上一轮残留 `honeypot_budget_enabled` 设置会在第 2 轮提前 pause（单跑/新库通过，既有测试设置未清理），与本轮改动无关。
+
+**单批证据模板**（保留供后续批次/归档使用）：
 
 ```
 ### Bx — <名称>（日期）
@@ -404,9 +414,9 @@
 **回滚方式**：...
 ```
 
-## 9. 既有工作区与归档说明
+## 9. 当前工作区与归档说明
 
-- **当前会话（2026-12-22）产物**：仅更新 `docs/plans/sophon-absorption.md`；未改任何源码、配置、schema、数据或 Git 提交；未运行 build/test/冒烟；未触碰你的 bench 改动；未开始 B0。`.reference/Sophon` 与 `.reference/tmp/sophon-*.md`、`gsl5-README.md` 保留（被 `.git/info/exclude` 忽略），供第二阶段实现对照与 JAR/JDK 核对。
-- **基线变化**：侦察期间 HEAD 从 `db42099` 前进到 `4c27955` → `b898482` → `561fdc3` → `981e1c1` → `ea949b7` → `2fdd3aa` → `a51b156`（B3/B4/B5 及 BaaRai B4/B5 完整移植等）；当前 HEAD `a51b156`（2026-12-21 23:55:16），工作区有你在改的 bench 文件（`bench/.env.example`、`bench/runner/{metrics,oracle,run}.py`、`bench/scripts/*`、`bench/targets/enterprise/`）。本计划未触碰/未 revert 这些改动。并行会话新落的 `server/feature_flags.go`/`agent/feature_flags.go` 的 env-first + DB settings fallback 模式将在本轮新开关中复用。
-- **第二阶段纪律**：你通知开工后先核对 `git rev-parse HEAD`/`git status --short` 并避让你的未提交改动；只改本批范围；共享文件只追加；schema 只追加；危险能力默认关闭；所有开关页面可设；每批更新台账 + `CHANGELOG.md`；不自动 commit；不 revert 用户/并行改动；若并行/你的改动与目标文件冲突，暂停并说明。
-- **第四阶段归档**：全部批准能力验收后，先列出 `.reference/Sophon` 与 `.reference/tmp/sophon-*` 绝对路径并确认，再删除（含 `gsl5-README.md` 等临时文件）；台账勾选“已归档”；不删除其他 `.reference/*` 参考目录或用户文件。
+- **2026-12-24 本轮产物（均未提交）**：新增 `localtools/`、`toolcatalog/`、`godzilla/`、`payloadfactory/`、`tools/definitions/`、`packaging/tool-catalog/`、`packaging/suo5-payloads/`、`packaging/godzilla/`（含 80MB `gsl5.jar` + SOURCE/licenses）、`scripts/install-jdk17.sh`、`db/{mcp_settings,agent_tool_registry}.go`、`server/{sophon_flags,sophon_hostenv,sophon_wiring,sophon_integration_test,mcp_limits,mcp_sophon,mcp_sophon_test,agent_tool_tools*,localtools_tools*,tool_catalog*,webshell_godzilla*,webshell_payload*,tunnel_suo5_test}.go`、`session/godzilla*.go`、`mcphttp/structured_test.go`、`tunnel/*` 新测试；修改 `db/schema.sql`（只追加）、`db/config.go`、`db/sessions.go`（注释）、`server/{server,assembly,orchestration,mcpdiscover,session,shared_api,tunnel,intercept_planner_seed,trace_cleaner}.go`、`tunnel/{suo5,plan,deploy}.go`、`tools/manifest.go`、`packaging/tools-manifest.json`、`agent/{runtime,worker,planner,mainagent,chat,trace_cleaner,worker_domain_templates}.go`、`mcphttp/client.go`、`norma/mcp/mcp.go`、`cmd/ghoul/doctor.go`、`CHANGELOG.md`、`docs/plans/sophon-absorption.md`、`web/src/**`（前端 2 个新组件 + 6 个页面/lib 文件）。
+- **本轮验证（隔离库 `ghoul_test_sophon_*`）**：`go build`/`go vet` 受影响包通过；`go test ./db`（124.9s）、`./localtools`、`./toolcatalog`、`./payloadfactory`、`./tunnel`、`./tools`、`./mcphttp`、`./cmd/ghoul`、`./agent`、`./session`、`./godzilla` 全通过；`server` 定向用例（MCP/设置/YAML/Catalog/注册表/Payload/suo5/Godzilla，含 D 的 12 项 Godzilla 测试）全通过；`web` `tsc --noEmit`+`build:static` 通过；冒烟（隔离 data/DB，`.cache/smoke-sophon-b0` 开启态 + `.cache/smoke-sophon-off` 关闭态）通过：`/api/health`=200、未认证新接口=401、settings 字段与 `sophon_env_overrides` 正确、Catalog 真实安装 chisel 1.13.1+verify 成功、运行期 PUT 开关切换工具出现/消失、关闭态默认不出现新工具且 catalog 只读可用；`ghoul doctor` 输出 JAR/JDK17/Catalog/YAML/模板检查正常。
+- **环境与回滚**：JDK17 在 `.cache/jdk17`（不入 git，`scripts/install-jdk17.sh` 可重建）；`gsl5.jar` 在 `packaging/godzilla/`（由你确认官方 3.1.9.2）；`.cache/` 与 `.reference/` 被 ignore；未自动 commit；如需回滚，按批次回退对应文件/关开关即可（默认关闭态不影响旧功能）。
+- **归档（待你确认）**：`.reference/Sophon`、`.reference/tmp/sophon-*.md`、`.cache/jdk17` 仍保留；若确认归档/清理，先列绝对路径再执行；不要删除你的 bench/其他参考目录。

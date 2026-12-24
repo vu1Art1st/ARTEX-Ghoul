@@ -21,7 +21,7 @@ import (
 // Get/List 解密，密钥不出 SessionStore。
 type SessionRecord struct {
 	ID              int64           `json:"id"`
-	Kind            string          `json:"kind"` // http_php/http_jsp/http_aspx/ssh/reverse(预留)
+	Kind            string          `json:"kind"` // http_php/http_jsp/http_aspx/ssh/reverse(预留)/godzilla_php/godzilla_jsp/godzilla_aspx/godzilla_asp
 	HostAssetID     int64           `json:"host_asset_id,omitempty"`
 	URL             string          `json:"url"`
 	Secret          json.RawMessage `json:"secret"` // 明文 JSON;落库时加密

@@ -55,6 +55,7 @@ func (s *Server) hostenvStatus(w http.ResponseWriter, r *http.Request) {
 		"tools":     hosttools.Inventory(s.shared.Python()),
 		"python":    s.shared.PythonStatus(),
 		"installer": map[string]any{"available": s.jobs != nil, "privileged_helper": hosttools.RemoteFromEnv() != nil, "proxy": s.installProxy()},
+		"sophon":   s.sophonHostenv(r.Context()),
 	})
 }
 

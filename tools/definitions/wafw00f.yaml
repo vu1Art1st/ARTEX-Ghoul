@@ -1,0 +1,80 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "wafw00f"
+command: "wafw00f"
+args: []
+enabled: true
+timeout_seconds: 300
+short_description: "WAF fingerprinting: identify web application firewalls protecting a URL."
+description: |
+  Identify which web application firewall (if any) protects a target with
+  wafw00f.
+
+  Notes:
+  - `target` is a positional URL argument. wafw00f sends a few benign probes;
+    use `no_redirect` (-r) if redirects should not be followed.
+  - `find_all` (-a) keeps testing after the first match to report every
+    detected product instead of stopping at the first.
+  - `--no-colors` is enabled by default for clean output.
+  - `output_format` (-f) accepts csv, json, or text; combine with `output` (-o).
+  - `additional_args` is tokenized into argv entries and never evaluated by a
+    shell.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Target URL to fingerprint, e.g. https://example.com."
+    required: true
+    position: 1
+    format: "positional"
+  - name: "find_all"
+    type: "bool"
+    description: "Report all matching WAFs instead of stopping at the first (-a). Defaults to false."
+    required: false
+    flag: "-a"
+    format: "flag"
+    default: false
+  - name: "no_redirect"
+    type: "bool"
+    description: "Do not follow 3xx redirects (-r). Defaults to false."
+    required: false
+    flag: "-r"
+    format: "flag"
+    default: false
+  - name: "proxy"
+    type: "string"
+    description: "HTTP/SOCKS proxy URL (-p), e.g. http://127.0.0.1:8080."
+    required: false
+    flag: "-p"
+    format: "flag"
+  - name: "timeout"
+    type: "int"
+    description: "Per-request timeout in seconds (-T)."
+    required: false
+    flag: "-T"
+    format: "flag"
+  - name: "output"
+    type: "string"
+    description: "Write output to this file (-o), relative to the session workspace."
+    required: false
+    flag: "-o"
+    format: "flag"
+  - name: "output_format"
+    type: "string"
+    description: "Force the output format (-f): csv, json, or text."
+    required: false
+    flag: "-f"
+    format: "flag"
+    options: ["csv", "json", "text"]
+  - name: "no_colors"
+    type: "bool"
+    description: "Disable ANSI colors (--no-colors). Defaults to true."
+    required: false
+    flag: "--no-colors"
+    format: "flag"
+    default: true
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra wafw00f flags tokenized into argv entries, for example
+      "-i targets.txt". Never evaluated by a shell.
+    required: false
+    format: "positional"

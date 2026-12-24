@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -39,13 +40,17 @@ const (
 // Manager 是隧道子系统的运行时：部署/验证/回滚/巡检/回收。受管资源原则——
 // 所有外部暴露面（server 进程、远端进程、stage 条目、监听端口）都经它登记与回收。
 type Manager struct {
-	store      *db.TunnelStore
-	stage      *stage.Manager
-	sessions   *session.Registry
-	chiselPath string // 空 = 二进制缺失，Deploy 返回明确错误
-	suo5Path   string // 空 = suo5 二进制缺失，suo5 适配器 Deploy 返回明确错误
+	store           *db.TunnelStore
+	stage           *stage.Manager
+	sessions        *session.Registry
+	chiselPath      string // 空 = 二进制缺失，Deploy 返回明确错误
+	suo5Mu          sync.RWMutex
+	suo5Path        string // 空 = suo5 二进制缺失，suo5 适配器 Deploy 返回明确错误
 	suo5PayloadsDir string // 空 = payloads 目录缺失，同上
-	dataDir    string // 平台侧隧道工作目录（authfile/日志）
+	// suo5Wait 是等 socks 入口拉起的等待预算函数；nil = 使用按 timeout/retry
+	// 自适应的 suo5StartupWait。仅测试注入用（便于快速验证等待超时路径）。
+	suo5Wait func(timeoutSec, retry int) time.Duration
+	dataDir  string // 平台侧隧道工作目录（authfile/日志）
 	// OnListenStart/OnListenStop 是监听端口台账钩子（server 层注册进端口审计）。
 	OnListenStart func(port int)
 	OnListenStop  func(port int)
@@ -82,7 +87,6 @@ func NewManager(o Options) (*Manager, error) {
 	m := &Manager{
 		store: o.Store, stage: o.Stage, sessions: o.Sessions,
 		chiselPath: o.ChiselPath, dataDir: dir,
-		suo5Path: o.Suo5Path, suo5PayloadsDir: o.Suo5PayloadsDir,
 		procs: map[int64]*exec.Cmd{},
 	}
 	if o.ChiselPath != "" {
@@ -95,22 +99,9 @@ func NewManager(o Options) (*Manager, error) {
 	} else {
 		log.Printf("[tunnel] 未配置 chisel 二进制（ARTEX_CHISEL_PATH 或 data/tools/chisel),tunnel_deploy 将报明确错误")
 	}
-	if m.suo5Path != "" {
-		if sum, err := fileSHA256(m.suo5Path); err != nil {
-			log.Printf("[tunnel] suo5 二进制不可读（%s): %v —— suo5 适配器 Deploy 将报明确错误", m.suo5Path, err)
-			m.suo5Path = ""
-		} else {
-			log.Printf("[tunnel] suo5 二进制： %s sha256=%s", m.suo5Path, sum)
-		}
-	} else {
-		log.Printf("[tunnel] 未配置 suo5 二进制（ARTEX_SUO5_PATH 或 data/tools/suo5),adapter=suo5 将报明确错误")
-	}
-	if m.suo5PayloadsDir != "" {
-		if st, err := os.Stat(m.suo5PayloadsDir); err != nil || !st.IsDir() {
-			log.Printf("[tunnel] suo5 payloads 目录不可读（%s) —— suo5 适配器 Deploy 将报明确错误", m.suo5PayloadsDir)
-			m.suo5PayloadsDir = ""
-		}
-	}
+	// suo5 二进制与模板目录可在运行期刷新（工具注册表/Catalog 安装后由 server 层
+	// 调 SetSuo5Paths），这里与 SetSuo5Paths 走同一套可读性校验。
+	m.SetSuo5Paths(o.Suo5Path, o.Suo5PayloadsDir)
 	return m, nil
 }
 
@@ -130,8 +121,54 @@ func fileSHA256(path string) (string, error) {
 // ChiselPath 返回已校验的 chisel 路径（空 = 缺失）。
 func (m *Manager) ChiselPath() string { return m.chiselPath }
 
+// SetSuo5Paths 在运行期更新 suo5 CLI 与 payload 模板目录（例如工具注册表或
+// Catalog 在服务启动后登记/安装了 suo5）。可读性校验与构造时一致：二进制不可读
+// 或模板目录不存在时清空对应字段，让下一次 suo5 Deploy 报出明确错误；不影响
+// chisel 适配器。并发安全，可与健康巡检/重拉并行调用。
+func (m *Manager) SetSuo5Paths(path, payloadsDir string) {
+	path = strings.TrimSpace(path)
+	payloadsDir = strings.TrimSpace(payloadsDir)
+	if path != "" {
+		if sum, err := fileSHA256(path); err != nil {
+			log.Printf("[tunnel] suo5 二进制不可读（%s): %v —— suo5 适配器 Deploy 将报明确错误", path, err)
+			path = ""
+		} else {
+			log.Printf("[tunnel] suo5 二进制： %s sha256=%s", path, sum)
+		}
+	} else {
+		log.Printf("[tunnel] suo5 二进制未配置（GHOUL_SUO5_PATH/ARTEX_SUO5_PATH、data/tools/suo5 或工具注册表），adapter=suo5 将报明确错误")
+	}
+	if payloadsDir != "" {
+		if st, err := os.Stat(payloadsDir); err != nil || !st.IsDir() {
+			log.Printf("[tunnel] suo5 payloads 目录不可读（%s) —— suo5 适配器 Deploy 将报明确错误", payloadsDir)
+			payloadsDir = ""
+		}
+	} else {
+		log.Printf("[tunnel] suo5 payloads 目录未配置（GHOUL_SUO5_PAYLOADS_DIR/ARTEX_SUO5_PAYLOADS_DIR 或 data/tools/suo5-payloads），adapter=suo5 将报明确错误")
+	}
+	m.suo5Mu.Lock()
+	m.suo5Path, m.suo5PayloadsDir = path, payloadsDir
+	m.suo5Mu.Unlock()
+}
+
+// suo5Config 取当前生效的 suo5 CLI 路径与模板目录（并发安全快照）。
+func (m *Manager) suo5Config() (path, payloadsDir string) {
+	m.suo5Mu.RLock()
+	defer m.suo5Mu.RUnlock()
+	return m.suo5Path, m.suo5PayloadsDir
+}
+
 // Suo5Path 返回已校验的 suo5 CLI 路径（空 = 缺失）。
-func (m *Manager) Suo5Path() string { return m.suo5Path }
+func (m *Manager) Suo5Path() string {
+	p, _ := m.suo5Config()
+	return p
+}
+
+// Suo5PayloadsDir 返回已校验的 suo5 payload 目录（空 = 缺失）。
+func (m *Manager) Suo5PayloadsDir() string {
+	_, d := m.suo5Config()
+	return d
+}
 
 // CanListen 试绑平台端口（端口分配的真实检查）。
 func CanListen(port int) bool {

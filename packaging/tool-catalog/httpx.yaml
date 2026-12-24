@@ -1,0 +1,21 @@
+name: httpx
+version: 1.13.1
+description: "HTTP 服务探活、标题与指纹识别（上游 projectdiscovery/httpx）。"
+license: MIT
+verify_args:
+  - "-version"
+artifacts:
+  linux-amd64:
+    url: https://github.com/projectdiscovery/httpx/releases/download/v1.13.1/httpx_1.13.1_linux_amd64.zip
+    sha256: 04c90929d8b20afec1ba859036beb86277cefa91e48adeff770137c9b37a9866
+    destination: httpx
+    mode: "0755"
+    archive: zip
+    member: httpx
+  linux-arm64:
+    url: https://github.com/projectdiscovery/httpx/releases/download/v1.13.1/httpx_1.13.1_linux_arm64.zip
+    sha256: b31b6dab655705187cd739423125726f569286dbe11f320483e3352fa1a54e91
+    destination: httpx
+    mode: "0755"
+    archive: zip
+    member: httpx

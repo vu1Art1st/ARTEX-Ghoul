@@ -32,6 +32,10 @@ const protocolVersion = "2025-06-18"
 const legacySSEProtocolVersion = "2024-11-05"
 
 // ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.
+// StructuredContentHook enables appending MCP structuredContent to the textual
+// tool result. Nil/returning false keeps the historical byte-identical output.
+var StructuredContentHook func() bool
+
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
 
 type rpcRequest struct {
@@ -306,7 +310,8 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"content"`
-				IsError bool `json:"isError"`
+				IsError           bool            `json:"isError"`
+				StructuredContent json.RawMessage `json:"structuredContent"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
 				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
@@ -314,6 +319,9 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			var text string
 			for _, blk := range res.Content {
 				text += blk.Text
+			}
+			if len(res.StructuredContent) > 0 && StructuredContentHook != nil && StructuredContentHook() {
+				text += "\n\n[structured_content]\n" + string(res.StructuredContent)
 			}
 			// 与内置/自定义工具一致：超长输出走 Capture——按会话 MaxOutputChars（默认
 			// 30000）截断，配了 ToolOutputDir 时全量溢写到磁盘只留 head + 指针，避免大

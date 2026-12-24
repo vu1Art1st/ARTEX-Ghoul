@@ -1,0 +1,21 @@
+name: katana
+version: 1.9.0
+description: "Web 爬虫与端点发现（上游 projectdiscovery/katana）。"
+license: MIT
+verify_args:
+  - "-version"
+artifacts:
+  linux-amd64:
+    url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_linux_amd64.zip
+    sha256: 143281b738bfc745469447930529c085ac84122cf5c94ed25ed54542f1a8f59f
+    destination: katana
+    mode: "0755"
+    archive: zip
+    member: katana
+  linux-arm64:
+    url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_linux_arm64.zip
+    sha256: 363fcda8823f246bab8a3ede695dd4432c22dfd2a5a958ce653e28e32e2e13db
+    destination: katana
+    mode: "0755"
+    archive: zip
+    member: katana

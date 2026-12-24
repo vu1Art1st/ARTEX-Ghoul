@@ -1,0 +1,101 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "jadx"
+command: "jadx"
+args: []
+enabled: true
+timeout_seconds: 900
+requires_binaries: ["java"]
+short_description: "Android decompiler: turn APK/DEX/JAR files into readable Java source with jadx."
+description: |
+  Decompile an Android APK, DEX, or JAR file with jadx from the session
+  workspace.
+
+  Notes:
+  - `input` (positional) is the file to decompile; relative paths resolve in
+    the session workspace.
+  - Use `output_dir` (-d) to choose where sources are written; otherwise jadx
+    uses its default output location inside the workspace.
+  - `no_resources` (--no-res) and `no_sources` (--no-src) skip resource or
+    source decoding; `deobfuscate` (--deobf) enables deobfuscation.
+  - `include_classes` / `exclude_classes` limit which classes are decompiled.
+  - Requires Java; jadx itself must be on PATH (or provided by the managed
+    tool catalog).
+parameters:
+  - name: "input"
+    type: "string"
+    description: "APK, DEX, JAR, or class file to decompile (positional argument)."
+    required: true
+    position: 1
+    format: "positional"
+  - name: "output_dir"
+    type: "string"
+    description: "Output directory for decompiled sources (-d), relative to the session workspace."
+    required: false
+    flag: "-d"
+    format: "flag"
+  - name: "threads"
+    type: "int"
+    description: "Number of decompilation threads (-j)."
+    required: false
+    flag: "-j"
+    format: "flag"
+  - name: "no_resources"
+    type: "bool"
+    description: "Do not decode resources (--no-res). Defaults to false."
+    required: false
+    flag: "--no-res"
+    format: "flag"
+    default: false
+  - name: "no_sources"
+    type: "bool"
+    description: "Do not decompile source code (--no-src). Defaults to false."
+    required: false
+    flag: "--no-src"
+    format: "flag"
+    default: false
+  - name: "no_debug_info"
+    type: "bool"
+    description: "Do not print debug information (--no-debug-info). Defaults to false."
+    required: false
+    flag: "--no-debug-info"
+    format: "flag"
+    default: false
+  - name: "deobfuscate"
+    type: "bool"
+    description: "Enable deobfuscation (--deobf). Defaults to false."
+    required: false
+    flag: "--deobf"
+    format: "flag"
+    default: false
+  - name: "include_classes"
+    type: "string"
+    description: "Only decompile classes matching this filter (--include-classes)."
+    required: false
+    flag: "--include-classes"
+    format: "flag"
+  - name: "exclude_classes"
+    type: "string"
+    description: "Skip classes matching this filter (--exclude-classes)."
+    required: false
+    flag: "--exclude-classes"
+    format: "flag"
+  - name: "single_class"
+    type: "string"
+    description: "Decompile a single class (--single-class)."
+    required: false
+    flag: "--single-class"
+    format: "flag"
+  - name: "no_ansi"
+    type: "bool"
+    description: "Disable ANSI colors in output (--no-ansi). Defaults to true."
+    required: false
+    flag: "--no-ansi"
+    format: "flag"
+    default: true
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra jadx flags tokenized into argv entries, for example
+      "--show-bad-code". Never evaluated by a shell.
+    required: false
+    format: "positional"

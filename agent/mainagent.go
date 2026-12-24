@@ -154,7 +154,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		bashEnv = sbEnv
 		displayMainDir = sandbox.HostToContainerPath(sbHostRoot, mainDir)
 	} else {
-		base, tmpDir, bashEnv = isolateRunTools(baseTools, mainDir, "", RuntimeEnv(m.workDir, m.proxyAddr, m.proxyCACert))
+		base, tmpDir, bashEnv = isolateRunTools(baseTools, mainDir, "", RuntimeEnv(m.workDir, m.proxyAddr, m.proxyCACert, ToolPathsFor(ctx)...))
 	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: mainDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)

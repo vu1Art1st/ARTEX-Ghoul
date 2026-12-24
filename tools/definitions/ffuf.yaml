@@ -1,0 +1,165 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "ffuf"
+command: "ffuf"
+args: ["-noninteractive", "-s"]
+enabled: true
+timeout_seconds: 900
+short_description: "Web fuzzer: brute-force paths, parameters, and virtual hosts with ffuf."
+description: |
+  Fuzz a web target with ffuf. The FUZZ keyword in the URL, headers, or POST
+  body is replaced from the wordlist.
+
+  Notes:
+  - `target` (-u) and `wordlist` (-w) are required. The URL must contain the
+    FUZZ keyword for path fuzzing, e.g. https://example.com/FUZZ.
+  - Use `filter_codes` (-fc), `filter_size` (-fs), `filter_words` (-fw),
+    `filter_lines` (-fl), `filter_regex` (-fr), or `filter_time` (-ft) to tame
+    noisy results; `match_codes` (-mc) overrides ffuf default matchers.
+  - `-noninteractive -s` are always applied so ffuf never waits on its console.
+  - `additional_args` is tokenized into argv entries (for example
+    "-H Host:FUZZ -e .php,.bak") and is never evaluated by a shell.
+  - Only fuzz targets you are authorized to test.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Target URL containing FUZZ, e.g. https://example.com/FUZZ (-u)."
+    required: true
+    flag: "-u"
+    format: "flag"
+  - name: "wordlist"
+    type: "string"
+    description: "Wordlist path, optionally with a keyword suffix like list.txt:KEYWORD (-w)."
+    required: true
+    flag: "-w"
+    format: "flag"
+  - name: "method"
+    type: "string"
+    description: "HTTP method (-X): GET, POST, PUT, DELETE, PATCH, HEAD, or OPTIONS."
+    required: false
+    flag: "-X"
+    format: "flag"
+    options: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
+  - name: "data"
+    type: "string"
+    description: "POST request body (-d), may contain FUZZ."
+    required: false
+    flag: "-d"
+    format: "flag"
+  - name: "headers"
+    type: "string"
+    description: "One custom header as Name: Value (-H). Use additional_args for multiple headers."
+    required: false
+    flag: "-H"
+    format: "flag"
+  - name: "cookie"
+    type: "string"
+    description: "Cookie header value (-b)."
+    required: false
+    flag: "-b"
+    format: "flag"
+  - name: "match_codes"
+    type: "string"
+    description: "Status codes to match (-mc), e.g. 200,302 or all."
+    required: false
+    flag: "-mc"
+    format: "flag"
+  - name: "filter_codes"
+    type: "string"
+    description: "Status codes to filter out (-fc), e.g. 404,403 or 400-499."
+    required: false
+    flag: "-fc"
+    format: "flag"
+  - name: "filter_size"
+    type: "string"
+    description: "Response sizes to filter out (-fs), e.g. 42 or 100-200."
+    required: false
+    flag: "-fs"
+    format: "flag"
+  - name: "filter_words"
+    type: "string"
+    description: "Response word counts to filter out (-fw)."
+    required: false
+    flag: "-fw"
+    format: "flag"
+  - name: "filter_lines"
+    type: "string"
+    description: "Response line counts to filter out (-fl)."
+    required: false
+    flag: "-fl"
+    format: "flag"
+  - name: "filter_regex"
+    type: "string"
+    description: "Regular expression for responses to filter out (-fr)."
+    required: false
+    flag: "-fr"
+    format: "flag"
+  - name: "filter_time"
+    type: "string"
+    description: "Filter responses by time to first byte (-ft), e.g. >100 or <50."
+    required: false
+    flag: "-ft"
+    format: "flag"
+  - name: "threads"
+    type: "int"
+    description: "Number of concurrent threads (-t)."
+    required: false
+    flag: "-t"
+    format: "flag"
+  - name: "rate"
+    type: "int"
+    description: "Requests per second (-rate; 0 means unlimited)."
+    required: false
+    flag: "-rate"
+    format: "flag"
+  - name: "delay"
+    type: "string"
+    description: "Delay between requests (-p): seconds or a range like 0.1-2.0."
+    required: false
+    flag: "-p"
+    format: "flag"
+  - name: "timeout"
+    type: "int"
+    description: "Per-request timeout in seconds (-timeout)."
+    required: false
+    flag: "-timeout"
+    format: "flag"
+  - name: "recursion"
+    type: "bool"
+    description: "Enable recursive scanning (-recursion). Defaults to false."
+    required: false
+    flag: "-recursion"
+    format: "flag"
+    default: false
+  - name: "auto_calibrate"
+    type: "bool"
+    description: "Automatically calibrate filtering options (-ac). Defaults to false."
+    required: false
+    flag: "-ac"
+    format: "flag"
+    default: false
+  - name: "proxy"
+    type: "string"
+    description: "Proxy URL (-x), e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:1080."
+    required: false
+    flag: "-x"
+    format: "flag"
+  - name: "output"
+    type: "string"
+    description: "Write results to this file (-o), relative to the session workspace."
+    required: false
+    flag: "-o"
+    format: "flag"
+  - name: "output_format"
+    type: "string"
+    description: "Output file format (-of): json, ejson, html, md, csv, or ecsv."
+    required: false
+    flag: "-of"
+    format: "flag"
+    options: ["json", "ejson", "html", "md", "csv", "ecsv"]
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra ffuf flags tokenized into argv entries, for example
+      "-e .php,.bak -H Host:FUZZ". Never evaluated by a shell.
+    required: false
+    format: "positional"

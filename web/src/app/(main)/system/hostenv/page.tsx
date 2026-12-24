@@ -1,17 +1,28 @@
 "use client";
 
 import * as React from "react";
-import { CheckIcon, DownloadIcon, LoaderCircleIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, LoaderCircleIcon, PackageIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { api } from "@/lib/api";
-import type { HostTool, HostenvStatus } from "@/lib/types";
+import type { CatalogItem, HostTool, HostenvStatus } from "@/lib/types";
 import { HostInstallJobs } from "@/components/host-install-jobs";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 const categories: Record<string, string> = {
@@ -23,6 +34,38 @@ const categories: Record<string, string> = {
   material: "资料与字典",
 };
 
+type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
+
+const catalogStates: Record<string, { label: string; variant: BadgeVariant }> = {
+  installed: { label: "已安装", variant: "default" },
+  missing: { label: "未安装", variant: "secondary" },
+  not_executable: { label: "不可执行", variant: "destructive" },
+  update_required: { label: "需更新", variant: "outline" },
+  checksum_mismatch: { label: "校验和不匹配", variant: "destructive" },
+  verify_failed: { label: "校验失败", variant: "destructive" },
+  unsupported: { label: "不支持", variant: "secondary" },
+  disabled: { label: "已禁用", variant: "secondary" },
+  error: { label: "异常", variant: "destructive" },
+};
+
+const catalogSources: Record<string, string> = {
+  artifact: "Release 产物",
+  "source-build": "源码构建",
+  system: "系统",
+  python: "Python",
+  bundled: "内置",
+  builtin: "内置",
+  disabled: "已禁用",
+};
+
+function catalogStateMeta(state: string): { label: string; variant: BadgeVariant } {
+  return catalogStates[state] ?? { label: state || "未知", variant: "outline" };
+}
+
+function catalogSourceLabel(source: string): string {
+  return catalogSources[source] ?? source ?? "未知";
+}
+
 export default function HostenvPage() {
   const [status, setStatus] = React.useState<HostenvStatus | null>(null);
   const [query, setQuery] = React.useState("");
@@ -31,6 +74,17 @@ export default function HostenvPage() {
   const [busy, setBusy] = React.useState(false);
   const [refreshKey, setRefreshKey] = React.useState(0);
 
+  // Tool Catalog（只读状态/校验/安装）。
+  const [catalog, setCatalog] = React.useState<CatalogItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = React.useState(false);
+  const [catalogError, setCatalogError] = React.useState("");
+  const [catalogBusy, setCatalogBusy] = React.useState("");
+  const [catalogSourceBuild, setCatalogSourceBuild] = React.useState(false);
+  const [catalogAgentInstall, setCatalogAgentInstall] = React.useState(false);
+  const [catalogOverrides, setCatalogOverrides] = React.useState<Record<string, boolean>>({});
+  const [savingCatalogFlags, setSavingCatalogFlags] = React.useState(false);
+  const [pendingInstall, setPendingInstall] = React.useState<CatalogItem | null>(null);
+
   const load = React.useCallback(() => {
     api.hostenvStatus().then((s) => {
       setStatus(s);
@@ -38,6 +92,89 @@ export default function HostenvPage() {
     }).catch((e) => toast.error(`环境体检失败：${(e as Error).message}`));
   }, []);
   React.useEffect(load, [load]);
+
+  const loadCatalog = React.useCallback(() => {
+    setCatalogLoading(true);
+    api
+      .toolCatalog()
+      .then((r) => {
+        setCatalog(r.items);
+        setCatalogSourceBuild(!!r.sourceBuildEnabled);
+        setCatalogAgentInstall(!!r.agentInstallEnabled);
+        setCatalogError("");
+      })
+      .catch((e) => setCatalogError((e as Error).message))
+      .finally(() => setCatalogLoading(false));
+  }, []);
+
+  const loadCatalogFlags = React.useCallback(() => {
+    api
+      .settings()
+      .then((s) => setCatalogOverrides(s.sophon_env_overrides ?? {}))
+      .catch(() => undefined);
+  }, []);
+
+  React.useEffect(() => {
+    loadCatalog();
+    loadCatalogFlags();
+  }, [loadCatalog, loadCatalogFlags]);
+
+  const saveCatalogFlags = () => {
+    setSavingCatalogFlags(true);
+    api
+      .setSettings({
+        tool_catalog_source_build_enabled: catalogSourceBuild,
+        tool_catalog_agent_install_enabled: catalogAgentInstall,
+      })
+      .then(() => {
+        toast.success("已保存 Catalog 开关");
+        loadCatalog();
+        loadCatalogFlags();
+      })
+      .catch((e) => toast.error(`保存失败：${(e as Error).message}`))
+      .finally(() => setSavingCatalogFlags(false));
+  };
+
+  const verifyCatalogItem = async (item: CatalogItem) => {
+    setCatalogBusy(`verify:${item.name}`);
+    try {
+      const st = await api.toolCatalogVerify(item.name);
+      const meta = catalogStateMeta(st?.state ?? "");
+      toast.success(
+        `校验完成：${item.name} · ${st?.state ? meta.label : "已返回"}${st?.detail ? ` · ${st.detail}` : ""}`,
+      );
+      loadCatalog();
+    } catch (e) {
+      toast.error(`校验失败：${(e as Error).message}`);
+      loadCatalog();
+    } finally {
+      setCatalogBusy("");
+    }
+  };
+
+  const confirmCatalogInstall = async () => {
+    const item = pendingInstall;
+    if (!item) return;
+    setCatalogBusy(`install:${item.name}`);
+    try {
+      const st = await api.toolCatalogInstall(item.name, {
+        confirm: true,
+        ...(item.installed ? { force: true } : {}),
+      });
+      const meta = catalogStateMeta(st?.state ?? "");
+      toast.success(
+        `${item.installed ? "重装" : "安装"}已提交：${item.name}${st?.state ? ` · ${meta.label}` : ""}`,
+      );
+      setPendingInstall(null);
+      setRefreshKey((v) => v + 1);
+      loadCatalog();
+    } catch (e) {
+      toast.error(`${item.installed ? "重装" : "安装"}失败：${(e as Error).message}`);
+      setPendingInstall(null);
+    } finally {
+      setCatalogBusy("");
+    }
+  };
 
   const tools = React.useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -159,7 +296,173 @@ export default function HostenvPage() {
         </div>
       </section>
 
-      <HostInstallJobs refreshKey={refreshKey} />
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <PackageIcon className="size-4" />
+              Tool Catalog
+            </h2>
+            <p className="text-muted-foreground text-sm">
+              已审核工具的版本、来源与安装状态；优先使用 Release 产物，源码构建仅作兜底（默认关闭）。安装后不会自动升级。
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              loadCatalog();
+              loadCatalogFlags();
+            }}
+            disabled={catalogLoading}
+          >
+            <RefreshCwIcon className={catalogLoading ? "animate-spin" : ""} /> 刷新 Catalog
+          </Button>
+        </div>
+
+        <div className="border-amber-500/40 bg-amber-500/10 text-muted-foreground rounded-md border px-3 py-2 text-xs">
+          <b>Catalog 不是白名单，Agent 仍可自行下载构建</b>
+          ：Catalog 只提供已审核工具的快速安装、校验与版本管理，不限制 Agent 通过 Bash 自行下载或构建工具。
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-3">
+          <div className="flex items-center gap-2">
+            <Switch
+              id="catalog-source-build"
+              checked={catalogSourceBuild}
+              disabled={savingCatalogFlags || !!catalogOverrides["tool_catalog_source_build_enabled"]}
+              onCheckedChange={setCatalogSourceBuild}
+            />
+            <Label htmlFor="catalog-source-build" className="text-sm font-normal">
+              允许源码构建兜底
+              {catalogOverrides["tool_catalog_source_build_enabled"] && (
+                <span className="text-muted-foreground ml-1 text-xs">由环境变量覆盖</span>
+              )}
+            </Label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="catalog-agent-install"
+              checked={catalogAgentInstall}
+              disabled={savingCatalogFlags || !!catalogOverrides["tool_catalog_agent_install_enabled"]}
+              onCheckedChange={setCatalogAgentInstall}
+            />
+            <Label htmlFor="catalog-agent-install" className="text-sm font-normal">
+              允许 Agent 触发安装
+              {catalogOverrides["tool_catalog_agent_install_enabled"] && (
+                <span className="text-muted-foreground ml-1 text-xs">由环境变量覆盖</span>
+              )}
+            </Label>
+          </div>
+          <Button size="sm" onClick={saveCatalogFlags} disabled={savingCatalogFlags}>
+            {savingCatalogFlags ? "保存中…" : "保存开关"}
+          </Button>
+          <span className="text-muted-foreground text-xs">源码构建与 Agent 安装默认关闭；修改后对之后的操作生效。</span>
+        </div>
+
+        {catalogError ? (
+          <div className="border-destructive/40 bg-destructive/5 rounded-md border p-4">
+            <p className="text-destructive text-sm font-medium">Tool Catalog 暂不可用</p>
+            <p className="text-muted-foreground mt-1 text-xs">
+              {catalogError}。请确认「系统配置 → 工具与扩展」中的 Tool Catalog 已开启，且服务端已配置 Catalog 目录。
+            </p>
+            <Button size="sm" variant="outline" className="mt-2" onClick={loadCatalog}>
+              重试
+            </Button>
+          </div>
+        ) : catalogLoading && catalog.length === 0 ? (
+          <p className="text-muted-foreground text-sm">加载中…</p>
+        ) : catalog.length === 0 ? (
+          <p className="text-muted-foreground border p-4 text-sm">Catalog 中暂无条目；请检查打包目录或服务端启动配置。</p>
+        ) : (
+          <div className="grid gap-2">
+            {catalog.map((item) => {
+              const st = catalogStateMeta(item.state);
+              const verifying = catalogBusy === `verify:${item.name}`;
+              const installing = catalogBusy === `install:${item.name}`;
+              return (
+                <div key={item.name} className="grid gap-2 rounded-md border p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-medium">{item.name}</span>
+                    <Badge variant="outline" className="font-mono">
+                      v{item.version || "?"}
+                    </Badge>
+                    <Badge variant={st.variant}>{st.label}</Badge>
+                    {item.license && <Badge variant="secondary">许可：{item.license}</Badge>}
+                    <span className="text-muted-foreground text-xs">
+                      {catalogSourceLabel(item.source)}
+                      {item.architecture ? ` · ${item.architecture}` : ""}
+                    </span>
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => verifyCatalogItem(item)}
+                        disabled={!!catalogBusy}
+                      >
+                        {verifying && <LoaderCircleIcon className="animate-spin" />} 校验
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={item.installed ? "outline" : "default"}
+                        onClick={() => setPendingInstall(item)}
+                        disabled={!!catalogBusy || !item.installable}
+                        title={item.installable ? undefined : "当前条目不可通过 Catalog 安装"}
+                      >
+                        {installing ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}
+                        {item.installed ? "重装" : "安装"}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-muted-foreground text-xs leading-relaxed">{item.description || "（无描述）"}</p>
+                  <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px]">
+                    {item.installedVersion && <span>已安装版本：{item.installedVersion}</span>}
+                    {item.executable && <span>入口：{item.executable}</span>}
+                    {item.sha256 && <span title={item.sha256}>sha256：{item.sha256.slice(0, 12)}…</span>}
+                    {!item.installable && <span>不可安装</span>}
+                  </div>
+                  {item.detail && <p className="text-muted-foreground text-xs">说明：{item.detail}</p>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <HostInstallJobs refreshKey={refreshKey} onSettled={loadCatalog} />
+
+      <AlertDialog
+        open={pendingInstall !== null}
+        onOpenChange={(o) => {
+          if (!o && !catalogBusy) setPendingInstall(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingInstall?.installed ? "重装" : "安装"} Catalog 工具「{pendingInstall?.name}」？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingInstall?.installed
+                ? `将按 Catalog 清单重新下载或构建 ${pendingInstall?.name} v${pendingInstall?.version} 并覆盖现有安装（${pendingInstall?.installedVersion || "未知版本"}），安装过程与结果会记入下方安装任务。`
+                : `将按 Catalog 清单下载或构建 ${pendingInstall?.name} v${pendingInstall?.version}（来源：${catalogSourceLabel(pendingInstall?.source ?? "")}），安装过程与结果会记入下方安装任务。`}
+              该操作不会限制 Agent 自行下载构建其他工具。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!catalogBusy}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!!catalogBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmCatalogInstall();
+              }}
+            >
+              {catalogBusy.startsWith("install:") ? "处理中…" : pendingInstall?.installed ? "确认重装" : "确认安装"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

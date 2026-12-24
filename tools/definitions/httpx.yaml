@@ -1,0 +1,126 @@
+# Native definition written for Ghoul. Targets ProjectDiscovery httpx (the
+# binary installed by the managed tool catalog), not the Python httpx CLI.
+name: "httpx"
+command: "httpx"
+args: []
+enabled: true
+timeout_seconds: 600
+short_description: "HTTP probe: resolve live web endpoints and report status, title, and technology."
+description: |
+  Probe web targets with ProjectDiscovery httpx and print one compact result
+  per live endpoint.
+
+  Notes:
+  - `target` accepts a single URL/host; use `additional_args` for extra flags
+    such as `-l hosts.txt`, custom `-H` headers, or `-x` proxy.
+  - By default `-silent -nc -sc -title` are enabled so output stays compact and
+    includes status codes and page titles. Set `silent`, `no_color`,
+    `status_code`, or `title` to false to drop the corresponding flag.
+  - `tech_detect` adds `-td` (Wappalyzer-style technology detection).
+  - `follow_redirects` adds `-fr`; `ports` accepts nmap-style port syntax.
+  - Output is bounded and the process group is cleaned up at the timeout.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Target URL or host to probe, for example https://example.com or 10.0.0.5:8080."
+    required: true
+    flag: "-u"
+    format: "flag"
+  - name: "status_code"
+    type: "bool"
+    description: "Include the HTTP status code (-sc). Defaults to true."
+    required: false
+    flag: "-sc"
+    format: "flag"
+    default: true
+  - name: "title"
+    type: "bool"
+    description: "Include the page title (-title). Defaults to true."
+    required: false
+    flag: "-title"
+    format: "flag"
+    default: true
+  - name: "tech_detect"
+    type: "bool"
+    description: "Fingerprint web technologies (-td). Defaults to false."
+    required: false
+    flag: "-td"
+    format: "flag"
+    default: false
+  - name: "follow_redirects"
+    type: "bool"
+    description: "Follow HTTP redirects (-fr). Defaults to false."
+    required: false
+    flag: "-fr"
+    format: "flag"
+    default: false
+  - name: "threads"
+    type: "int"
+    description: "Number of worker threads (-threads)."
+    required: false
+    flag: "-threads"
+    format: "flag"
+  - name: "rate_limit"
+    type: "int"
+    description: "Maximum requests per second (-rl)."
+    required: false
+    flag: "-rl"
+    format: "flag"
+  - name: "timeout"
+    type: "int"
+    description: "Per-request timeout in seconds (-timeout)."
+    required: false
+    flag: "-timeout"
+    format: "flag"
+  - name: "retries"
+    type: "int"
+    description: "Number of retries for failed requests (-retries)."
+    required: false
+    flag: "-retries"
+    format: "flag"
+  - name: "ports"
+    type: "string"
+    description: "Ports to probe, e.g. 80,443,8080 or http:1-100,https:443 (-ports)."
+    required: false
+    flag: "-ports"
+    format: "flag"
+  - name: "headers"
+    type: "string"
+    description: "One custom header as Name: Value (-H). Use additional_args for more headers."
+    required: false
+    flag: "-H"
+    format: "flag"
+  - name: "output"
+    type: "string"
+    description: "Write results to this file (-o), relative to the session workspace."
+    required: false
+    flag: "-o"
+    format: "flag"
+  - name: "json"
+    type: "bool"
+    description: "Emit JSONL records (-json). Defaults to false."
+    required: false
+    flag: "-json"
+    format: "flag"
+    default: false
+  - name: "silent"
+    type: "bool"
+    description: "Suppress the banner and extra diagnostics (-silent). Defaults to true."
+    required: false
+    flag: "-silent"
+    format: "flag"
+    default: true
+  - name: "no_color"
+    type: "bool"
+    description: "Disable ANSI colors (-nc). Defaults to true."
+    required: false
+    flag: "-nc"
+    format: "flag"
+    default: true
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra httpx flags tokenized into argv entries, for example
+      "-l hosts.txt -H Authorization:Bearer-x". Never evaluated by a shell.
+    required: false
+    format: "positional"

@@ -1,0 +1,127 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "nuclei"
+command: "nuclei"
+args: []
+enabled: true
+timeout_seconds: 900
+short_description: "Template-driven vulnerability scanner: run nuclei templates against a target URL."
+description: |
+  Scan a target with nuclei templates and report findings.
+
+  Notes:
+  - `target` is passed via `-u`; for a target list use `additional_args` with
+    `-l targets.txt`.
+  - Narrow the template set with `templates` (-t), `tags`, `severity` (-s),
+    or `template_id` (-id); exclude with `exclude_tags` / `exclude_id`.
+  - `-silent -nc` are enabled by default for compact, non-colored findings.
+  - `no_interactsh` adds `-ni` to disable OAST/interactsh callbacks.
+  - Be mindful of target authorization and scan noise; `rate_limit` and
+    `concurrency` help control load.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Target URL or host to scan (passed to -u)."
+    required: true
+    flag: "-u"
+    format: "flag"
+  - name: "templates"
+    type: "string"
+    description: "Template file, directory, or comma-separated list (-t)."
+    required: false
+    flag: "-t"
+    format: "flag"
+  - name: "tags"
+    type: "string"
+    description: "Only run templates matching these comma-separated tags (-tags)."
+    required: false
+    flag: "-tags"
+    format: "flag"
+  - name: "exclude_tags"
+    type: "string"
+    description: "Exclude templates matching these comma-separated tags (-etags)."
+    required: false
+    flag: "-etags"
+    format: "flag"
+  - name: "severity"
+    type: "string"
+    description: "Comma-separated severities: info, low, medium, high, critical, unknown (-s)."
+    required: false
+    flag: "-s"
+    format: "flag"
+  - name: "template_id"
+    type: "string"
+    description: "Only run the given template IDs (comma-separated, wildcards allowed) via -id."
+    required: false
+    flag: "-id"
+    format: "flag"
+  - name: "exclude_id"
+    type: "string"
+    description: "Exclude the given template IDs via -eid."
+    required: false
+    flag: "-eid"
+    format: "flag"
+  - name: "rate_limit"
+    type: "int"
+    description: "Maximum requests per second (-rl)."
+    required: false
+    flag: "-rl"
+    format: "flag"
+  - name: "concurrency"
+    type: "int"
+    description: "Number of templates executed in parallel (-c)."
+    required: false
+    flag: "-c"
+    format: "flag"
+  - name: "timeout"
+    type: "int"
+    description: "Per-request timeout in seconds (-timeout)."
+    required: false
+    flag: "-timeout"
+    format: "flag"
+  - name: "retries"
+    type: "int"
+    description: "Number of retries per failed request (-retries)."
+    required: false
+    flag: "-retries"
+    format: "flag"
+  - name: "no_interactsh"
+    type: "bool"
+    description: "Disable interactsh/OAST callbacks (-ni). Defaults to false."
+    required: false
+    flag: "-ni"
+    format: "flag"
+    default: false
+  - name: "silent"
+    type: "bool"
+    description: "Show findings only (-silent). Defaults to true."
+    required: false
+    flag: "-silent"
+    format: "flag"
+    default: true
+  - name: "no_color"
+    type: "bool"
+    description: "Disable ANSI colors (-nc). Defaults to true."
+    required: false
+    flag: "-nc"
+    format: "flag"
+    default: true
+  - name: "jsonl"
+    type: "bool"
+    description: "Emit JSONL output (-jsonl). Defaults to false."
+    required: false
+    flag: "-jsonl"
+    format: "flag"
+    default: false
+  - name: "output"
+    type: "string"
+    description: "Write findings to this file (-o), relative to the session workspace."
+    required: false
+    flag: "-o"
+    format: "flag"
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra nuclei flags tokenized into argv entries, for example
+      "-l targets.txt -stats". Never evaluated by a shell.
+    required: false
+    format: "positional"

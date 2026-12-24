@@ -1,0 +1,21 @@
+name: jadx
+version: 1.5.7
+description: "Android/Java 反编译命令行工具（上游 skylot/jadx）。"
+license: Apache-2.0
+verify_args:
+  - "--version"
+artifacts:
+  linux-amd64:
+    url: https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip
+    sha256: 1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3
+    destination: jadx
+    archive: zip
+    directory: true
+    entry: bin/jadx
+  linux-arm64:
+    url: https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip
+    sha256: 1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3
+    destination: jadx
+    archive: zip
+    directory: true
+    entry: bin/jadx

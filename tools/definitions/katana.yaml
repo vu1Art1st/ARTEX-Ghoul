@@ -1,0 +1,118 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "katana"
+command: "katana"
+args: []
+enabled: true
+timeout_seconds: 900
+short_description: "Web crawler: discover endpoints, links, and JavaScript-derived URLs."
+description: |
+  Crawl a web target with katana and list discovered endpoints.
+
+  Notes:
+  - `target` is passed via `-u`; for a URL list use `additional_args` with
+    `-l urls.txt`.
+  - `depth` limits crawl depth (katana default 3); `js_crawl` (-jc) parses
+    endpoints inside JavaScript files; `headless` (-hl) enables hybrid
+    headless crawling.
+  - `field_scope` (-fs) controls scope matching: rdn, fqdn, or dn.
+  - `-silent -nc` are enabled by default for clean output.
+  - Only crawl targets you are authorized to test; control request volume with
+    `rate_limit`, `concurrency`, and `parallelism`.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Target URL to crawl (-u)."
+    required: true
+    flag: "-u"
+    format: "flag"
+  - name: "depth"
+    type: "int"
+    description: "Maximum crawl depth (-d)."
+    required: false
+    flag: "-d"
+    format: "flag"
+  - name: "js_crawl"
+    type: "bool"
+    description: "Parse endpoints from JavaScript files (-jc). Defaults to false."
+    required: false
+    flag: "-jc"
+    format: "flag"
+    default: false
+  - name: "headless"
+    type: "bool"
+    description: "Enable hybrid headless crawling (-hl). Defaults to false."
+    required: false
+    flag: "-hl"
+    format: "flag"
+    default: false
+  - name: "concurrency"
+    type: "int"
+    description: "Number of concurrent fetchers (-c)."
+    required: false
+    flag: "-c"
+    format: "flag"
+  - name: "parallelism"
+    type: "int"
+    description: "Number of concurrent inputs processed (-p)."
+    required: false
+    flag: "-p"
+    format: "flag"
+  - name: "rate_limit"
+    type: "int"
+    description: "Maximum requests per second (-rl)."
+    required: false
+    flag: "-rl"
+    format: "flag"
+  - name: "timeout"
+    type: "int"
+    description: "Per-request timeout in seconds (-timeout)."
+    required: false
+    flag: "-timeout"
+    format: "flag"
+  - name: "field_scope"
+    type: "string"
+    description: "Scope field for matching discovered URLs: rdn, fqdn, or dn (-fs)."
+    required: false
+    flag: "-fs"
+    format: "flag"
+    options: ["rdn", "fqdn", "dn"]
+  - name: "headers"
+    type: "string"
+    description: "One custom request header as Name: Value (-H). Use additional_args for more."
+    required: false
+    flag: "-H"
+    format: "flag"
+  - name: "output"
+    type: "string"
+    description: "Write discovered URLs to this file (-o), relative to the session workspace."
+    required: false
+    flag: "-o"
+    format: "flag"
+  - name: "jsonl"
+    type: "bool"
+    description: "Emit JSONL output (-jsonl). Defaults to false."
+    required: false
+    flag: "-jsonl"
+    format: "flag"
+    default: false
+  - name: "silent"
+    type: "bool"
+    description: "Suppress banner and diagnostics (-silent). Defaults to true."
+    required: false
+    flag: "-silent"
+    format: "flag"
+    default: true
+  - name: "no_color"
+    type: "bool"
+    description: "Disable ANSI colors (-nc). Defaults to true."
+    required: false
+    flag: "-nc"
+    format: "flag"
+    default: true
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra katana flags tokenized into argv entries, for example
+      "-l urls.txt -kf all". Never evaluated by a shell.
+    required: false
+    format: "positional"

@@ -2906,3 +2906,59 @@ ALTER TABLE traffic_tamper_hook_versions ADD COLUMN IF NOT EXISTS source_sha256 
 ALTER TABLE traffic_tamper_hook_versions ADD COLUMN IF NOT EXISTS priority INT NOT NULL DEFAULT 0;
 ALTER TABLE traffic_tamper_hook_versions ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT '';
 ALTER TABLE traffic_tamper_hook_versions ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT false;
+
+-- =====================================================================
+-- Sophon absorption (V3): MCP runtime state/tool settings; Agent tool registry
+-- Append-only: these blocks are idempotent and never alter existing columns.
+-- =====================================================================
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS tool_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mcp_tools_cache ADD COLUMN IF NOT EXISTS schema JSONB;
+
+CREATE TABLE IF NOT EXISTS mcp_tool_settings (
+    server_name TEXT NOT NULL,
+    tool_name   TEXT NOT NULL,
+    enabled     BOOLEAN NOT NULL DEFAULT true,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (server_name, tool_name)
+);
+
+CREATE TABLE IF NOT EXISTS agent_tool_registry (
+    id              BIGSERIAL PRIMARY KEY,
+    owner_user_id   TEXT NOT NULL DEFAULT '',
+    project_id      TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT NOT NULL DEFAULT '',
+    scope           TEXT NOT NULL DEFAULT 'project' CHECK (scope IN ('session','project','global')),
+    name            TEXT NOT NULL,
+    command         TEXT NOT NULL,
+    args            JSONB NOT NULL DEFAULT '[]',
+    env             JSONB NOT NULL DEFAULT '{}',
+    version         TEXT NOT NULL DEFAULT '',
+    source          TEXT NOT NULL DEFAULT '',
+    health_check    JSONB NOT NULL DEFAULT '[]',
+    enabled         BOOLEAN NOT NULL DEFAULT true,
+    status          TEXT NOT NULL DEFAULT 'registered',
+    last_error      TEXT NOT NULL DEFAULT '',
+    shared_asset_id BIGINT NOT NULL DEFAULT 0,
+    shared_version  INTEGER NOT NULL DEFAULT 0,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(owner_user_id, project_id, conversation_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_tool_registry_scope
+    ON agent_tool_registry(owner_user_id, project_id, conversation_id, enabled, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_tool_paths (
+    id              BIGSERIAL PRIMARY KEY,
+    owner_user_id   TEXT NOT NULL DEFAULT '',
+    project_id      TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT NOT NULL DEFAULT '',
+    scope           TEXT NOT NULL DEFAULT 'project' CHECK (scope IN ('session','project','global')),
+    path            TEXT NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(owner_user_id, project_id, conversation_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_tool_paths_scope
+    ON agent_tool_paths(owner_user_id, project_id, conversation_id, updated_at DESC);

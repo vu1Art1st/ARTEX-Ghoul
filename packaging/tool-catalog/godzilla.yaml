@@ -1,0 +1,15 @@
+name: godzilla
+version: 3.1.9.2
+description: "Godzilla 官方协议桥所需的 GSL5 JAR（仅限授权测试；来源与许可见 packaging/godzilla/SOURCE.md）。"
+license: "GSL5 (authorized use; see packaging/godzilla/SOURCE.md)"
+artifacts:
+  linux-amd64:
+    url: https://github.com/kali789123/GodzillaSuper/releases/download/3.1.9.2/gsl5.jar
+    sha256: b071004c6f6df0f294bac799f95ed72e15cfe3ce72200c3dafde3827d952cf31
+    destination: gsl5.jar
+    mode: "0644"
+  linux-arm64:
+    url: https://github.com/kali789123/GodzillaSuper/releases/download/3.1.9.2/gsl5.jar
+    sha256: b071004c6f6df0f294bac799f95ed72e15cfe3ce72200c3dafde3827d952cf31
+    destination: gsl5.jar
+    mode: "0644"

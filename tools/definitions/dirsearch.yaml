@@ -1,0 +1,186 @@
+# Native definition written for Ghoul. See docs/plans/sophon-absorption.md (B2).
+name: "dirsearch"
+command: "dirsearch"
+args: []
+enabled: true
+timeout_seconds: 900
+short_description: "Web path discovery: brute-force directories and files with dirsearch."
+description: |
+  Discover web paths with dirsearch and report responses that pass the filter
+  settings.
+
+  Notes:
+  - `target` (-u) is required. `wordlist` (-w) overrides the built-in wordlist;
+    `extensions` (-e) sets extensions such as php,html,js.
+  - `-q --no-color` are enabled by default for compact, non-colored output.
+  - Use `include_status` (-i) and `exclude_status` (-x) to shape status-code
+    matching; `exclude_sizes`, `exclude_text`, and `exclude_regex` filter false
+    positives.
+  - `output_format` renders as --format=<value>; combine with `output` (-o).
+  - `additional_args` is tokenized into argv entries and never evaluated by a
+    shell. Only scan targets you are authorized to test.
+parameters:
+  - name: "target"
+    type: "string"
+    description: "Target URL, e.g. https://example.com (-u)."
+    required: true
+    flag: "-u"
+    format: "flag"
+  - name: "wordlist"
+    type: "string"
+    description: "Custom wordlist path or comma-separated list (-w)."
+    required: false
+    flag: "-w"
+    format: "flag"
+  - name: "extensions"
+    type: "string"
+    description: "Comma-separated extensions to test (-e), e.g. php,asp,js."
+    required: false
+    flag: "-e"
+    format: "flag"
+  - name: "threads"
+    type: "int"
+    description: "Number of worker threads (-t)."
+    required: false
+    flag: "-t"
+    format: "flag"
+  - name: "recursive"
+    type: "bool"
+    description: "Brute-force recursively (-r). Defaults to false."
+    required: false
+    flag: "-r"
+    format: "flag"
+    default: false
+  - name: "deep_recursive"
+    type: "bool"
+    description: "Recurse on every directory depth (--deep-recursive). Defaults to false."
+    required: false
+    flag: "--deep-recursive"
+    format: "flag"
+    default: false
+  - name: "include_status"
+    type: "string"
+    description: "Status codes to include (-i), e.g. 200,301,302 or 200-399."
+    required: false
+    flag: "-i"
+    format: "flag"
+  - name: "exclude_status"
+    type: "string"
+    description: "Status codes to exclude (-x), e.g. 404,400-499."
+    required: false
+    flag: "-x"
+    format: "flag"
+  - name: "exclude_sizes"
+    type: "string"
+    description: "Response sizes to exclude (--exclude-sizes), e.g. 0B,123B."
+    required: false
+    flag: "--exclude-sizes"
+    format: "flag"
+  - name: "exclude_text"
+    type: "string"
+    description: "Response text snippets to exclude (--exclude-text)."
+    required: false
+    flag: "--exclude-text"
+    format: "flag"
+  - name: "exclude_regex"
+    type: "string"
+    description: "Regular expression for responses to exclude (--exclude-regex)."
+    required: false
+    flag: "--exclude-regex"
+    format: "flag"
+  - name: "header"
+    type: "string"
+    description: "One custom header (-H), e.g. Authorization: Bearer x. Use additional_args for more."
+    required: false
+    flag: "-H"
+    format: "flag"
+  - name: "cookie"
+    type: "string"
+    description: "Cookie header value (--cookie)."
+    required: false
+    flag: "--cookie"
+    format: "flag"
+  - name: "user_agent"
+    type: "string"
+    description: "Custom User-Agent string (--user-agent)."
+    required: false
+    flag: "--user-agent"
+    format: "flag"
+  - name: "random_agent"
+    type: "bool"
+    description: "Choose a random User-Agent per request (--random-agent). Defaults to false."
+    required: false
+    flag: "--random-agent"
+    format: "flag"
+    default: false
+  - name: "timeout"
+    type: "int"
+    description: "Connection timeout in seconds (--timeout)."
+    required: false
+    flag: "--timeout"
+    format: "flag"
+  - name: "delay"
+    type: "string"
+    description: "Delay between requests in seconds (--delay), e.g. 0.5."
+    required: false
+    flag: "--delay"
+    format: "flag"
+  - name: "proxy"
+    type: "string"
+    description: "Proxy URL (--proxy), e.g. http://127.0.0.1:8080."
+    required: false
+    flag: "--proxy"
+    format: "flag"
+  - name: "max_rate"
+    type: "int"
+    description: "Maximum requests per second (--max-rate)."
+    required: false
+    flag: "--max-rate"
+    format: "flag"
+  - name: "retries"
+    type: "int"
+    description: "Number of retries for failed requests (--retries)."
+    required: false
+    flag: "--retries"
+    format: "flag"
+  - name: "full_url"
+    type: "bool"
+    description: "Print full URLs in the output (--full-url). Defaults to false."
+    required: false
+    flag: "--full-url"
+    format: "flag"
+    default: false
+  - name: "quiet"
+    type: "bool"
+    description: "Quiet mode (-q). Defaults to true."
+    required: false
+    flag: "-q"
+    format: "flag"
+    default: true
+  - name: "no_color"
+    type: "bool"
+    description: "Disable ANSI colors (--no-color). Defaults to true."
+    required: false
+    flag: "--no-color"
+    format: "flag"
+    default: true
+  - name: "output"
+    type: "string"
+    description: "Write the report to this file (-o), relative to the session workspace."
+    required: false
+    flag: "-o"
+    format: "flag"
+  - name: "output_format"
+    type: "string"
+    description: "Report format (--format=<value>): simple, plain, json, xml, md, csv, html, or sqlite."
+    required: false
+    flag: "--format"
+    format: "combined"
+    options: ["simple", "plain", "json", "xml", "md", "csv", "html", "sqlite"]
+  - name: "additional_args"
+    type: "string"
+    description: |
+      Extra dirsearch flags tokenized into argv entries, for example
+      "--exclude-redirect /login". Never evaluated by a shell.
+    required: false
+    format: "positional"

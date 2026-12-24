@@ -1,25 +1,51 @@
 {
-  "_comment": "Ghoul 外部工具钉版清单（移植自 artex-ymh，期 6 部署链加固）。path 相对 data 目录；env 为可选的路径覆盖环境变量（GHOUL_* 优先于清单里的 ARTEX_* 旧名；env 优先于 path）。sha256 空串 = 未钉（宁可留空也不编造），启动与 ghoul doctor 只校验非空的；哈希不匹配只警告不阻断（用户可能自编译）。已钉的哈希来自 2026-09 linux/amd64 实际部署的二进制；换版本时同步更新。impacket/nxc/pypykatz 是 Python venv 工具，部署时用符号链接指到 venv 入口（如 tools/nxc -> postx-venv/bin/nxc），impacket 条目链接到 venv bin 目录（目录条目只查存在性）。",
+  "_comment": "Ghoul 外部工具钉版清单（移植自 artex-ymh，期 6 部署链加固）。path 相对 data 目录；env 为可选的路径覆盖环境变量（GHOUL_* 优先于清单里的 ARTEX_* 旧名；env 优先于 path）。sha256 空串 = 未钉（宁可留空也不编造），启动与 ghoul doctor 只校验非空的；哈希不匹配只警告不阻断（用户可能自编译）。已钉的哈希来自 2026-09 linux/amd64 实际部署的二进制；换版本时同步更新。impacket/nxc/pypykatz 是 Python venv 工具，部署时用符号链接指到 venv 入口（如 tools/nxc -> postx-venv/bin/nxc），impacket 条目链接到 venv bin 目录（目录条目只查存在性）。suo5 条目在旧字段之外追加 artifacts（各平台 release 资产 URL/sha256）与 files（payload 模板逐文件 sha256，路径相对 tools/suo5-payloads）；旧字段与旧条目保持不变。",
   "tools": [
     {
       "name": "suo5",
       "purpose": "HTTP 隧道 CLI：目标无出网时经 webshell payload 建 socks5",
-      "version": "",
+      "version": "2.2.0",
       "platform": "linux/amd64",
       "sha256": "629dc3e537d611e2da7e5e0274900213e817d4057b344e6cb82bd95dee937d3b",
       "path": "tools/suo5",
       "env": "ARTEX_SUO5_PATH",
-      "category": "tunnel"
+      "category": "tunnel",
+      "upstream": "https://github.com/zema1/suo5",
+      "commit": "6904c18e276c2dc36250838d68135a5893c4f66b",
+      "license": "MIT",
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/zema1/suo5/releases/download/v2.2.0/suo5-linux-amd64",
+          "sha256": "629dc3e537d611e2da7e5e0274900213e817d4057b344e6cb82bd95dee937d3b",
+          "path": "tools/suo5"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/zema1/suo5/releases/download/v2.2.0/suo5-linux-arm64",
+          "sha256": "06ce70daa0b33a2abfbac790a8923df732dcd2b524a107763b8ac77df4fc6842",
+          "path": "tools/suo5"
+        }
+      }
     },
     {
       "name": "suo5-payloads",
-      "purpose": "suo5 的 webshell payload 目录（suo5.jsp/php/aspx，按会话语言选用）",
-      "version": "",
+      "purpose": "suo5 的 webshell payload 模板目录（suo5.jsp/php/aspx/js；按会话语言选用，js 随包暂不映射）",
+      "version": "2.2.0",
       "platform": "any",
       "sha256": "",
       "path": "tools/suo5-payloads",
       "env": "ARTEX_SUO5_PAYLOADS_DIR",
-      "category": "tunnel"
+      "category": "tunnel",
+      "upstream": "https://github.com/zema1/suo5",
+      "commit": "6904c18e276c2dc36250838d68135a5893c4f66b",
+      "license": "MIT",
+      "files": {
+        "suo5.jsp": "dce872632388cd739190e1c7ffbb48beb89d8653e44ffa805852a2857699f13f",
+        "suo5.php": "fd324c46f155c49f843429171b7aeabaf93f07474c0f58f937d8d3f2666fe883",
+        "suo5.aspx": "6e159e3e0ee8d5dc17a26b89c985761e35f0c52c0702027b88d8c5f8135d21af",
+        "suo5.js": "1dea0a79f21ff7b74e5920cc8a6dc5aa6f3955b10afe3dc586776e3dff5b0364",
+        "LICENSE": "5b7811ea5434fa0d6af9cd9e40d54f91d28bf52cb208a3c553695439722a736d",
+        "SOURCE.md": "3440974b0866092a0f2a48ea415b61d6df8998c12628482c8bdf886500ce4eac"
+      }
     },
     {
       "name": "chisel",

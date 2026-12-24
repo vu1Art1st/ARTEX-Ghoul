@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,8 +129,52 @@ func ResolveRuntime(workDir string) RuntimeResolution {
 	return r
 }
 
+// ToolPathProvider returns extra directories to prepend to the child-process PATH
+// for the current run context (Agent tool registry + catalog/tools dirs + explicit
+// extra dirs). It is wired by the server; nil/empty keeps PATH byte-identical to
+// the historical behavior. Only absolute existing directories are accepted.
+var ToolPathProvider func(ctx context.Context) []string
+
+// ToolPathsFor resolves and sanitizes the dynamic tool PATH entries for ctx.
+func ToolPathsFor(ctx context.Context) []string {
+	if ToolPathProvider == nil || ctx == nil {
+		return nil
+	}
+	return sanitizeToolPaths(ToolPathProvider(ctx))
+}
+
+func sanitizeToolPaths(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		item = strings.TrimSpace(item)
+		if item == "" || !filepath.IsAbs(item) {
+			continue
+		}
+		clean := filepath.Clean(item)
+		if clean == string(filepath.Separator) || strings.Contains(clean, ".."+string(filepath.Separator)) {
+			continue
+		}
+		info, err := os.Stat(clean)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out
+}
+
 // RuntimeEnv composes the resolved shared/system runtime with the target proxy env.
-func RuntimeEnv(workDir, proxyAddr, caCert string) []string {
+// extraPaths (validated existing absolute dirs) are prepended before the runtime
+// directories and the inherited system PATH; empty extraPaths keeps the old output.
+func RuntimeEnv(workDir, proxyAddr, caCert string, extraPaths ...string) []string {
 	r := ResolveRuntime(workDir)
 	root := r.SharedDir
 	libDir := filepath.Join(root, "lib")
@@ -190,6 +235,7 @@ func RuntimeEnv(workDir, proxyAddr, caCert string) []string {
 
 	sep := string(os.PathListSeparator)
 	pathParts := []string{}
+	pathParts = append(pathParts, sanitizeToolPaths(extraPaths)...)
 	for _, p := range []string{
 		filepath.Dir(r.VenvPython),
 		filepath.Join(uvRoot, "bin"),

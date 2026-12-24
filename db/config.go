@@ -832,11 +832,15 @@ type MCPServer struct {
 	Insecure      bool            `json:"insecure"` // http: skip TLS cert verification (self-signed servers, issue #108)
 	ToolAllowlist []string        `json:"tool_allowlist,omitempty"`
 	Tools         []string        `json:"tools,omitempty"` // cached tool names (mcp_tools_cache)
+	// Sophon absorption B1: runtime state written by discovery/connection tests.
+	Status    string `json:"status,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	ToolCount int    `json:"tool_count,omitempty"`
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
 	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,
-		COALESCE(tool_allowlist,'[]'::jsonb) FROM mcp_servers ORDER BY id`)
+		COALESCE(tool_allowlist,'[]'::jsonb),COALESCE(status,'unknown'),COALESCE(last_error,''),COALESCE(tool_count,0) FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -844,7 +848,7 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 	for rows.Next() {
 		var m MCPServer
 		var args, env, allowlist []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &allowlist); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &allowlist, &m.Status, &m.LastError, &m.ToolCount); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -882,15 +886,16 @@ func (d *DB) MCPToolNames(serverID int64) ([]string, error) {
 	return out, rows.Err()
 }
 
-// MCPTool is one cached tool of an MCP server (name + description).
+// MCPTool is one cached tool of an MCP server (name + description + schema).
 type MCPTool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"schema,omitempty"`
 }
 
-// MCPToolsDetailed returns the cached tools (name + description) for a server.
+// MCPToolsDetailed returns the cached tools (name + description + schema) for a server.
 func (d *DB) MCPToolsDetailed(serverID int64) ([]MCPTool, error) {
-	rows, err := d.Query(`SELECT tool_name, COALESCE(description,'') FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
+	rows, err := d.Query(`SELECT tool_name, COALESCE(description,''),schema FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -898,8 +903,12 @@ func (d *DB) MCPToolsDetailed(serverID int64) ([]MCPTool, error) {
 	var out []MCPTool
 	for rows.Next() {
 		var t MCPTool
-		if err := rows.Scan(&t.Name, &t.Description); err != nil {
+		var schema []byte
+		if err := rows.Scan(&t.Name, &t.Description, &schema); err != nil {
 			return nil, err
+		}
+		if len(schema) > 0 {
+			t.Schema = json.RawMessage(schema)
 		}
 		out = append(out, t)
 	}
@@ -917,8 +926,12 @@ func (d *DB) SaveMCPTools(serverID int64, tools []MCPTool) error {
 		return err
 	}
 	for _, t := range tools {
-		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description) VALUES ($1,$2,$3)
-ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description`, serverID, t.Name, t.Description); err != nil {
+		var schema any
+		if len(t.Schema) > 0 {
+			schema = string(t.Schema)
+		}
+		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description, schema) VALUES ($1,$2,$3,$4)
+ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description, schema=EXCLUDED.schema`, serverID, t.Name, t.Description, schema); err != nil {
 			return err
 		}
 	}

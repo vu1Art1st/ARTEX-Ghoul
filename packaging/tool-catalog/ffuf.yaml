@@ -1,0 +1,21 @@
+name: ffuf
+version: 2.3.0
+description: "高速 Web 目录与参数模糊测试工具（上游 ffuf/ffuf）。"
+license: MIT
+verify_args:
+  - "-V"
+artifacts:
+  linux-amd64:
+    url: https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_amd64.tar.gz
+    sha256: b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb
+    destination: ffuf
+    mode: "0755"
+    archive: tar.gz
+    member: ffuf
+  linux-arm64:
+    url: https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_arm64.tar.gz
+    sha256: e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8
+    destination: ffuf
+    mode: "0755"
+    archive: tar.gz
+    member: ffuf
