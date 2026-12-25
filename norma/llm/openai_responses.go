@@ -269,10 +269,10 @@ func (p *openaiResponsesProvider) Complete(ctx context.Context, req CompletionRe
 }
 
 type orUsage struct {
-	InputTokens        int `json:"input_tokens"`
-	OutputTokens       int `json:"output_tokens"`
-	InputTokensDetails struct {
-		CachedTokens int `json:"cached_tokens"`
+	InputTokens        *int `json:"input_tokens"`
+	OutputTokens       *int `json:"output_tokens"`
+	InputTokensDetails *struct {
+		CachedTokens *int `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
 }
 
@@ -280,11 +280,21 @@ type orUsage struct {
 // the full input including cached tokens (OpenAI semantics); CacheReadTokens is
 // the cached subset.
 func (u orUsage) norm() Usage {
-	return Usage{
-		InputTokens:     u.InputTokens,
-		OutputTokens:    u.OutputTokens,
-		CacheReadTokens: u.InputTokensDetails.CachedTokens,
+	var out Usage
+	out.Expected = UsageFieldInput | UsageFieldOutput | UsageFieldCacheRead
+	if u.InputTokens != nil {
+		out.InputTokens = *u.InputTokens
+		out.Present |= UsageFieldInput
 	}
+	if u.OutputTokens != nil {
+		out.OutputTokens = *u.OutputTokens
+		out.Present |= UsageFieldOutput
+	}
+	if u.InputTokensDetails != nil && u.InputTokensDetails.CachedTokens != nil {
+		out.CacheReadTokens = *u.InputTokensDetails.CachedTokens
+		out.Present |= UsageFieldCacheRead
+	}
+	return out
 }
 
 // parseResponsesResponse decodes a non-streaming /v1/responses body into the

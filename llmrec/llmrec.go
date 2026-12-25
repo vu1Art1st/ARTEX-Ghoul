@@ -290,10 +290,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 	if r.pg == nil {
 		return
 	}
-	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
-		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
-		return
-	}
+	usageStatus := usageExistenceStatus(usage)
 	err := r.pg.InsertLLMUsage(&db.LLMUsage{
 		TaskID:        taskID,
 		ExplorationID: expID,
@@ -306,10 +303,37 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		CacheRead:     usage.CacheReadTokens,
 		CacheWrite:    usage.CacheWriteTokens,
 		Status:        status,
+		UsageStatus:   usageStatus,
 	})
 	if err != nil {
-		log.Printf("[llmusage] insert: %v", err)
+		// A failed ledger write is itself a usage gap; make it explicit in logs
+		// instead of silently dropping the row.
+		log.Printf("[llmusage] insert failed gap=ledger_write_failed task=%q worker=%q model=%q status=%s usage_status=%s: %v",
+			taskID, worker, r.model, status, usageStatus, err)
 	}
+}
+
+// usageExistenceStatus classifies upstream usage presence. Explicit zeros are
+// reported when the provider decoder marked those fields present; a response
+// with no usage at all is missing; partially reported fields are partial.
+func usageExistenceStatus(usage llm.Usage) string {
+	if usage.Present == 0 {
+		if usage.InputTokens == 0 && usage.OutputTokens == 0 &&
+			usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+			return db.UsageStatusMissing
+		}
+		// Non-zero counts from a provider that did not expose presence metadata
+		// still prove partial reporting rather than no usage.
+		return db.UsageStatusPartial
+	}
+	expected := usage.Expected
+	if expected == 0 {
+		expected = llm.UsageFieldAll
+	}
+	if usage.HasPresent(expected) {
+		return db.UsageStatusReported
+	}
+	return db.UsageStatusPartial
 }
 
 // record persists one LLM call to PostgreSQL before the provider stream returns.

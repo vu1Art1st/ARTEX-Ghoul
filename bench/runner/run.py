@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from oracle import evaluate, match_findings, summarize  # noqa: E402
 from metrics import compute_run  # noqa: E402
+import manifest as bench_manifest  # noqa: E402
 
 BENCH_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = BENCH_DIR.parent
@@ -224,6 +225,26 @@ class Client:
         status, payload = self.request("PUT", "/api/settings", {"traffic_capture": True})
         if status != 200:
             raise SystemExit("enable traffic_capture failed (%s): %s" % (status, payload))
+
+    def enable_llm_record(self) -> None:
+        status, payload = self.request("PUT", "/api/settings", {"llm_record": True})
+        if status != 200:
+            raise SystemExit("enable llm_record failed (%s): %s" % (status, payload))
+
+    def list_llm_records(self, task_id: str, size: int = 500) -> list:
+        status, payload = self.request(
+            "GET", "/api/llm/records?task=%s&size=%d" % (
+                urllib.parse.quote(str(task_id)), size), timeout=30)
+        if status != 200 or not isinstance(payload, dict):
+            return []
+        records = payload.get("records")
+        return records if isinstance(records, list) else []
+
+    def get_llm_record(self, record_id) -> dict | None:
+        status, payload = self.request("GET", "/api/llm/records/%s" % record_id, timeout=30)
+        if status != 200 or not isinstance(payload, dict):
+            return None
+        return payload
 
     def create_task(self, fixture: dict) -> dict:
         body = {
@@ -597,6 +618,56 @@ def collect(client: Client, task_id: str, started: float, timed_out: bool,
     return snapshot
 
 
+def collect_runtime_metadata(client: Client, records: list) -> dict:
+    """Read captured LLM records for finished tasks and summarize manifest fields.
+
+    Only one recent and one oldest request per worker role are fetched in
+    detail, so a long run does not download every recorded body. Raw bodies
+    never leave this function; manifest.py keeps only hashes and model ids.
+    """
+    task_ids = []
+    for record in records:
+        task = ((record.get("snapshot") or {}).get("task") or {})
+        task_id = task.get("id") if isinstance(task, dict) else None
+        if task_id is not None and str(task_id) not in task_ids:
+            task_ids.append(str(task_id))
+    listed = []
+    for task_id in task_ids:
+        try:
+            listed.extend(client.list_llm_records(task_id))
+        except SystemExit:
+            continue
+    by_worker = {}
+    for rec in listed:
+        if not isinstance(rec, dict):
+            continue
+        worker = str(rec.get("worker") or "")
+        by_worker.setdefault(worker, []).append(rec)
+    selected_ids = []
+    for _, items in sorted(by_worker.items()):
+        chosen = [items[0]]
+        if len(items) > 1:
+            chosen.append(items[-1])
+        for rec in chosen:
+            rid = rec.get("id")
+            if rid is not None and rid not in selected_ids:
+                selected_ids.append(rid)
+    if not selected_ids:
+        for rec in listed[:4]:
+            rid = rec.get("id")
+            if rid is not None:
+                selected_ids.append(rid)
+    details = []
+    for rid in selected_ids:
+        try:
+            detail = client.get_llm_record(rid)
+        except SystemExit:
+            detail = None
+        if detail:
+            details.append(detail)
+    return bench_manifest.runtime_metadata_from_details(details, records_available=len(listed))
+
+
 # --------------------------------------------------------------------- run
 
 def _finding_count(task: dict) -> int:
@@ -606,7 +677,8 @@ def _finding_count(task: dict) -> int:
 
 def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int = 0,
                 keep: bool = False, experiment: str = "normal",
-                restart_after: int = 0, suite: str = "") -> dict:
+                restart_after: int = 0, suite: str = "",
+                manifest_sha256: str = "") -> dict:
     fixture = dict(fixture)
     token = new_token()
     fixture = load_fixture(fixture["_file"], token)
@@ -722,6 +794,7 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
         "tag": tag,
         "token": token,
         "git_commit": git_commit(),
+        "manifest_sha256": manifest_sha256,
         "started_at": started_iso,
         "finished_at": now(),
         "started_unix": int(started),
@@ -745,6 +818,7 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
         secrets.token_hex(2),
     ))
     out.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    record["_record_path"] = str(out)
     print(summarize(verdict), flush=True)
     print("[bench] wrote %s" % out, flush=True)
 
@@ -859,10 +933,26 @@ def cmd_list(args) -> int:
 def cmd_run(args) -> int:
     suite, fixtures = choose_fixtures(args)
     suite_tag = suite.get("tag") or args.tag
+    fixture_paths = [item.get("_file", "") for item in fixtures if item.get("_file")]
+    restart_spec = suite.get("restart") or {}
+    restart_fixture_id = args.restart_fixture or restart_spec.get("fixture")
+    if restart_fixture_id and not args.no_restart:
+        candidate_path = FIXTURE_DIR / (restart_fixture_id + ".json")
+        if candidate_path.exists():
+            fixture_paths.append(str(candidate_path))
+    manifest_config = bench_manifest.config_from_env(repeats=args.repeats)
+    manifest_doc = bench_manifest.build_manifest(
+        manifest_config, repo_dir=REPO_DIR,
+        fixture_paths=fixture_paths or None,
+    )
+    manifest_path = bench_manifest.write_tag_manifest(suite_tag, manifest_doc, RUN_DIR)
+    manifest_sha256 = manifest_doc["manifest_sha256"]
+    print("[bench] manifest=%s digest=%s" % (manifest_path, manifest_sha256), flush=True)
     client = Client(env("GHOUL_BASE_URL", "http://127.0.0.1:18787"),
                     env("GHOUL_ADMIN_PASSWORD", "bench-admin-pass-123"))
     client.login()
     client.enable_traffic()
+    client.enable_llm_record()
 
     records = []
     if not args.only_restart:
@@ -872,9 +962,9 @@ def cmd_run(args) -> int:
                 records.append(run_fixture(
                     client, item, suite_tag, timeout_override=args.timeout,
                     keep=args.keep, suite=str(suite.get("id") or args.suite or ""),
+                    manifest_sha256=manifest_sha256,
                 ))
 
-    restart_spec = suite.get("restart") or {}
     if (restart_spec or args.restart_fixture) and not args.no_restart:
         fixture_id = args.restart_fixture or restart_spec.get("fixture")
         after = args.restart_after or parse_int(restart_spec.get("after_seconds"), 60)
@@ -889,7 +979,35 @@ def cmd_run(args) -> int:
             suite_tag, timeout_override=args.timeout, keep=args.keep,
             experiment="restart", restart_after=after,
             suite=str(suite.get("id") or args.suite or ""),
+            manifest_sha256=manifest_sha256,
         ))
+
+    if records:
+        runtime = collect_runtime_metadata(client, records)
+        manifest_config = dict(manifest_config)
+        manifest_config["runtime"] = runtime
+        manifest_doc = bench_manifest.build_manifest(
+            manifest_config, repo_dir=REPO_DIR,
+            fixture_paths=fixture_paths or None,
+        )
+        manifest_path = bench_manifest.write_tag_manifest(suite_tag, manifest_doc, RUN_DIR)
+        manifest_sha256 = manifest_doc["manifest_sha256"]
+        for record in records:
+            record["manifest_sha256"] = manifest_sha256
+            record_path = record.pop("_record_path", "")
+            if record_path and Path(record_path).exists():
+                try:
+                    saved = json.loads(Path(record_path).read_text(encoding="utf-8"))
+                    saved["manifest_sha256"] = manifest_sha256
+                    Path(record_path).write_text(
+                        json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+                except (OSError, json.JSONDecodeError):
+                    pass
+        print("[bench] runtime manifest=%s digest=%s source=%s records=%s prompts=%s tools=%s model=%s" % (
+            manifest_path, manifest_sha256, runtime.get("source"),
+            runtime.get("records_sampled"), runtime.get("system_prompt_variants"),
+            runtime.get("tool_schema_variants"),
+            runtime.get("actual_model_id") or runtime.get("actual_model_id_reason")), flush=True)
 
     failed = [r["fixture_id"] for r in records if not r["verdict"]["passed"]]
     print("\n[bench] %d/%d passed" % (len(records) - len(failed), len(records)))

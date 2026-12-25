@@ -170,12 +170,43 @@ func (m Message) Text() string {
 	return s
 }
 
+// UsageField identifies one canonical token-count field. Presence is kept
+// separately from the numeric value so an explicit upstream 0 can be told
+// apart from a field the upstream never reported.
+type UsageField uint8
+
+const (
+	UsageFieldInput UsageField = 1 << iota
+	UsageFieldOutput
+	UsageFieldCacheRead
+	UsageFieldCacheWrite
+	UsageFieldAll = UsageFieldInput | UsageFieldOutput | UsageFieldCacheRead | UsageFieldCacheWrite
+)
+
 // Usage reports token accounting, including prompt-cache tokens (FR-03.8).
 type Usage struct {
 	InputTokens      int `json:"input_tokens"`
 	OutputTokens     int `json:"output_tokens"`
 	CacheReadTokens  int `json:"cache_read_tokens"`
 	CacheWriteTokens int `json:"cache_write_tokens"`
+
+	// Present records which canonical fields the upstream explicitly reported
+	// (including explicit zeros). Expected records the full set the provider's
+	// wire schema can report; callers use Present&Expected to distinguish
+	// reported from partial usage. Both are transport metadata and are never
+	// serialized into recorded response bodies.
+	Present  UsageField `json:"-"`
+	Expected UsageField `json:"-"`
+}
+
+// HasPresent reports whether every field in mask was explicitly reported.
+func (u Usage) HasPresent(mask UsageField) bool {
+	return mask != 0 && u.Present&mask == mask
+}
+
+func (u *Usage) addPresence(o Usage) {
+	u.Present |= o.Present
+	u.Expected |= o.Expected
 }
 
 // Add accumulates token counts from another Usage.
@@ -184,6 +215,7 @@ func (u *Usage) Add(o Usage) {
 	u.OutputTokens += o.OutputTokens
 	u.CacheReadTokens += o.CacheReadTokens
 	u.CacheWriteTokens += o.CacheWriteTokens
+	u.addPresence(o)
 }
 
 // MergeEcho folds a usage report that may re-echo fields already counted by an
@@ -203,6 +235,7 @@ func (u *Usage) MergeEcho(o Usage) {
 	if o.CacheWriteTokens > u.CacheWriteTokens {
 		u.CacheWriteTokens = o.CacheWriteTokens
 	}
+	u.addPresence(o)
 }
 
 // ToolSchema is a tool definition exposed to the model.

@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from metrics import aggregate, compare_runsets, format_comparison  # noqa: E402
+import manifest as bench_manifest  # noqa: E402
 
 BENCH_DIR = Path(__file__).resolve().parents[1]
 RUN_DIR = BENCH_DIR / "runs"
@@ -65,6 +66,41 @@ def select(records, tag=None, suite=None, fixtures=None) -> list:
         wanted = set(fixtures)
         out = [r for r in out if str(r.get("fixture_id")) in wanted]
     return out
+
+
+def _manifest_digests(records, tag=None, run_dir=None) -> set:
+    digests = set()
+    for record in records:
+        digest = record.get("manifest_sha256")
+        if digest:
+            digests.add(str(digest))
+    doc = bench_manifest.load_tag_manifest(tag, run_dir) if tag else None
+    if doc and doc.get("manifest_sha256"):
+        digests.add(str(doc["manifest_sha256"]))
+    return digests
+
+
+def manifest_incompatibility(baseline, candidate, baseline_tag=None,
+                             candidate_tag=None, run_dir=None) -> dict:
+    """Return whether two run-sets lack a shared frozen manifest.
+
+    Legacy run records without any manifest remain comparable; as soon as one
+    side carries a manifest digest, both sides must agree on exactly one digest.
+    """
+    base = _manifest_digests(baseline, baseline_tag, run_dir)
+    cand = _manifest_digests(candidate, candidate_tag, run_dir)
+    info = {"baseline": sorted(base), "candidate": sorted(cand)}
+    if not base and not cand:
+        info.update({"incompatible": False, "status": "legacy_unavailable"})
+        return info
+    if not base or not cand:
+        info.update({"incompatible": True, "status": "one_side_missing"})
+        return info
+    if len(base) > 1 or len(cand) > 1 or base != cand:
+        info.update({"incompatible": True, "status": "digest_mismatch"})
+        return info
+    info.update({"incompatible": False, "status": "matched"})
+    return info
 
 
 def cmd_score(args) -> int:
@@ -118,6 +154,18 @@ def cmd_compare(args) -> int:
     cand_agg = aggregate(candidate, token_override=cand_override)
     result = compare_runsets(base_agg, cand_agg)
 
+    manifest_check = manifest_incompatibility(
+        baseline, candidate, args.baseline_tag, args.candidate_tag,
+    )
+    result["manifest"] = manifest_check
+    if manifest_check["incompatible"]:
+        result["verdict"] = "incomparable_manifest"
+        result["effective"] = False
+        result["reasons"].append(
+            "incomparable_manifest（%s）：基线=%s 候选=%s" % (
+                manifest_check["status"],
+                manifest_check["baseline"], manifest_check["candidate"]))
+
     # Model/commit mismatch makes a comparison hard to attribute.
     base_commits = base_agg.get("commits") or []
     cand_commits = cand_agg.get("commits") or []
@@ -147,7 +195,7 @@ def cmd_compare(args) -> int:
 
     if result["verdict"] == "regression":
         return 1
-    if result["verdict"] == "inconclusive":
+    if result["verdict"] in ("inconclusive", "incomparable_manifest"):
         return 2
     return 0
 

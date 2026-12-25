@@ -279,6 +279,9 @@ func parseAnthropicFrame(data string) (StreamEvent, bool, error) {
 			// not an echo of anything and MergeEcho would add it to the real count.
 			u := f.Message.Usage.norm()
 			u.OutputTokens = 0
+			// message_start's output_tokens is a placeholder, not a reported
+			// final count, so it must not count as a present output field.
+			u.Present &^= UsageFieldOutput
 			return StreamEvent{Type: SEMessageStart, Usage: u}, true, nil
 		}
 	case "content_block_start":
@@ -322,10 +325,10 @@ func parseAnthropicFrame(data string) (StreamEvent, bool, error) {
 }
 
 type anthropicUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	InputTokens              *int `json:"input_tokens"`
+	OutputTokens             *int `json:"output_tokens"`
+	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
 }
 
 // norm maps Anthropic usage to the canonical Usage. InputTokens is the TOTAL input
@@ -333,12 +336,29 @@ type anthropicUsage struct {
 // input_tokens counts only the non-cached portion, so cache read+creation are folded
 // in. CacheReadTokens/CacheWriteTokens are the cached SUBSET (⊆ InputTokens).
 func (u anthropicUsage) norm() Usage {
-	return Usage{
-		InputTokens:      u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
-		OutputTokens:     u.OutputTokens,
-		CacheReadTokens:  u.CacheReadInputTokens,
-		CacheWriteTokens: u.CacheCreationInputTokens,
+	var out Usage
+	out.Expected = UsageFieldAll
+	in, cr, cw := 0, 0, 0
+	if u.InputTokens != nil {
+		in = *u.InputTokens
+		out.Present |= UsageFieldInput
 	}
+	if u.OutputTokens != nil {
+		out.OutputTokens = *u.OutputTokens
+		out.Present |= UsageFieldOutput
+	}
+	if u.CacheReadInputTokens != nil {
+		cr = *u.CacheReadInputTokens
+		out.CacheReadTokens = cr
+		out.Present |= UsageFieldCacheRead
+	}
+	if u.CacheCreationInputTokens != nil {
+		cw = *u.CacheCreationInputTokens
+		out.CacheWriteTokens = cw
+		out.Present |= UsageFieldCacheWrite
+	}
+	out.InputTokens = in + cr + cw
+	return out
 }
 
 // filterThinkingBlocks normalizes message history before it is sent to the

@@ -468,13 +468,7 @@ func parseOpenAIResponse(raw []byte) (Message, string, Usage, error) {
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *struct {
-			PromptTokens        int `json:"prompt_tokens"`
-			CompletionTokens    int `json:"completion_tokens"`
-			PromptTokensDetails struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-		} `json:"usage"`
+		Usage *oaUsage `json:"usage"`
 		Error *struct {
 			Message string `json:"message"`
 			Type    string `json:"type"`
@@ -488,11 +482,7 @@ func parseOpenAIResponse(raw []byte) (Message, string, Usage, error) {
 	}
 	var usage Usage
 	if r.Usage != nil {
-		usage = Usage{
-			InputTokens:     r.Usage.PromptTokens,
-			OutputTokens:    r.Usage.CompletionTokens,
-			CacheReadTokens: r.Usage.PromptTokensDetails.CachedTokens,
-		}
+		usage = r.Usage.norm()
 	}
 	if len(r.Choices) == 0 {
 		return Message{}, "", usage, fmt.Errorf("openai: empty response (no choices; body: %s)", truncate(string(raw), 500))
@@ -524,6 +514,36 @@ func parseOpenAIResponse(raw []byte) (Message, string, Usage, error) {
 		})
 	}
 	return Message{Role: RoleAssistant, Content: blocks}, mapOpenAIFinish(ch.FinishReason), usage, nil
+}
+
+// oaUsage keeps pointer fields so the decoder can distinguish an explicitly
+// reported zero from a field the gateway omitted.
+type oaUsage struct {
+	PromptTokens        *int `json:"prompt_tokens"`
+	CompletionTokens    *int `json:"completion_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens *int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+func (u oaUsage) norm() Usage {
+	var out Usage
+	// Chat Completions has no cache-write field; input/output/cached are the
+	// fields this wire schema can report.
+	out.Expected = UsageFieldInput | UsageFieldOutput | UsageFieldCacheRead
+	if u.PromptTokens != nil {
+		out.InputTokens = *u.PromptTokens
+		out.Present |= UsageFieldInput
+	}
+	if u.CompletionTokens != nil {
+		out.OutputTokens = *u.CompletionTokens
+		out.Present |= UsageFieldOutput
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil {
+		out.CacheReadTokens = *u.PromptTokensDetails.CachedTokens
+		out.Present |= UsageFieldCacheRead
+	}
+	return out
 }
 
 // thoughtSignature extracts Gemini's thought_signature from a tool_calls
@@ -574,19 +594,13 @@ func parseOpenAIFrame(data string, started map[int]bool) (evs []StreamEvent, sto
 			} `json:"delta"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *struct {
-			PromptTokens        int `json:"prompt_tokens"`
-			CompletionTokens    int `json:"completion_tokens"`
-			PromptTokensDetails struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-		} `json:"usage"`
+		Usage *oaUsage `json:"usage"`
 	}
 	if err := json.Unmarshal([]byte(data), &f); err != nil {
 		return nil, "", Usage{}, false
 	}
 	if f.Usage != nil {
-		usage = Usage{InputTokens: f.Usage.PromptTokens, OutputTokens: f.Usage.CompletionTokens, CacheReadTokens: f.Usage.PromptTokensDetails.CachedTokens}
+		usage = f.Usage.norm()
 		hasUsage = true
 	}
 	if len(f.Choices) == 0 {

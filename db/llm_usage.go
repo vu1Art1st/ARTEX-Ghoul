@@ -24,7 +24,20 @@ type LLMUsage struct {
 	CacheRead     int    `json:"cache_read"`
 	CacheWrite    int    `json:"cache_write"`
 	Status        string `json:"status"` // ok | error
+	// UsageStatus records whether upstream usage fields were actually reported:
+	// reported | partial | missing | legacy_unknown. Old rows migrated from the
+	// pre-column schema default to legacy_unknown instead of being backfilled
+	// as reported.
+	UsageStatus string `json:"usage_status"`
 }
+
+// Usage existence states stored in llm_usage.usage_status.
+const (
+	UsageStatusReported      = "reported"
+	UsageStatusPartial       = "partial"
+	UsageStatusMissing       = "missing"
+	UsageStatusLegacyUnknown = "legacy_unknown"
+)
 
 const llmUsageSchema = `
 CREATE TABLE IF NOT EXISTS llm_usage (
@@ -40,7 +53,8 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     output_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_read     INTEGER NOT NULL DEFAULT 0,
     cache_write    INTEGER NOT NULL DEFAULT 0,
-    status         TEXT
+    status         TEXT,
+    usage_status   TEXT NOT NULL DEFAULT 'legacy_unknown'
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
@@ -60,6 +74,11 @@ func (d *DB) EnsureLLMUsageTable() error {
 	if _, err := tx.Exec(llmUsageSchema); err != nil {
 		return err
 	}
+	// Expand migration: existing rows receive the column default legacy_unknown;
+	// they are never bulk-rewritten to reported.
+	if _, err := tx.Exec(`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS usage_status TEXT NOT NULL DEFAULT 'legacy_unknown'`); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -71,10 +90,10 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		expID = u.ExplorationID
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, usage_status)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,COALESCE(NULLIF($12,''),'legacy_unknown'))`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.UsageStatus)
 	return err
 }
 

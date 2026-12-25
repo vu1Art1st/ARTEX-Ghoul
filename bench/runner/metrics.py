@@ -700,6 +700,7 @@ def format_comparison(result: dict) -> str:
         "regression": "REGRESSION（回退，非有效更新）",
         "neutral": "NEUTRAL（无显著变化）",
         "inconclusive": "INCONCLUSIVE（样本不足/口径不一致）",
+        "incomparable_manifest": "INCOMPARABLE_MANIFEST（清单不一致/incomparable_manifest）",
     }.get(result["verdict"], result["verdict"])
     lines = [
         "# GhoulBench 更新有效性判定",
