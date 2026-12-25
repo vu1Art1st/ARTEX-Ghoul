@@ -3,6 +3,7 @@ package db
 import (
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -29,6 +30,16 @@ type LLMUsage struct {
 	// pre-column schema default to legacy_unknown instead of being backfilled
 	// as reported.
 	UsageStatus string `json:"usage_status"`
+	// LogicalCallID identifies one logical model request across retries/failover.
+	// AttemptNo is 1-based within that logical request; together they are the
+	// idempotency key for ledger imports. Role is the normalized usage role
+	// (planner/worker/judge/compactor/reviewer/mainagent/pentest/auto/custom) and
+	// ProfileID the llm_profiles row that served the attempt (0/NULL when the
+	// call used an environment-only config without a persisted profile).
+	LogicalCallID string `json:"logical_call_id"`
+	AttemptNo     int    `json:"attempt_no"`
+	Role          string `json:"role"`
+	ProfileID     int64  `json:"profile_id"`
 }
 
 // Usage existence states stored in llm_usage.usage_status.
@@ -38,6 +49,52 @@ const (
 	UsageStatusMissing       = "missing"
 	UsageStatusLegacyUnknown = "legacy_unknown"
 )
+
+// Usage roles stored in llm_usage.role. All metered calls normalize to one of
+// these values; worker/agent lane labels stay in the existing worker column.
+const (
+	UsageRolePlanner   = "planner"
+	UsageRoleWorker    = "worker"
+	UsageRoleJudge     = "judge"
+	UsageRoleCompactor = "compactor"
+	UsageRoleReviewer  = "reviewer"
+	UsageRoleMainAgent = "mainagent"
+	UsageRolePentest   = "pentest"
+	UsageRoleAuto      = "auto"
+	UsageRoleCustom    = "custom"
+)
+
+// NormalizeUsageRole maps a role/agent lane label onto the fixed llm_usage role
+// enum. An empty value stays empty so callers can fall back to the worker lane;
+// any other unknown label is attributed to custom rather than dropped.
+func NormalizeUsageRole(role string) string {
+	r := strings.ToLower(strings.TrimSpace(role))
+	switch r {
+	case UsageRolePlanner, UsageRoleWorker, UsageRoleJudge, UsageRoleCompactor,
+		UsageRoleReviewer, UsageRoleMainAgent, UsageRolePentest, UsageRoleAuto, UsageRoleCustom:
+		return r
+	case "goals", "goal":
+		return UsageRolePlanner
+	case "review", "completion":
+		return UsageRoleReviewer
+	case "main":
+		return UsageRoleMainAgent
+	case "":
+		return ""
+	default:
+		return UsageRoleCustom
+	}
+}
+
+// UsageRoleFromWorker derives the fixed role enum from the existing worker
+// column value (the session/agent lane label), preserving legacy callers.
+func UsageRoleFromWorker(worker string) string {
+	role := NormalizeUsageRole(worker)
+	if role == "" {
+		return UsageRoleCustom
+	}
+	return role
+}
 
 const llmUsageSchema = `
 CREATE TABLE IF NOT EXISTS llm_usage (
@@ -54,7 +111,11 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     cache_read     INTEGER NOT NULL DEFAULT 0,
     cache_write    INTEGER NOT NULL DEFAULT 0,
     status         TEXT,
-    usage_status   TEXT NOT NULL DEFAULT 'legacy_unknown'
+    usage_status   TEXT NOT NULL DEFAULT 'legacy_unknown',
+    logical_call_id TEXT,
+    attempt_no     INTEGER NOT NULL DEFAULT 1,
+    role           TEXT,
+    profile_id     BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
@@ -76,8 +137,18 @@ func (d *DB) EnsureLLMUsageTable() error {
 	}
 	// Expand migration: existing rows receive the column default legacy_unknown;
 	// they are never bulk-rewritten to reported.
-	if _, err := tx.Exec(`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS usage_status TEXT NOT NULL DEFAULT 'legacy_unknown'`); err != nil {
-		return err
+	for _, stmt := range []string{
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS usage_status TEXT NOT NULL DEFAULT 'legacy_unknown'`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS logical_call_id TEXT`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS attempt_no INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS role TEXT`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS profile_id BIGINT`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_usage_task_role ON llm_usage(task_id, role)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_logical_attempt ON llm_usage(logical_call_id, attempt_no)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -85,15 +156,29 @@ func (d *DB) EnsureLLMUsageTable() error {
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
 // error (a lost metering row must never break the LLM call).
 func (d *DB) InsertLLMUsage(u *LLMUsage) error {
-	var expID any
+	var expID, profileID any
 	if u.ExplorationID > 0 {
 		expID = u.ExplorationID
 	}
+	if u.ProfileID > 0 {
+		profileID = u.ProfileID
+	}
+	role := NormalizeUsageRole(u.Role)
+	if role == "" {
+		role = UsageRoleFromWorker(u.Worker)
+	}
+	attemptNo := u.AttemptNo
+	if attemptNo <= 0 {
+		attemptNo = 1
+	}
+	logicalCallID := strings.TrimSpace(u.LogicalCallID)
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, usage_status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,COALESCE(NULLIF($12,''),'legacy_unknown'))`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, usage_status, logical_call_id, attempt_no, role, profile_id)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,COALESCE(NULLIF($12,''),'legacy_unknown'),NULLIF($13,''),$14,NULLIF($15,''),$16)
+ON CONFLICT (logical_call_id, attempt_no) DO NOTHING`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.UsageStatus)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.UsageStatus,
+		logicalCallID, attemptNo, role, profileID)
 	return err
 }
 
@@ -122,6 +207,65 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`, taskID)
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// RoleUsage is one normalized role's usage summary for a task. Calls counts
+// metered attempts (ledger rows), while LogicalCalls counts distinct logical
+// requests so retries stay visible without inflating request counts.
+type RoleUsage struct {
+	Role             string `json:"role"`
+	Calls            int    `json:"calls"`
+	LogicalCalls     int    `json:"logical_calls"`
+	InputTokens      int    `json:"input_tokens"`
+	OutputTokens     int    `json:"output_tokens"`
+	CacheReadTokens  int    `json:"cache_read_tokens"`
+	CacheWriteTokens int    `json:"cache_write_tokens"`
+}
+
+// TokenByRole aggregates one task's usage by normalized role. Rows written
+// before the role column existed fall back to the existing worker lane label so
+// historical spend remains attributable; custom/pentest/auto/reviewer calls
+// are included alongside planner/worker/judge/compactor/mainagent.
+func (d *DB) TokenByRole(taskID string) ([]RoleUsage, error) {
+	rows, err := d.Query(`
+WITH normalized AS (
+    SELECT CASE
+        WHEN COALESCE(role,'') <> '' THEN role
+        WHEN lower(COALESCE(worker,'')) IN ('planner','goals','goal') THEN 'planner'
+        WHEN lower(COALESCE(worker,'')) = 'worker' THEN 'worker'
+        WHEN lower(COALESCE(worker,'')) = 'judge' THEN 'judge'
+        WHEN lower(COALESCE(worker,'')) = 'compactor' THEN 'compactor'
+        WHEN lower(COALESCE(worker,'')) IN ('reviewer','review','completion') THEN 'reviewer'
+        WHEN lower(COALESCE(worker,'')) IN ('mainagent','main') THEN 'mainagent'
+        WHEN lower(COALESCE(worker,'')) = 'pentest' THEN 'pentest'
+        WHEN lower(COALESCE(worker,'')) = 'auto' THEN 'auto'
+        ELSE 'custom'
+    END AS role,
+    NULLIF(logical_call_id,'') AS logical_call_id,
+    input_tokens, output_tokens, cache_read, cache_write
+FROM llm_usage
+WHERE COALESCE(task_id,'') = $1
+)
+SELECT role, COUNT(*) AS calls, COUNT(DISTINCT logical_call_id) AS logical_calls,
+       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
+FROM normalized
+GROUP BY role
+ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, role`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RoleUsage{}
+	for rows.Next() {
+		var r RoleUsage
+		if err := rows.Scan(&r.Role, &r.Calls, &r.LogicalCalls, &r.InputTokens, &r.OutputTokens,
+			&r.CacheReadTokens, &r.CacheWriteTokens); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

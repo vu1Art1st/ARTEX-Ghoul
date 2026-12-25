@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -82,6 +83,10 @@ func (p *Pool) Head() *Member { return p.members[0] }
 func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	order := p.order(req)
 	return func(yield func(llm.StreamEvent, error) bool) {
+		// Failover across members replays one logical request. Preserve an
+		// existing logical-call state (e.g. from the task retry loop) or create
+		// one so every metered member attempt shares the same logical_call_id.
+		ctx = llmrec.EnsureLogicalCall(ctx)
 		var lastErr error
 		for i, m := range order {
 			emitted := false
@@ -128,6 +133,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 // tried without risk of duplicated output. Mirrors Stream's health-tripping and
 // chain-exhaustion behavior.
 func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	ctx = llmrec.EnsureLogicalCall(ctx)
 	order := p.order(req)
 	var lastErr error
 	for i, m := range order {

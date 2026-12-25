@@ -17,10 +17,12 @@ import (
 	"errors"
 	"fmt"
 	"log" // 【二开·P-LOG·A2】INFO/WARN 级别直接用 log
+	"strconv"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -57,6 +59,12 @@ var ErrNoMatchingIntent = errors.New("没有匹配的自定义执行器意图")
 //
 // 返回 (终态原因, 写入统计, 错误)，与 worker.Execute 同签名语义，runIntent 终态分流零改动。
 func RunCustomExecutor(ctx context.Context, cfg CustomExecutorConfig) (harness.TerminalReason, WriteCounts, error) {
+	// Custom executors call a profile-bound provider directly (not through the
+	// task LLM runtime), so attach the task id and role for usage attribution.
+	if cfg.TaskID > 0 {
+		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(cfg.TaskID, 10))
+	}
+	ctx = llmrec.WithRole(ctx, db.UsageRoleCustom)
 	name := "exec:" + cfg.Agent.Key
 	tsx := NewToolSet(cfg.Store, name)
 	tsx.SetTaskID(cfg.TaskID)

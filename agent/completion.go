@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/envcompat"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/permission"
@@ -93,6 +95,10 @@ func (p *Planner) ReviewCompletion(ctx context.Context, taskID int64, ts *db.Exp
 }
 
 func (p *Planner) ReviewCompletionVerdict(ctx context.Context, taskID int64, ts *db.ExplorationStore, snapshot json.RawMessage, emit func(db.Activity)) (db.CompletionReviewVerdict, error) {
+	ctx = llmrec.WithRole(ctx, db.UsageRoleReviewer)
+	if taskID > 0 {
+		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(taskID, 10))
+	}
 	options := p.CompletionReviewOptions()
 	ctx, cancel := context.WithTimeout(ctx, options.Duration)
 	defer cancel()

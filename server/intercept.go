@@ -109,6 +109,10 @@ func (s *Server) wireInterceptReviewer() {
 		// Tag this call's usage as the "judge" lane so the config page can report
 		// how much the fallback approval has spent, separate from model profiles.
 		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
+		ctx = llmrec.WithRole(ctx, db.UsageRoleJudge)
+		if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+			ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(taskID, 10))
+		}
 		text, err := reviewCompletion(ctx, prov, prompt, input)
 		if err != nil {
 			return intercept.Decision{ProfileID: profileID}, err

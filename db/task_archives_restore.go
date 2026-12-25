@@ -403,26 +403,34 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return err
 		}
-		field := "memory"
-		if table == "side_question_requests" {
-			field = "context_info"
-		}
-		fallback := json.RawMessage(`{}`)
-		if table == "exploration_nodes" {
-			field = "goal_audit"
-			fallback = json.RawMessage(`[]`)
-		}
-		if table == "findings" {
-			field = "evidence_audit"
-			fallback = json.RawMessage(`[]`)
-		}
-		if table == "llm_usage" {
-			field = "usage_status"
-			fallback = json.RawMessage(`"legacy_unknown"`)
+		missing := func(row map[string]json.RawMessage, field string) bool {
+			return len(row[field]) == 0 || string(row[field]) == "null"
 		}
 		for _, row := range rows {
-			if len(row[field]) == 0 || string(row[field]) == "null" {
-				row[field] = fallback
+			switch table {
+			case "side_question_sessions":
+				if missing(row, "memory") {
+					row["memory"] = json.RawMessage(`{}`)
+				}
+			case "side_question_requests":
+				if missing(row, "context_info") {
+					row["context_info"] = json.RawMessage(`{}`)
+				}
+			case "exploration_nodes":
+				if missing(row, "goal_audit") {
+					row["goal_audit"] = json.RawMessage(`[]`)
+				}
+			case "findings":
+				if missing(row, "evidence_audit") {
+					row["evidence_audit"] = json.RawMessage(`[]`)
+				}
+			case "llm_usage":
+				if missing(row, "usage_status") {
+					row["usage_status"] = json.RawMessage(`"legacy_unknown"`)
+				}
+				if missing(row, "attempt_no") {
+					row["attempt_no"] = json.RawMessage(`1`)
+				}
 			}
 		}
 		var err error

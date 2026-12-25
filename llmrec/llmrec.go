@@ -9,15 +9,100 @@ import (
 	"iter"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/google/uuid"
 )
 
 type taskIDContextKey struct{}
 type workerContextKey struct{}
+type callStateKey struct{}
+type roleContextKey struct{}
+
+// callState is shared by every provider attempt of one logical model request.
+// Retry/failover loops attach it once; each metered attempt increments next so
+// together (logical_call_id, attempt_no) identifies a single ledger result.
+type callState struct {
+	id   string
+	next atomic.Int64
+}
+
+// NewLogicalCallID returns a fresh identifier for one logical model request.
+func NewLogicalCallID() string { return uuid.NewString() }
+
+// WithLogicalCallID attaches a logical-call state to ctx. All metered attempts
+// derived from the returned context share id and receive sequential 1-based
+// attempt numbers from NextCallAttempt.
+func WithLogicalCallID(ctx context.Context, id string) context.Context {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, callStateKey{}, &callState{id: id})
+}
+
+// EnsureLogicalCall returns a context with a logical-call state, preserving an
+// existing state so nested retry/failover layers keep one logical request.
+func EnsureLogicalCall(ctx context.Context) context.Context {
+	if LogicalCallIDFrom(ctx) != "" {
+		return ctx
+	}
+	return WithLogicalCallID(ctx, NewLogicalCallID())
+}
+
+// LogicalCallIDFrom reports the logical-call id attached to ctx (empty if none).
+func LogicalCallIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	st, _ := ctx.Value(callStateKey{}).(*callState)
+	if st == nil {
+		return ""
+	}
+	return st.id
+}
+
+// NextCallAttempt returns the logical-call id and the next 1-based attempt
+// number for one metered provider attempt. Without a shared state every call is
+// its own new logical request at attempt 1.
+func NextCallAttempt(ctx context.Context) (string, int) {
+	if ctx != nil {
+		if st, _ := ctx.Value(callStateKey{}).(*callState); st != nil && st.id != "" {
+			return st.id, int(st.next.Add(1))
+		}
+	}
+	return NewLogicalCallID(), 1
+}
+
+// WithRole attaches an explicit usage role to ctx (normalized to the fixed
+// role enum). Callers that know the agent key (chat/custom/reviewer/judge) set
+// it so the ledger role does not depend on session-id parsing alone.
+func WithRole(ctx context.Context, role string) context.Context {
+	role = db.NormalizeUsageRole(role)
+	if role == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, roleContextKey{}, role)
+}
+
+// RoleFrom returns the explicit usage role attached to ctx (empty if none).
+func RoleFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	role, _ := ctx.Value(roleContextKey{}).(string)
+	return strings.TrimSpace(role)
+}
 
 // WithTaskID attaches the owning task registry id to an LLM call. Session ids
 // are based on exploration ids, which are not interchangeable with task ids.
@@ -83,10 +168,11 @@ func workerFrom(ctx context.Context) string {
 
 // Recorder wraps an llm.Provider and records every completion call.
 type Recorder struct {
-	inner llm.Provider
-	pg    *db.DB
-	model string // model name (from config, not in CompletionRequest)
-	prof  string // LLM profile name (from llm_profiles)
+	inner     llm.Provider
+	pg        *db.DB
+	profileID int64  // llm_profiles row id (0 = environment/non-persisted config)
+	model     string // model name (from config, not in CompletionRequest)
+	prof      string // LLM profile name (from llm_profiles)
 	// thinkingType / reasoningEffort 是配置级思考参数(思考开关 / 思考强度)。它们在
 	// norma 的 buildBody() 里从 provider 配置注入真正的 HTTP body,不出现在
 	// CompletionRequest 上,故 Recorder 需在此单独带一份,序列化时写进录制。
@@ -100,8 +186,14 @@ type Recorder struct {
 // reasoningEffort are the config-level thinking params actually sent to the API
 // (empty = not sent). A nil enabled predicate records unconditionally.
 func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
+	return WrapWithProfileID(inner, pg, 0, model, profName, thinkingType, reasoningEffort, enabled)
+}
+
+// WrapWithProfileID is Wrap plus the persisted llm_profiles id, so every
+// metered row can be attributed to the exact profile that served the attempt.
+func WrapWithProfileID(inner llm.Provider, pg *db.DB, profileID int64, model, profName, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
 	return &Recorder{
-		inner: inner, pg: pg, model: model, prof: profName,
+		inner: inner, pg: pg, profileID: profileID, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
 	}
 }
@@ -176,6 +268,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			stopReason  string
 			streamErr   error
 		)
+		role, logicalCallID, attemptNo := r.usageAttribution(ctx, worker)
 
 		finished := false
 		finish := func(err error) {
@@ -188,7 +281,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, usage, int(time.Since(start).Milliseconds()), status)
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
 				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
@@ -261,12 +354,13 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		ctx, capt = NewCapture(ctx)
 	}
 
+	role, logicalCallID, attemptNo := r.usageAttribution(ctx, worker)
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
 	status := "ok"
 	if err != nil {
 		status = "error"
 	}
-	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, usage, int(time.Since(start).Milliseconds()), status)
 	if recordBodies {
 		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
@@ -283,9 +377,20 @@ func thinkingText(msg llm.Message) string {
 	return b.String()
 }
 
-// recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
-// zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+// usageAttribution resolves the role and (logical_call_id, attempt_no) pair for
+// one metered attempt. An explicit role wins; otherwise it is derived from the
+// existing worker lane label.
+func (r *Recorder) usageAttribution(ctx context.Context, worker string) (role, logicalCallID string, attemptNo int) {
+	role = RoleFrom(ctx)
+	if role == "" {
+		role = db.UsageRoleFromWorker(worker)
+	}
+	logicalCallID, attemptNo = NextCallAttempt(ctx)
+	return role, logicalCallID, attemptNo
+}
+
+// recordUsage appends one lightweight metering row to llm_usage (no bodies).
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker, role, logicalCallID string, attemptNo int, usage llm.Usage, latencyMs int, status string) {
 	reportUsageSinks(ctx, r.prof, usage)
 	if r.pg == nil {
 		return
@@ -304,12 +409,16 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		CacheWrite:    usage.CacheWriteTokens,
 		Status:        status,
 		UsageStatus:   usageStatus,
+		LogicalCallID: logicalCallID,
+		AttemptNo:     attemptNo,
+		Role:          role,
+		ProfileID:     r.profileID,
 	})
 	if err != nil {
 		// A failed ledger write is itself a usage gap; make it explicit in logs
 		// instead of silently dropping the row.
-		log.Printf("[llmusage] insert failed gap=ledger_write_failed task=%q worker=%q model=%q status=%s usage_status=%s: %v",
-			taskID, worker, r.model, status, usageStatus, err)
+		log.Printf("[llmusage] insert failed gap=ledger_write_failed task=%q worker=%q role=%q model=%q logical_call_id=%q attempt_no=%d status=%s usage_status=%s: %v",
+			taskID, worker, role, r.model, logicalCallID, attemptNo, status, usageStatus, err)
 	}
 }
 

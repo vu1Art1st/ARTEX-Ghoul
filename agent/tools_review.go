@@ -28,6 +28,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
 	agentcore "github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -339,7 +340,16 @@ type ReviewPreScreenConfig struct {
 // 【二开·审核流 PR6/§3.3】输出契约从 {id: 摘要} 改为 {id: {verdict: pass|revise, note}}：
 // 人工全审下 pass / revise 均只写预审建议，不调用 ApproveIntentAt；由人工在面板或审核对话中最终处置。
 // id 严格解析（#123 / "123" 两种）且只认 FreshIDs 白名单——幻觉出的意图号整条丢弃。
+func reviewUsageContext(ctx context.Context, taskID string) context.Context {
+	ctx = llmrec.WithRole(ctx, db.UsageRoleReviewer)
+	if taskID = strings.TrimSpace(taskID); taskID != "" {
+		ctx = llmrec.WithTaskID(ctx, taskID)
+	}
+	return ctx
+}
+
 func RunReviewPreScreen(ctx context.Context, cfg ReviewPreScreenConfig) (map[int64]PreScreenVerdict, error) {
+	ctx = reviewUsageContext(ctx, cfg.TaskID)
 	ts := NewToolSet(cfg.Store, "review")
 	tools := ts.ReviewReadOnlyTools() // K14：物理只读子集，写工具缺席
 	sysBody := renderSystem("review", reviewDefaultTmpl, map[string]any{
@@ -444,6 +454,7 @@ type ReviewChatConfig struct {
 // 写工具（set_intent_status/add_review_intent/send_planner_hint/update_intent/cancel_intent）
 // 已挂 D9 ask 规则，LLM 一调用就被 intercept 挂起，直到人在 ReviewPanel 确认卡点按钮才继续（K15）。
 func RunReviewChat(ctx context.Context, cfg ReviewChatConfig) error {
+	ctx = reviewUsageContext(ctx, cfg.TaskID)
 	ts := NewToolSet(cfg.Store, "review")
 	ts.SetNotify(cfg.Notify)
 	ts.SetNotifyHint(cfg.NotifyHint)
@@ -505,6 +516,7 @@ type ReviewAutoConfig struct {
 // RunReviewAuto 自动处置一轮：只读工具研判 + 决策 JSON 输出。
 // 返回的 decisions 由调用方（ReviewRunner）执行；解析失败/LLM 出错 = 本轮全部留人（安全兜底）。
 func RunReviewAuto(ctx context.Context, cfg ReviewAutoConfig) ([]ReviewDecision, error) {
+	ctx = reviewUsageContext(ctx, cfg.TaskID)
 	ts := NewToolSet(cfg.Store, "review")
 	tools := ts.ReviewReadOnlyTools() // 仍然物理只读：决策走 JSON 输出，不走写工具
 	sysBody := renderSystem("review", reviewDefaultTmpl, map[string]any{

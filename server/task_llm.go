@@ -337,6 +337,10 @@ func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest
 }
 
 func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
+	// One call of completeTaskLLM is one logical model request. Every provider
+	// attempt below (same-provider retry or profile failover) shares this logical
+	// id; the llmrec Recorder assigns the sequential attempt_no per metered call.
+	ctx = llmrec.WithLogicalCallID(ctx, llmrec.NewLogicalCallID())
 	for {
 		selection, err := hooks.current(ctx)
 		if err != nil {
@@ -388,6 +392,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 
 func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
+		// One iteration is one logical model request; pre-commit retries and
+		// profile failover replay it under the same logical_call_id.
+		ctx = llmrec.WithLogicalCallID(ctx, llmrec.NewLogicalCallID())
 		for {
 			selection, err := hooks.current(ctx)
 			if err != nil {
