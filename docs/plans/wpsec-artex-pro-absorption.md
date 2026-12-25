@@ -332,3 +332,7 @@
 ### 偏差项修正（2026-12-22）
 
 - 补齐源 `ReportStatus`（`report_status`: writing/complete）残留：`db.TaskListMetricsAll` 增加 `incomplete_reports` 统计与 `IncompleteFindingReports` 字段；`server/dto.go` TaskDTO、任务列表与 `getTask` 在「paused + run_window closed」时写入报告状态；前端 `Task.report_status` 类型同步，`server/report_status_test.go` 覆盖三态。
+
+### 归档记录（2026-12-25）
+
+- `.reference/wpsec-ARTEX-Pro`（commit `1bc088e`，835 个跟踪文件）已按用户确认删除；临时笔记 `.reference/tmp/artexpro-*` 一并清理。记录见 `docs/plans/merged-references-archive.md` 与 `docs/plans/merged-references-provenance.md`。

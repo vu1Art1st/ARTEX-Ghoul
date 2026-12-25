@@ -6,6 +6,8 @@
 
 ### 变更
 
+- **合并参考树收尾归档（2026-12-25）**：按既有 artex-ld/ruoji 收尾流程，为 BaaRai/ARTEX（95c5cea，2187 文件/78M）、Pojun（53d480c，1719 文件/111M）、ARTEX-Pro（1bc088e，835 文件/42M）、Sophon（c745f88，1033 文件/198M）落盘归档记录与来源清单 `docs/plans/merged-references-archive.md` / `merged-references-provenance.md`，随后删除四棵已合并参考树与 `.reference/tmp` 临时文档；`.reference/article/` 保留作为统一迭代计划设计输入。源码无引用依赖，删除不产生版本库变更。
+
 - **Sophon 能力吸收 B0–B7（原生实现，2026-12-24）**：按 `docs/plans/sophon-absorption.md` V3 原生实现四块能力（未复制 Sophon 源码/文案/YAML/UI；B8–B17 不纳入），并接入共享空间、宿主空间、WebShell 与 suo5 隧道：
   - **B1 MCP 增强**：`db/schema.sql` 追加 `mcp_servers.status/last_error/tool_count`、`mcp_tools_cache.schema`、`mcp_tool_settings`；`POST /api/mcp/{id}/test`、`GET/PUT /api/mcp/tools`、只读 `GET /api/mcp/tool-inventory`；按工具启停、每服务/全局并发上限（0=不限）、`structuredContent` 透传（关闭时输出逐字节不变）；`system/mcp` 页状态/测试/并发/工具开关/inventory，`system/settings` 对应开关。
   - **B2 YAML 本地工具（默认 off）**：新增 `localtools` 包（YAML 定义加载、参数到 argv 安全映射、toolguard 执行、自检/安全检查）与 13 个自写定义（`tools/definitions`：`exec`/`execute-python-script`/`install-python-package` + nmap/httpx/nuclei/naabu/katana/sqlmap/ffuf/dirsearch/wafw00f/jadx）；实现为 norma `CoreTool`，执行类复用 Bash 同链（`toolguard`/拦截/审批，`ensureYAMLInterceptTools` 纳入拦截启用集）；`seedYAMLTools` 写 `tools(kind=yaml)` 并绑定；`GET /api/tools/yaml` 只读视图；`system/tools` 展示/自检，`system/settings` 开关；关闭态工具集/PATH 不变。

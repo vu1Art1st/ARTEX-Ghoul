@@ -342,3 +342,7 @@
 - B4/B5 已完整实现并标记；源 Pojun B6 覆盖矩阵按完整文件移植：`db/coverage_matrix_data.go`、`agent/coverage_matrix.go`、`agent/dimension.go`、`report` 的「覆盖与排除」Markdown/DOCX 章节、`server/coverage_matrix.go`（`reportCoverage` + 只读 `/api/tasks/{id}/coverage-matrix`），由 `coverage_matrix_enabled` 设置 / `GHOUL_COVERAGE_MATRIX` 控制，默认关闭；与 BaaRai B4 覆盖台账并存（BaaRai 台账为主，Pojun 矩阵只负责报告渲染/只读 API）。
 - 新增测试：`agent/pojun_coverage_matrix_test.go`、`report/pojun_coverage_test.go`、`server/pojun_coverage_matrix_test.go`；关闭态不导入矩阵、报告不含「覆盖与排除」。
 - Pojun 移动端下载维持用户决定不做。
+
+### 归档记录（2026-12-25）
+
+- `.reference/chu0119-Pojun`（commit `53d480c`，1719 个跟踪文件）已按用户确认删除；临时笔记 `.reference/tmp/lead-*` 一并清理。记录见 `docs/plans/merged-references-archive.md` 与 `docs/plans/merged-references-provenance.md`。

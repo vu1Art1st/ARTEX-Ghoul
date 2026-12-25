@@ -378,3 +378,7 @@
 - **tamper hook Go AST VM 完整移植**：新增 `traffic/hookvm/`（eval/stdlib/validate + 源测试）与 `traffic/rewrite_hooks.go`（源测试通过）；Traffic 增加 `SetTamperHooks/TamperHooks`，捕获代理在 `Request` hook（请求体读完）执行 rules+hooks，`Response` 执行响应 rules+hooks；保留客户端原始请求供 exchange 记录；`traffic_tamper_hooks`/versions 增加 `source/source_sha256/priority/note/enabled` 字段，管理 API 支持 source、版本/回滚、source dry-run（`GHOUL_TAMPER_HOOKS_ENABLED=on` 才编译源码，默认关闭）；前端 Hook 面板增加源码编辑与状态显示。
 - **依赖引入记录**：为完整性新增 `traffic/hookvm`、`intercept/target_scope.go` 等源依赖；未引入与 B6 无关的 B7 Turbo 模式（按用户决定不做）。
 - Pojun B6/ARTEX ReportStatus 的跨计划偏差同步修正，见各自计划。
+
+### 归档记录（2026-12-25）
+
+- `.reference/BaaRai-ARTEX`（commit `95c5cea`，2187 个跟踪文件）已按用户确认删除；临时笔记 `.reference/tmp/baarai-*` 一并清理。事实与恢复方式见 `docs/plans/merged-references-archive.md`，来源文件清单见 `docs/plans/merged-references-provenance.md`。

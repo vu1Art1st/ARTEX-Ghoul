@@ -33,6 +33,12 @@
 | `plans/artex-main-absorption-archive-files.txt` | 已归档参考目录的逐文件绝对路径清单（1018 项） | 归档凭据 |
 | `plans/artex-main-absorption-archive-sha256.txt` | 已归档参考目录的逐文件 sha256（1018 行） | 归档凭据 |
 | `plans/artex-main-absorption-archive-manifest.txt` | 归档统计、聚合哈希与样本路径 | 归档凭据 |
+| [`plans/merged-references-archive.md`](plans/merged-references-archive.md) | BaaRai/ARTEX、Pojun、ARTEX-Pro、Sophon 参考树与临时文档的归档事实、删除记录与恢复方式 | **已完成**（2026-12-25；`.reference/<source>` 与 `.reference/tmp` 已删除，仅保留 `.reference/article/`） |
+| [`plans/merged-references-provenance.md`](plans/merged-references-provenance.md) | 合并参考树按 `Ported/Adapted from` 头注释汇总的已合入文件来源清单 | 溯源凭据 |
+| [`plans/baarai-artex-absorption.md`](plans/baarai-artex-absorption.md) | BaaRai/ARTEX B1–B6 吸收台账与偏差修正 | **已完成**；参考树已归档 |
+| [`plans/chu0119-pojun-absorption.md`](plans/chu0119-pojun-absorption.md) | Pojun B1–B6 吸收台账（移动端下载按决策不做） | **已完成**；参考树已归档 |
+| [`plans/wpsec-artex-pro-absorption.md`](plans/wpsec-artex-pro-absorption.md) | ARTEX-Pro B1–B5 吸收台账与 ReportStatus 修正 | **已完成**；参考树已归档 |
+| [`plans/sophon-absorption.md`](plans/sophon-absorption.md) | Sophon B0–B7 原生吸收台账（B8–B17 不纳入） | **已完成**；参考树已归档 |
 | `decisions/0001-c2-toshell-sidecar.md` | C2 使用 Toshell sidecar，不原生重写 | 已实施 |
 | `decisions/0002-docs-governance.md` | 文档纳入版本管理与单一计划入口 | 已生效 |
 | `decisions/0003-native-deployment-topology.md` | Ghoul 原生 + PostgreSQL 容器 + Toshell 原生 | 已实施 |

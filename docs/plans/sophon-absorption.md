@@ -5,7 +5,7 @@
 > 范围：只做四块——MCP 与本地工具 / WebShell 与隧道 / Tool Catalog / Agent 工具注册表，并接入 Ghoul 既有共享空间、宿主空间、webshell、suo5 代理；**B8–B17 及 README 其余能力全部不纳入**（第 2.6 节）。
 > 已确认（2026-12-22）：Q1 你提供 `gsl5.jar`、无需授权顾虑，JDK17 走离线运行环境（宿主有 `java`/`javac`；缺失用 `mise` 兜底）；Q2 默认按上表且**所有开关都要在页面有设置**；Q3 按推荐；Q4 按建议但**优先 GitHub Releases 二进制**、源码构建仅兜底（接受 `<dataDir>/tools` 路径）；Q5 按建议；Q6 YAML 工具实现为 norma `CoreTool`、**执行类纳入**、**MCP 增强全做**；Q7 允许启 `docker-compose.test.yml`、宿主有 java/javac 否则 `mise` 安装；Q8 你仍在做其他改动，当前会话只完善计划，待通知后执行，不自动 commit。
 > 工作基线：计划 V3 定稿于 `a51b156`（2026-12-21 23:55:16，工作区当时有你未提交的 bench 改动）；2026-12-24 开工时已前进到 `714556b`（`chore: consolidate repo layout and bench tooling`，你的 bench 改动已由你提交），工作区干净；本轮实现全部未提交，见 §9。侦察笔记仍在 `.reference/tmp/sophon-*.md`（被 ignore；未删除）。
-> 侦察笔记：`.reference/tmp/sophon-{t1-tools-mcp,t2-webshell-tunnel,t3-agent-core,t4-platform-ui,t5-provenance-baseline}.md` 与 `.reference/tmp/gsl5-README.md`（被 ignore；第四阶段归档时随 `.reference/Sophon` 一并处理）。
+> 侦察笔记：`.reference/tmp/sophon-{t1-tools-mcp,t2-webshell-tunnel,t3-agent-core,t4-platform-ui,t5-provenance-baseline}.md` 与 `.reference/tmp/gsl5-README.md`（已于 2026-12-25 随 `.reference/Sophon` 一并删除；归档记录见 `docs/plans/merged-references-archive.md`）。
 
 ## 0. 结论与范围
 
@@ -384,7 +384,7 @@
 - [x] **B7 Payload Factory**：`payloadfactory/` + 测试、`server/webshell_payload.go` + 测试、`server/sophon_wiring.go`（`payloadArtifactHook` 接 `RecordArtifact`；`payloadGodzillaGenerator` 接 `godzilla.Generate`）；`orchestration.go`/`server.go` 接线。证据：`go test ./payloadfactory` 12 项通过；`server -run TestPayload` 7/7 通过（含真实 jar 生成、suo5 交付物、secret 边界、0600/0700、失败清理、artifact 登记）；`payload_factory` 在 webshell+payload 开关关闭时不存在。
 - [x] **前端**：`web/src/lib/{types,api}.ts`、`system/settings` 两卡片、`system/mcp`、`system/hostenv`、`system/tools`。证据：`web` `pnpm exec tsc --noEmit` + `pnpm run build:static` 通过（42/42 静态页）。
 - [x] **Defer 记录**：B8–B17 全部不纳入；RBAC/智子/Campaign/Deep Path/知识库/92 skills/i18n/部署重写不纳入（§2.6）。
-- [ ] **归档**：`.reference/Sophon`、`.reference/tmp/sophon-*`、`.cache/jdk17` 等仍保留（未删除）；如需清理，先列出绝对路径并确认后再删。
+- [x] **归档**：`.reference/Sophon`、`.reference/tmp/sophon-*` 已删除；`.cache/jdk17` 保留（可重建测试环境）。
 
 **偏差/已知项（诚实记录）**：
 1. 依赖/命名：`gsl5.jar` 内嵌 `RELEASE_TAG`=3.1.9.1（发布标签 3.1.9.2），未改 JAR；`godzilla` 生成器按官方 `Cryption.generate` 路径；raw 加密器生成物嵌入派生 key 而非字面 password（测试已按此校正）。
@@ -419,4 +419,8 @@
 - **2026-12-24 本轮产物（均未提交）**：新增 `localtools/`、`toolcatalog/`、`godzilla/`、`payloadfactory/`、`tools/definitions/`、`packaging/tool-catalog/`、`packaging/suo5-payloads/`、`packaging/godzilla/`（含 80MB `gsl5.jar` + SOURCE/licenses）、`scripts/install-jdk17.sh`、`db/{mcp_settings,agent_tool_registry}.go`、`server/{sophon_flags,sophon_hostenv,sophon_wiring,sophon_integration_test,mcp_limits,mcp_sophon,mcp_sophon_test,agent_tool_tools*,localtools_tools*,tool_catalog*,webshell_godzilla*,webshell_payload*,tunnel_suo5_test}.go`、`session/godzilla*.go`、`mcphttp/structured_test.go`、`tunnel/*` 新测试；修改 `db/schema.sql`（只追加）、`db/config.go`、`db/sessions.go`（注释）、`server/{server,assembly,orchestration,mcpdiscover,session,shared_api,tunnel,intercept_planner_seed,trace_cleaner}.go`、`tunnel/{suo5,plan,deploy}.go`、`tools/manifest.go`、`packaging/tools-manifest.json`、`agent/{runtime,worker,planner,mainagent,chat,trace_cleaner,worker_domain_templates}.go`、`mcphttp/client.go`、`norma/mcp/mcp.go`、`cmd/ghoul/doctor.go`、`CHANGELOG.md`、`docs/plans/sophon-absorption.md`、`web/src/**`（前端 2 个新组件 + 6 个页面/lib 文件）。
 - **本轮验证（隔离库 `ghoul_test_sophon_*`）**：`go build`/`go vet` 受影响包通过；`go test ./db`（124.9s）、`./localtools`、`./toolcatalog`、`./payloadfactory`、`./tunnel`、`./tools`、`./mcphttp`、`./cmd/ghoul`、`./agent`、`./session`、`./godzilla` 全通过；`server` 定向用例（MCP/设置/YAML/Catalog/注册表/Payload/suo5/Godzilla，含 D 的 12 项 Godzilla 测试）全通过；`web` `tsc --noEmit`+`build:static` 通过；冒烟（隔离 data/DB，`.cache/smoke-sophon-b0` 开启态 + `.cache/smoke-sophon-off` 关闭态）通过：`/api/health`=200、未认证新接口=401、settings 字段与 `sophon_env_overrides` 正确、Catalog 真实安装 chisel 1.13.1+verify 成功、运行期 PUT 开关切换工具出现/消失、关闭态默认不出现新工具且 catalog 只读可用；`ghoul doctor` 输出 JAR/JDK17/Catalog/YAML/模板检查正常。
 - **环境与回滚**：JDK17 在 `.cache/jdk17`（不入 git，`scripts/install-jdk17.sh` 可重建）；`gsl5.jar` 在 `packaging/godzilla/`（由你确认官方 3.1.9.2）；`.cache/` 与 `.reference/` 被 ignore；未自动 commit；如需回滚，按批次回退对应文件/关开关即可（默认关闭态不影响旧功能）。
-- **归档（待你确认）**：`.reference/Sophon`、`.reference/tmp/sophon-*.md`、`.cache/jdk17` 仍保留；若确认归档/清理，先列绝对路径再执行；不要删除你的 bench/其他参考目录。
+- **归档（已完成，2026-12-25）**：`.reference/Sophon`、`.reference/tmp/sophon-*.md`、`.reference/tmp/gsl5-README.md` 已删除；`.cache/jdk17` 保留；`.reference/article/` 保留作下一迭代设计输入。记录见 `docs/plans/merged-references-archive.md`。
+
+### 归档记录（2026-12-25）
+
+- `.reference/Sophon`（commit `c745f88`，1033 个跟踪文件）与 `.reference/tmp/sophon-*`、`gsl5-README.md` 已按用户确认清理；`.reference/article/` 保留为下一迭代计划的设计输入。记录见 `docs/plans/merged-references-archive.md`。
