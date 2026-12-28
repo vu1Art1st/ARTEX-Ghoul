@@ -279,6 +279,19 @@ token 优先级：`run.py` 的 campaign wrapper 会在每个 tag 起止各取一
 - oracle 逐项结果与整体 `passed`；
 - `metrics`：本次 run 的十项指标。
 
+## G0 用量账本合成三轮回放（离线基线）
+
+`runner/usage_baseline.py` 在完全不调用外部模型、不连接数据库的前提下，对同一批非安全合成账本行（或同 schema 的脱敏录制回放）回放 3 轮，输出完成/失败/重试、输入/输出/缓存读/缓存写 Token、墙钟中位数与 P95、无法归因笔数、缺量率、计价估算与不可计价小计，并在报告内附 `tools/report-eval/` 离线测试状态：
+
+```bash
+python3 bench/runner/usage_baseline.py replay \
+  --input bench/fixtures/synthetic/usage-replay.json \
+  --output bench/reports/g07-baseline
+```
+
+输出目录包含 `baseline-report.json`、`baseline-report.md` 和 `raw_rows.jsonl`。JSON 中每个汇总值都有同名 `drilldown` 的 `row_id` 列表，可直接回溯到 `raw_rows` 的原始合成行；不同币种不合并金额，缺失用量与无价格行单列且 `cost_incomplete` / `budget_cost_incomplete` 置真。三轮汇总一致只说明计量与汇总管道稳定，不是真实模型表现；需要真实模型评测时仍用上面的 GhoulBench 流程。
+
+
 ## 重启恢复实验
 
 `suites/*.json` 可带 `restart`：

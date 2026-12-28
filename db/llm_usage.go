@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"sort"
 	"strconv"
@@ -158,11 +159,19 @@ func (d *DB) EnsureLLMUsageTable() error {
 	if err := coordinateWithSchemaMigration(tx); err != nil {
 		return err
 	}
+	if err := ensureLLMUsageTableTx(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ensureLLMUsageTableTx creates the metering table when missing and applies
+// the additive G0.2-G0.4 expand columns/indexes idempotently. Existing rows
+// keep the legacy_unknown default and are never rewritten to reported.
+func ensureLLMUsageTableTx(tx *sql.Tx) error {
 	if _, err := tx.Exec(llmUsageSchema); err != nil {
 		return err
 	}
-	// Expand migration: existing rows receive the column default legacy_unknown;
-	// they are never bulk-rewritten to reported.
 	for _, stmt := range []string{
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS usage_status TEXT NOT NULL DEFAULT 'legacy_unknown'`,
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS logical_call_id TEXT`,
@@ -178,7 +187,7 @@ func (d *DB) EnsureLLMUsageTable() error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
