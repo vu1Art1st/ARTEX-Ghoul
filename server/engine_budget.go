@@ -19,29 +19,102 @@ import (
 
 const profilePricingCacheTTL = 30 * time.Second
 
+type budgetStopGateKey struct{}
+
+// withBudgetStopGate attaches a pre-call hard-stop check for budget-restricted
+// task model calls. The task_llm layer checks it before every provider attempt.
+func withBudgetStopGate(ctx context.Context, gate func() error) context.Context {
+	return context.WithValue(ctx, budgetStopGateKey{}, gate)
+}
+
+func budgetStopGateError(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	gate, _ := ctx.Value(budgetStopGateKey{}).(func() error)
+	if gate == nil {
+		return nil
+	}
+	return gate()
+}
+
+// pauseTaskForBudget cancels in-flight task runs and persists the fail-closed
+// pause so no further model call can be initiated for this task. Idempotent.
+func (e *Engine) pauseTaskForBudget(taskID, reason string) {
+	if e == nil || taskID == "" {
+		return
+	}
+	if e.IsPaused(taskID) && e.m != nil {
+		if t, ok := e.m.Task(taskID); ok && t.lifecycleSnapshot().Paused {
+			return
+		}
+	}
+	log.Printf("[budget] task %s fail-closed pause: %s", taskID, reason)
+	e.Pause(taskID, agent.Causef("budget_halted", "预算安全门暂停了任务", "任务 %s 因预算安全门暂停：%s", taskID, reason))
+	if e.m != nil && e.m.pg != nil {
+		if err := e.m.ApplyTaskPause(taskID); err != nil {
+			log.Printf("[budget] task %s failed to persist budget pause: %v", taskID, err)
+		}
+	}
+}
+
 // budgetFor returns the task's budget ledger, created on first use from the env;
 // nil when no budget is configured (passthrough).
 func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 	if v, ok := e.budgets.Load(taskID); ok {
 		l := v.(*agent.BudgetLedger)
+		if l == nil {
+			return nil, nil
+		}
+		if st := l.State(); st.Halted {
+			e.pauseTaskForBudget(taskID, st.HaltReason)
+			return l, fmt.Errorf("task %s budget halted: %s", taskID, st.HaltReason)
+		}
 		if err := e.reconcilePendingCost(taskID, l); err != nil {
 			log.Printf("[budget] task %s: failed to reconcile pending cost spend: %v", taskID, err)
-			return nil, err
+			e.pauseTaskForBudget(taskID, "cost_pricing_unavailable: "+err.Error())
+			return l, err
+		}
+		if st := l.State(); st.Halted {
+			e.pauseTaskForBudget(taskID, st.HaltReason)
+			return l, fmt.Errorf("task %s budget halted: %s", taskID, st.HaltReason)
 		}
 		return l, nil
 	}
-	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
+	cfg := agent.LoadBudgetConfigFromEnv()
+	created, cfgErr := agent.NewBudgetLedgerFromConfig(cfg)
+	if cfgErr != nil {
+		e.budgets.Store(taskID, created)
+		reason := created.State().HaltReason
+		e.pauseTaskForBudget(taskID, reason)
+		log.Printf("[budget] task %s: %v", taskID, cfgErr)
+		return created, cfgErr
+	}
 	if err := e.seedBudget(taskID, created); err != nil {
 		// Leave the cache empty so a later successful read can restore the total.
 		log.Printf("[budget] task %s: %v", taskID, err)
+		e.pauseTaskForBudget(taskID, "ledger_unreadable: "+err.Error())
 		return nil, err
+	}
+	if created != nil {
+		if st := created.State(); st.Halted {
+			e.pauseTaskForBudget(taskID, st.HaltReason)
+		}
 	}
 	v, loaded := e.budgets.LoadOrStore(taskID, created)
 	l := v.(*agent.BudgetLedger)
 	if loaded {
+		if l == nil {
+			return nil, nil
+		}
+		if st := l.State(); st.Halted {
+			e.pauseTaskForBudget(taskID, st.HaltReason)
+			return l, fmt.Errorf("task %s budget halted: %s", taskID, st.HaltReason)
+		}
 		if err := e.reconcilePendingCost(taskID, l); err != nil {
 			log.Printf("[budget] task %s: failed to reconcile pending cost spend: %v", taskID, err)
-			return nil, err
+			e.pauseTaskForBudget(taskID, "cost_pricing_unavailable: "+err.Error())
+			return l, err
 		}
 	}
 	return l, nil
@@ -59,25 +132,30 @@ func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) error {
 	if ledger == nil || e == nil || e.m == nil || e.m.pg == nil || taskID == "" {
 		return nil
 	}
-	var tokens, turns, costMicros int64
-	var err error
-	if ledger.HasCostBudget() {
-		tokens, turns, costMicros, err = e.m.pg.TaskLLMSpendWithCost(taskID)
-	} else {
-		tokens, turns, err = e.m.pg.TaskLLMSpend(taskID)
-	}
+	restore, err := e.m.pg.TaskLLMUsageRestore(taskID, ledger.HasCostBudget())
 	if err != nil {
 		return fmt.Errorf("cannot restore spend from llm_usage: %w", err)
 	}
-	if tokens == 0 && turns == 0 && costMicros == 0 {
+	if restore.Tokens == 0 && restore.Turns == 0 && restore.CostMicros == 0 &&
+		restore.MissingUsageCalls == 0 && restore.UnpricedCalls == 0 {
 		return nil
 	}
-	ledger.RestoreSpend(agent.Spend{Tokens: tokens, Turns: turns, CostMicros: costMicros})
+	ledger.RestoreUsage(agent.UsageRestore{
+		Spend:                    agent.Spend{Tokens: restore.Tokens, Turns: restore.Turns, CostMicros: restore.CostMicros},
+		MissingUsageCalls:        restore.MissingUsageCalls,
+		UnpricedCalls:            restore.UnpricedCalls,
+		AverageTokensPerCall:     restore.AverageTokensPerCall,
+		AverageCostMicrosPerCall: restore.AverageCostMicrosPerCall,
+	})
 	if ledger.HasCostBudget() {
-		log.Printf("[budget] task %s restored %d tokens / %d turns / cost %s from llm_usage",
-			taskID, tokens, turns, agent.FormatCostMicros(costMicros))
+		st := ledger.State()
+		log.Printf("[budget] task %s restored %d tokens / %d turns / cost %s from llm_usage (missing_usage=%d unpriced=%d estimated_missing=%d halted=%v %s)",
+			taskID, restore.Tokens, restore.Turns, agent.FormatCostMicros(restore.CostMicros),
+			restore.MissingUsageCalls, restore.UnpricedCalls, st.EstimatedMissingCalls, st.Halted, st.HaltReason)
 	} else {
-		log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage", taskID, tokens, turns)
+		st := ledger.State()
+		log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage (missing_usage=%d halted=%v %s)",
+			taskID, restore.Tokens, restore.Turns, restore.MissingUsageCalls, st.Halted, st.HaltReason)
 	}
 	return nil
 }
@@ -167,6 +245,8 @@ func (e *Engine) reconcilePendingCost(taskID string, l *agent.BudgetLedger) erro
 		)
 		if !priced {
 			e.warnUnpricedOnce(taskID, item.profileName)
+			item.ledger.Halt("cost_unpriced")
+			e.pauseTaskForBudget(taskID, "cost_unpriced")
 			continue
 		}
 		if micros > 0 {
@@ -293,27 +373,35 @@ func (e *Engine) warnUnpricedOnce(taskID, profileName string) {
 	}
 	key := taskID + "\x00" + label
 	if _, loaded := e.unpricedWarned.LoadOrStore(key, struct{}{}); !loaded {
-		log.Printf("[budget] task %s: cost budget active but LLM profile %q has no prices configured; counting 0 cost (configure profile prices per 1M tokens to meter spend)", taskID, label)
+		log.Printf("[budget] task %s: cost budget active but LLM profile %q has no prices configured; fail-closed halt instead of counting 0 cost", taskID, label)
 	}
 }
 
 func (e *Engine) meterCostMicros(taskID string, l *agent.BudgetLedger, profileName string, u llm.Usage, applyCost func(int64)) int64 {
-	if !l.HasCostBudget() {
-		return 0
+	micros, _ := e.meterCallCost(taskID, l, profileName, u, applyCost)
+	return micros
+}
+
+func (e *Engine) meterCallCost(taskID string, l *agent.BudgetLedger, profileName string, u llm.Usage, applyCost func(int64)) (int64, bool) {
+	if l == nil || !l.HasCostBudget() {
+		return 0, true
 	}
 	p, err := e.profileForPricing(profileName)
 	if err != nil {
 		log.Printf("[budget] task %s: failed to load LLM profiles for cost metering: %v", taskID, err)
+		l.Halt("cost_pricing_unavailable")
 		e.queuePendingCost(taskID, pendingCostUsage{
 			ledger:      l,
 			profileName: profileName,
 			usage:       u,
 			applyCost:   applyCost,
 		})
-		return 0
+		return 0, false
 	}
 	if recErr := e.reconcilePendingCost(taskID, l); recErr != nil {
 		log.Printf("[budget] task %s: failed to reconcile pending cost spend: %v", taskID, recErr)
+		l.Halt("cost_pricing_unavailable")
+		return 0, false
 	}
 	micros, priced := db.UsageCostMicros(
 		int64(u.InputTokens),
@@ -324,9 +412,10 @@ func (e *Engine) meterCostMicros(taskID string, l *agent.BudgetLedger, profileNa
 	)
 	if !priced {
 		e.warnUnpricedOnce(taskID, profileName)
-		return 0
+		l.Halt("cost_unpriced")
+		return 0, false
 	}
-	return micros
+	return micros, true
 }
 
 // budgetStop is the enforcement point of a planner round: it logs the remaining
@@ -343,6 +432,14 @@ func (e *Engine) budgetStop(ctx context.Context, t *Task) (*agent.BudgetLedger, 
 	}
 	st := l.State()
 	log.Printf("[budget] task %s planner round: %s", t.ID, st.Line())
+	if st.Halted {
+		e.pauseTaskForBudget(t.ID, st.HaltReason)
+		return l, true
+	}
+	if st.HardExhausted {
+		e.pauseTaskForBudget(t.ID, "budget_hard_exhausted")
+		return l, true
+	}
 	if st.Plan {
 		return l, false
 	}
@@ -371,8 +468,22 @@ func (e *Engine) budgetRoundCtx(ctx context.Context, taskID string, l *agent.Bud
 	}
 	m := l.StartPlannerRound(wrapup)
 	ctx = agent.WithBudgetRound(ctx, agent.BudgetRound{Line: l.State().Line(), WrapUp: wrapup, Meter: m})
+	ctx = withBudgetStopGate(ctx, func() error {
+		st := l.State()
+		if st.Halted {
+			return fmt.Errorf("task budget halted: %s", st.HaltReason)
+		}
+		if st.HardExhausted {
+			return agent.ErrTaskBudgetExhausted
+		}
+		return nil
+	})
 	return llmrec.WithProfileUsageSink(ctx, func(profileName string, u llm.Usage) {
-		m.RecordWithCost(u, e.meterCostMicros(taskID, l, profileName, u, m.AddCostMicros))
+		micros, priced := e.meterCallCost(taskID, l, profileName, u, m.AddCostMicros)
+		m.RecordCall(u, micros, priced, llmrec.UsageExistenceStatus(u))
+		if st := l.State(); st.Halted {
+			e.pauseTaskForBudget(taskID, st.HaltReason)
+		}
 	})
 }
 
@@ -384,7 +495,14 @@ func budgetRoundCtx(ctx context.Context, l *agent.BudgetLedger, wrapup bool) con
 // remaining task budget is below one worker's cost estimate, or the wrap-up started.
 func (e *Engine) budgetBlocksClaim(taskID string) bool {
 	l, err := e.budgetFor(taskID)
-	return err != nil || (l != nil && !l.State().Dispatch)
+	if err != nil {
+		return true
+	}
+	if l == nil {
+		return false
+	}
+	st := l.State()
+	return st.Halted || st.HardExhausted || !st.Dispatch
 }
 
 // checkPlanBudget distinguishes an exhausted budget from a failed restore.
@@ -407,8 +525,22 @@ func (e *Engine) budgetIntent(ctx context.Context, taskID string, l *agent.Budge
 	}
 	m := l.StartIntent()
 	ctx = agent.WithIntentMeter(ctx, m)
+	ctx = withBudgetStopGate(ctx, func() error {
+		st := l.State()
+		if st.Halted {
+			return fmt.Errorf("task budget halted: %s", st.HaltReason)
+		}
+		if st.HardExhausted {
+			return agent.ErrTaskBudgetExhausted
+		}
+		return nil
+	})
 	ctx = llmrec.WithProfileUsageSink(ctx, func(profileName string, u llm.Usage) {
-		m.RecordWithCost(u, e.meterCostMicros(taskID, l, profileName, u, m.AddCostMicros))
+		micros, priced := e.meterCallCost(taskID, l, profileName, u, m.AddCostMicros)
+		m.RecordCall(u, micros, priced, llmrec.UsageExistenceStatus(u))
+		if st := l.State(); st.Halted {
+			e.pauseTaskForBudget(taskID, st.HaltReason)
+		}
 	})
 	return ctx, m
 }

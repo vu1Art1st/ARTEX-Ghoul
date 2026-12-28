@@ -1,6 +1,11 @@
 package db
 
-import "math"
+import (
+	"database/sql"
+	"encoding/json"
+	"math"
+	"strings"
+)
 
 // TaskLLMSpend returns token and turn totals for run-budget restore.
 func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
@@ -23,6 +28,131 @@ func (d *DB) TaskLLMSpendWithCost(taskID string) (tokens, turns, costMicros int6
 	}
 	costMicros, err = d.TaskLLMSpendCostMicros(taskID)
 	return tokens, turns, costMicros, err
+}
+
+// TaskLLMSpendRestore is the complete budget-restore accounting for one task.
+// Missing-usage calls are counted separately from known calls; Total tokens,
+// turns, and cost still match the budget-role ledger scope, while the average
+// fields let a conservative policy estimate missing calls without inventing 0.
+type TaskLLMSpendRestore struct {
+	Tokens                   int64
+	Turns                    int64
+	CostMicros               int64
+	MissingUsageCalls        int64
+	UnpricedCalls            int64
+	ReportedCalls            int64
+	AverageTokensPerCall     int64
+	AverageCostMicrosPerCall int64
+}
+
+// TaskLLMUsageRestore restores the budget-role spend from llm_usage with the
+// same planner/worker/judge/compactor scope as TaskLLMSpend and G0.4 budget_cost.
+// Missing usage rows are counted in MissingUsageCalls; when withCost is active,
+// an unpriced row increments UnpricedCalls so a restricted budget can fail closed.
+func (d *DB) TaskLLMUsageRestore(taskID string, withCost bool) (TaskLLMSpendRestore, error) {
+	var out TaskLLMSpendRestore
+	if d == nil || taskID == "" {
+		return out, nil
+	}
+	rows, err := d.Query(`SELECT COALESCE(profile_name,''), COALESCE(profile_id,0),
+       input_tokens, output_tokens, cache_read, cache_write,
+       COALESCE(usage_status,'legacy_unknown'), actual_cost_micros, COALESCE(price_snapshot::text,'')
+FROM llm_usage
+WHERE task_id=$1 AND (`+normalizedUsageRoleCaseSQL+`) IN ('planner','worker','judge','compactor')`, taskID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	byName := map[string]*LLMProfile{}
+	byID := map[int64]*LLMProfile{}
+	if withCost {
+		profiles, err := d.ListProfiles()
+		if err != nil {
+			return out, err
+		}
+		for _, p := range profiles {
+			if p == nil {
+				continue
+			}
+			if _, ok := byName[p.Name]; !ok {
+				byName[p.Name] = p
+			}
+			if p.ID != 0 {
+				byID[p.ID] = p
+			}
+		}
+	}
+	var knownCalls, knownTokens, pricedCalls, pricedCost int64
+	for rows.Next() {
+		var (
+			profileName   string
+			profileID     int64
+			inTok, outTok int64
+			cr, cw        int64
+			status        string
+			actual        sql.NullInt64
+			snapshotRaw   string
+		)
+		if err := rows.Scan(&profileName, &profileID, &inTok, &outTok, &cr, &cw, &status, &actual, &snapshotRaw); err != nil {
+			return out, err
+		}
+		tokens := max(inTok, 0) + max(outTok, 0)
+		out.Tokens += tokens
+		out.Turns++
+		if status == UsageStatusMissing {
+			out.MissingUsageCalls++
+			continue
+		}
+		out.ReportedCalls++
+		knownCalls++
+		knownTokens += tokens
+		if !withCost {
+			continue
+		}
+		var cost int64
+		priced := false
+		if actual.Valid {
+			cost = max(actual.Int64, 0)
+			priced = true
+		} else {
+			var p *LLMProfile
+			if strings.TrimSpace(snapshotRaw) != "" {
+				var snap LLMPriceSnapshot
+				if err := json.Unmarshal([]byte(snapshotRaw), &snap); err != nil {
+					return out, err
+				}
+				p = profileFromSnapshot(&snap)
+			} else {
+				p = byID[profileID]
+				if p == nil {
+					p = byName[profileName]
+				}
+			}
+			if p != nil {
+				if parts, ok := usageCostPartsFor(inTok, outTok, cr, cw, p); ok {
+					cost = parts.total
+					priced = true
+				}
+			}
+		}
+		if !priced {
+			out.UnpricedCalls++
+			continue
+		}
+		out.CostMicros += cost
+		pricedCalls++
+		pricedCost += cost
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	if knownCalls > 0 {
+		out.AverageTokensPerCall = knownTokens / knownCalls
+	}
+	if pricedCalls > 0 {
+		out.AverageCostMicrosPerCall = pricedCost / pricedCalls
+	}
+	return out, nil
 }
 
 func (d *DB) TaskLLMSpendCostMicros(taskID string) (int64, error) {

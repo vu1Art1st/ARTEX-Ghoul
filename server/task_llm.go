@@ -93,6 +93,28 @@ func isTaskLLMChainExhausted(err error) bool {
 	return errors.As(err, &target) && target.chainExhausted
 }
 
+var errTaskDeadlineReached = errors.New("task deadline reached; refusing new model call")
+
+// taskLLMCallAllowed is the pre-call hard-stop gate shared by every task model
+// call. It refuses a new provider attempt after caller cancel/context expiry,
+// after a fail-closed budget halt/hard-exhaustion, or once a non-final task
+// deadline has been reached (the caller may inject a clock for deterministic
+// tests). The terminal final planner round is allowed to run after deadline.
+func taskLLMCallAllowed(ctx context.Context, now time.Time) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := budgetStopGateError(ctx); err != nil {
+			return err
+		}
+		if tc := agent.TaskClockFrom(ctx); tc.DeadlineUnix > 0 && !tc.Final && now.Unix() >= tc.DeadlineUnix {
+			return errTaskDeadlineReached
+		}
+	}
+	return nil
+}
+
 // isQuotaExhaustedError is intentionally strict. A generic 429, auth error,
 // network failure, or 5xx does not rotate providers; the response must explicitly
 // identify quota, credits, billing balance, or payment exhaustion.
@@ -342,6 +364,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 	// id; the llmrec Recorder assigns the sequential attempt_no per metered call.
 	ctx = llmrec.WithLogicalCallID(ctx, llmrec.NewLogicalCallID())
 	for {
+		if err := taskLLMCallAllowed(ctx, time.Now()); err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
 		selection, err := hooks.current(ctx)
 		if err != nil {
 			return llm.Message{}, "", llm.Usage{}, err
@@ -356,6 +381,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		// 中途已交付输出的问题,所以任何瞬时失败都可原样重试。
 		retries, backoffOf := sameProviderRetryPolicy(selection.retry)
 		for attempt := 0; ; attempt++ {
+			if err := taskLLMCallAllowed(ctx, time.Now()); err != nil {
+				return llm.Message{}, "", llm.Usage{}, err
+			}
 			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
 			if callErr != nil && ctx.Err() == nil &&
 				attempt < retries && isRetryableStreamError(callErr) {
@@ -396,6 +424,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 		// profile failover replay it under the same logical_call_id.
 		ctx = llmrec.WithLogicalCallID(ctx, llmrec.NewLogicalCallID())
 		for {
+			if err := taskLLMCallAllowed(ctx, time.Now()); err != nil {
+				yield(llm.StreamEvent{}, err)
+				return
+			}
 			selection, err := hooks.current(ctx)
 			if err != nil {
 				yield(llm.StreamEvent{}, err)
@@ -412,6 +444,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				committed = false
 				pending = nil
 				streamErr = nil
+				if err := taskLLMCallAllowed(ctx, time.Now()); err != nil {
+					yield(llm.StreamEvent{}, err)
+					return
+				}
 				for event, err := range selection.provider.Stream(ctx, req) {
 					if err != nil {
 						streamErr = err

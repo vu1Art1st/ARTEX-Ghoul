@@ -445,6 +445,10 @@ func usageExistenceStatus(usage llm.Usage) string {
 	return db.UsageStatusPartial
 }
 
+// UsageExistenceStatus exposes the same reported/partial/missing classification
+// used by the ledger for budget-side conservative accounting.
+func UsageExistenceStatus(usage llm.Usage) string { return usageExistenceStatus(usage) }
+
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.

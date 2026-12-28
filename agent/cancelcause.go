@@ -72,6 +72,8 @@ var (
 		"后端进程收到 SIGINT 或 SIGTERM，正在重启、更新或关闭。所有运行中的 Agent 会被取消；重启后残留的 running 意图会重置为 open 并重新执行")
 	AbortRunHardTimeout = cause("run_hard_timeout", "单次运行的硬超时兜底已触发",
 		"单次运行超过软墙钟预算及额外宽限，说明模型请求或某个工具长时间没有返回，导致正常的回合边界收尾无法执行。请重点检查中断前最后一个未返回的工具调用")
+	AbortBudgetHalted = cause("budget_halted", "预算安全门暂停了任务",
+		"任务在预算受限模式下触发硬停止（非法配置、缺价、账本不可读或 missing usage 达到阈值），引擎取消在途调用并持久化暂停，避免新的模型调用继续消耗")
 )
 
 // AbortReason resolves the named cause attached to a cancelled run context.
