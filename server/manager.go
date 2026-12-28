@@ -23,6 +23,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/honeydetect"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/resource"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/tunnel"
 	actool "github.com/Autumn-27/norma/tool"
@@ -302,6 +303,7 @@ type Manager struct {
 	assets      *pgdb.AssetStore
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
 	taskProxy   *taskProxyManager      // 期 3b 按任务 MITM 实例管理器;nil = 关闭
+	resources   *resource.Manager      // G0.6 durable resource/revocation ledger
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	// egress 是批 5 B2 出口审查的进程级敏感指纹集合(见 guard/egress.go):每任务
@@ -554,6 +556,16 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		} else {
 			m.taskProxy = newTaskProxyManager(dir, pgdb.NewTunnelStore(pg), m.GlobalProxy, pmin, pmax)
 		}
+	}
+	if err := m.initResources(dir); err != nil {
+		if m.taskProxy != nil {
+			m.taskProxy.Close()
+		}
+		if m.traffic != nil {
+			m.traffic.Close()
+		}
+		_ = pg.Close()
+		return nil, fmt.Errorf("init resource ledger: %w", err)
 	}
 	// 蜜罐签名库:内嵌默认 + data/signatures/honeypot.json 热更新(失败保留内嵌)。
 	honeydetect.SetSignaturesPath(filepath.Join(dir, "signatures", "honeypot.json"))
@@ -1004,6 +1016,9 @@ func (m *Manager) Close() error {
 	}
 	if m.traffic != nil {
 		m.traffic.Close()
+	}
+	if m.resources != nil {
+		_ = m.resources.Close()
 	}
 	return m.pg.Close()
 }
@@ -1692,6 +1707,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 		})
 	}
 	m.mu.Unlock()
+	m.scheduleTaskResourceCleanup(id, terminalResourceTrigger(status))
 	return true, nil
 }
 
@@ -1770,6 +1786,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 		})
 	}
 	m.mu.Unlock()
+	m.scheduleTaskResourceCleanup(id, terminalResourceTrigger(status))
 	return won, nil
 }
 
@@ -1799,6 +1816,9 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 		})
 	}
 	m.mu.Unlock()
+	if pgdb.IsTerminal(status) {
+		m.scheduleTaskResourceCleanup(id, terminalResourceTrigger(status))
+	}
 	return nil
 }
 
@@ -1929,6 +1949,9 @@ func (m *Manager) forgetTask(id string, numericID int64) {
 		}
 	}
 	m.mu.Unlock()
+	if m.taskProxy != nil && numericID > 0 {
+		m.taskProxy.CloseTask(numericID)
+	}
 }
 
 type stagedTaskPath struct {

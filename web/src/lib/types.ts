@@ -3113,3 +3113,52 @@ export interface TamperHookInput {
   source?: string;
   note?: string;
 }
+
+// G0.6 资源回收与复核台账。
+export interface ResourceReviewItem {
+  ref: string;
+  type: "resource" | "action" | string;
+  id: string;
+  kind?: string;
+  owner: string;
+  responsible: string;
+  last_status: string;
+  state?: string;
+  reason?: string;
+  last_error?: string;
+  updated_at: string;
+}
+
+export interface ResourceReviewStats {
+  display_enabled: boolean;
+  total?: number;
+  by_state?: Record<string, number>;
+  by_kind?: Record<string, number>;
+  release_successes?: number;
+  suppressed_releases?: number;
+  blocked_actions?: number;
+  revoked_scopes?: number;
+  revoked_permissions?: number;
+}
+
+export interface ResourceReviewReport {
+  generated_at: string;
+  stats: ResourceReviewStats;
+  unreleased?: ResourceReviewItem[] | null;
+}
+
+export interface ResourceReleaseOutcome {
+  resource_id: string;
+  state: string;
+  released_now: boolean;
+  already_released: boolean;
+  in_progress: boolean;
+  skipped: boolean;
+  skip_reason?: string;
+  error?: string;
+}
+
+export interface ResourceRetryResult {
+  outcome: ResourceReleaseOutcome;
+  item: ResourceReviewItem;
+}

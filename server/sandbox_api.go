@@ -43,6 +43,9 @@ func (s *Server) initSandbox() {
 		}
 	}
 	sandbox.SetDefault(mgr)
+	if s.m != nil {
+		mgr.SetLifecycleObserver(newSandboxResourceObserver(s.m))
+	}
 	// Build merged system + MITM CA bundle so sandbox containers trust the recording
 	// proxy at the system CA store level (/etc/ssl/certs/ca-certificates.crt) without root.
 	if s.m.traffic != nil {

@@ -19,8 +19,10 @@ import (
 // workerLoopSlot is one live worker loop. retired stops it from claiming new
 // intents; the in-flight intent still runs to completion.
 type workerLoopSlot struct {
-	name    string
-	retired atomic.Bool
+	name       string
+	retired    atomic.Bool
+	resourceID string
+	done       chan struct{}
 }
 
 func (s *workerLoopSlot) retire() { s.retired.Store(true) }
@@ -75,8 +77,9 @@ func resolveWorkerCount(override, global int) int {
 
 // startWorkerSlotLocked launches the loop for one slot. Caller holds set.mu.
 func (e *Engine) startWorkerSlotLocked(t *Task, set *taskWorkerSet, name string) {
-	slot := &workerLoopSlot{name: name}
+	slot := &workerLoopSlot{name: name, done: make(chan struct{})}
 	set.loops[name] = slot
+	e.registerExecSlotResource(t, slot)
 	rt := e.registerTaskRoutines(set.rt.ctx, t.ID, 1)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, slot) })
 }
@@ -143,6 +146,7 @@ func (e *Engine) ReconcileWorkers(t *Task) {
 // later grow, and tells ReconcileWorkers to start a replacement if it is still
 // wanted (shrink-then-grow while the retired slot was finishing its intent).
 func (e *Engine) finishWorkerSlot(taskID string, slot *workerLoopSlot) {
+	e.markExecSlotReleased(slot, "worker loop exited")
 	value, ok := e.workerSets.Load(taskID)
 	if !ok {
 		return

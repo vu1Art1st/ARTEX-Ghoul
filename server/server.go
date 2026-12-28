@@ -221,6 +221,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+	s.wireResourceReleasers()
 	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B3）：执行器 agent 的 LLM 装配回调。
 	s.engine.providerFn = s.providerForProfile
 	s.initSideQuestions()
@@ -268,6 +269,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		// P17 审批页旁路问答的保留策略：只清「审批已终结且超过保留期」的历史。
 		s.startApprovalSideRetention(ctx)
 		s.vulnIntel = newVulnIntelService(m.pg, dataDir)
+		if s.m != nil {
+			s.vulnIntel.resources = s.m.resources
+		}
 		s.vulnIntel.wireAgentTools()
 		go s.vulnIntel.Run(ctx)
 		if c2 := newC2Service(m.pg, key); c2 != nil {
@@ -453,6 +457,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
 	s.restoreTaskRuntimes()
+	if s.m != nil {
+		recoveryCtx := context.Background()
+		if ctx != nil {
+			recoveryCtx = context.WithoutCancel(ctx)
+		}
+		s.m.reconcileResourceRecovery(recoveryCtx)
+	}
 	if m.pg != nil {
 		go s.runWindowGuard(s.ctx)
 	}
@@ -1191,6 +1202,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/start", s.startTaskSandbox)
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/stop", s.stopTaskSandbox)
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/recreate", s.recreateTaskSandbox)
+	// G0.6 资源复核入口：未回收/失败/归属不明资源与重启未确认动作的只读清单和人工处置。
+	mux.HandleFunc("GET /api/resources/review", s.resourceReviewList)
+	mux.HandleFunc("GET /api/resources/review/{id}", s.resourceReviewGet)
+	mux.HandleFunc("POST /api/resources/review/{id}/retry", s.resourceReviewRetry)
+	mux.HandleFunc("POST /api/resources/review/{id}/resolve", s.resourceReviewResolve)
+	mux.HandleFunc("POST /api/resources/review/{id}/assign-owner", s.resourceReviewAssignOwner)
 	mux.HandleFunc("GET /api/proxy/blacklist", s.getEgressBlacklist)
 	mux.HandleFunc("PUT /api/proxy/blacklist/settings", s.updateEgressBlacklistSettings)
 	mux.HandleFunc("POST /api/proxy/blacklist/rules", s.createEgressBlacklistRule)

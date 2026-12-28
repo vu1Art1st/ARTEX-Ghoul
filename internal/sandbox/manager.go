@@ -60,10 +60,68 @@ type Manager struct {
 	gatewayIPs []net.IP
 
 	// Real-time container IP -> sandbox owner identity map for SNAT-free traffic attribution (#218).
-	ipMu       sync.RWMutex
-	ipMap      map[string]ContainerIdentity
-	stopReaper context.CancelFunc
-	reaperWG   sync.WaitGroup
+	ipMu  sync.RWMutex
+	ipMap map[string]ContainerIdentity
+	// Optional lifecycle observer used by the server resource reclamation ledger.
+	lifecycleMu sync.RWMutex
+	observer    LifecycleObserver
+	stopReaper  context.CancelFunc
+	reaperWG    sync.WaitGroup
+}
+
+// LifecycleObserver receives container lifecycle notifications after the Docker
+// operation succeeds. Implementations must not call back into the Manager while
+// the notification is running.
+type LifecycleObserver interface {
+	ContainerReady(t Target, containerID string)
+	ContainerStopped(t Target)
+	ContainerRemoved(t Target)
+}
+
+// SetLifecycleObserver installs the optional container lifecycle observer.
+func (m *Manager) SetLifecycleObserver(o LifecycleObserver) {
+	if m == nil {
+		return
+	}
+	m.lifecycleMu.Lock()
+	m.observer = o
+	m.lifecycleMu.Unlock()
+}
+
+func (m *Manager) notifyContainerReady(t Target, containerID string) {
+	if m == nil {
+		return
+	}
+	m.lifecycleMu.RLock()
+	o := m.observer
+	m.lifecycleMu.RUnlock()
+	if o != nil {
+		o.ContainerReady(t, containerID)
+	}
+}
+
+func (m *Manager) notifyContainerStopped(t Target) {
+	if m == nil {
+		return
+	}
+	m.lifecycleMu.RLock()
+	o := m.observer
+	m.lifecycleMu.RUnlock()
+	if o != nil {
+		o.ContainerStopped(t)
+	}
+}
+
+func (m *Manager) notifyContainerRemoved(t Target) {
+	if m == nil {
+		return
+	}
+	m.lifecycleMu.RLock()
+	o := m.observer
+	m.lifecycleMu.RUnlock()
+	if o != nil {
+		o.ContainerRemoved(t)
+	}
 }
 
 type targetState struct {
@@ -728,6 +786,7 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 				ContainerName: name,
 			})
 		}
+		m.notifyContainerReady(t, info.ID)
 		return info.ID, nil
 	} else if !isDockerNotFound(err) {
 		return "", fmt.Errorf("inspect sandbox container %s: %w", name, err)
@@ -856,6 +915,7 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 		}
 	}
 	log.Printf("[sandbox] created & started %s (%s, image=%s, mem=%dMiB, cpus=%.2f)", name, shortID(id), cfg.Image, cfg.MemoryMB, cfg.CPUs)
+	m.notifyContainerReady(t, id)
 	return id, nil
 }
 
@@ -873,6 +933,7 @@ func (m *Manager) Stop(ctx context.Context, t Target) error {
 	}
 	m.dropStatsCache(name)
 	m.evictContainerIP(name)
+	m.notifyContainerStopped(t)
 	return nil
 }
 
@@ -893,6 +954,7 @@ func (m *Manager) Remove(ctx context.Context, t Target) error {
 	m.stateMu.Lock()
 	delete(m.states, t.Key())
 	m.stateMu.Unlock()
+	m.notifyContainerRemoved(t)
 	return nil
 }
 

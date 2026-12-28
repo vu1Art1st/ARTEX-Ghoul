@@ -23,12 +23,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
-	
+	"github.com/Autumn-27/artex/resource"
+
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -129,31 +131,112 @@ func newReviewRunner(s *Server) *ReviewRunner {
 
 // reviewSlot 是每任务的进程内审核租约；TTL 允许后续请求接管失效租约。
 type reviewSlot struct {
-	mu    sync.Mutex
-	busy  bool
-	owner string
-	until time.Time
+	mu         sync.Mutex
+	busy       bool
+	owner      string
+	until      time.Time
+	taskID     string
+	resources  *resource.Manager
+	resourceID string
 }
+
+var reviewLeaseSeq atomic.Uint64
 
 // acquire 尝试取租约；owner 记占用方（prescreen/auto/chat），ttl 为最长持有期。
 func (sl *reviewSlot) acquire(owner string, ttl time.Duration) bool {
 	sl.mu.Lock()
-	defer sl.mu.Unlock()
 	now := time.Now()
 	if sl.busy && now.Before(sl.until) {
+		sl.mu.Unlock()
 		return false
 	}
+	var previousID string
 	if sl.busy {
 		log.Printf("[review] review 槽位被抢占 ⚠ 前 holder=%s 租约过期未释放（疑似崩溃）", sl.owner)
+		previousID = sl.resourceID
 	}
-	sl.busy, sl.owner, sl.until = true, owner, now.Add(ttl)
+	deadline := now.Add(ttl)
+	sl.busy, sl.owner, sl.until, sl.resourceID = true, owner, deadline, ""
+	resources, taskID := sl.resources, sl.taskID
+	sl.mu.Unlock()
+	if resources != nil && taskID != "" {
+		id := fmt.Sprintf("lock:review:%s:%d", taskID, reviewLeaseSeq.Add(1))
+		if _, err := resources.Register(resource.Resource{
+			ID:    id,
+			Kind:  resource.KindLock,
+			Owner: taskResourceOwner(taskID),
+			Name:  fmt.Sprintf("review lease for task %s (%s)", taskID, owner),
+			Meta:  map[string]string{"task_id": taskID, "lease_owner": owner},
+		}); err != nil {
+			log.Printf("[resource] register review lease %s: %v", id, err)
+		} else {
+			sl.mu.Lock()
+			owned := sl.busy && sl.owner == owner && sl.until.Equal(deadline) && sl.resourceID == ""
+			if owned {
+				sl.resourceID = id
+			}
+			sl.mu.Unlock()
+			if !owned {
+				_, _ = resources.MarkReleased(id, "lease ended before registration completed")
+			}
+		}
+	}
+	if previousID != "" && resources != nil {
+		_, _ = resources.MarkReleased(previousID, "expired review lease taken over")
+	}
 	return true
 }
 
 func (sl *reviewSlot) release() {
 	sl.mu.Lock()
+	id := sl.resourceID
+	if id == "" {
+		sl.busy, sl.owner, sl.until = false, "", time.Time{}
+		sl.mu.Unlock()
+		return
+	}
+	sl.mu.Unlock()
+	sl.releaseLease(id)
+}
+
+func (sl *reviewSlot) leaseID() string {
+	sl.mu.Lock()
 	defer sl.mu.Unlock()
-	sl.busy, sl.owner = false, ""
+	return sl.resourceID
+}
+
+func (sl *reviewSlot) releaseLease(id string) {
+	if id == "" {
+		return
+	}
+	sl.mu.Lock()
+	if sl.resourceID != id {
+		sl.mu.Unlock()
+		return
+	}
+	resources := sl.resources
+	sl.busy, sl.owner, sl.until, sl.resourceID = false, "", time.Time{}, ""
+	sl.mu.Unlock()
+	if resources != nil {
+		if _, err := resources.MarkReleased(id, "review lease released"); err != nil {
+			log.Printf("[resource] mark review lease %s released: %v", id, err)
+		}
+	}
+}
+
+// releaseIf clears the held lease only when it still owns id. The caller (the
+// resource manager) records the successful release itself.
+func (sl *reviewSlot) releaseIf(id string) bool {
+	if id == "" {
+		return false
+	}
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.resourceID != id {
+		return false
+	}
+	sl.busy, sl.owner, sl.until, sl.resourceID = false, "", time.Time{}, ""
+	return true
 }
 
 func (sl *reviewSlot) ownerName() string {
@@ -167,9 +250,17 @@ func (rr *ReviewRunner) slotFor(taskID string) *reviewSlot {
 	defer rr.mu.Unlock()
 	sl, ok := rr.slots[taskID]
 	if !ok {
-		sl = &reviewSlot{}
+		sl = &reviewSlot{taskID: taskID}
 		rr.slots[taskID] = sl
 	}
+	sl.mu.Lock()
+	if sl.taskID == "" {
+		sl.taskID = taskID
+	}
+	if sl.resources == nil && rr.s != nil && rr.s.m != nil {
+		sl.resources = rr.s.m.resources
+	}
+	sl.mu.Unlock()
 	return sl
 }
 
@@ -269,7 +360,8 @@ func (rr *ReviewRunner) preReviewTask(ctx context.Context, t *Task) {
 		log.Printf("[review] task %s 预审跳过：review 槽位被占用（owner=%s）", t.ID, slot.ownerName())
 		return
 	}
-	defer slot.release()
+	leaseID := slot.leaseID()
+	defer slot.releaseLease(leaseID)
 	fresh := make([]int64, 0, len(freshNodes))
 	versions := make(map[int64]int, len(freshNodes))
 	for _, n := range freshNodes {
@@ -646,10 +738,11 @@ func (s *Server) reviewChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "审核轮正在处理该任务，请稍后重试")
 		return
 	}
+	chatLease := chatSlot.leaseID()
 	// 把异步会话纳入任务删除/归档屏障，避免数据库删除后仍有 review 写入。
 	if !s.engine.beginTaskOperation(t.ID) {
 		t.reviewBusy.Store(false)
-		chatSlot.release()
+		chatSlot.releaseLease(chatLease)
 		writeErr(w, 409, "任务正在删除或归档，无法发起 review 会话")
 		return
 	}
@@ -665,7 +758,7 @@ func (s *Server) reviewChat(w http.ResponseWriter, r *http.Request) {
 			}
 			cancel()
 			t.clearReviewCancel()
-			chatSlot.release()
+			chatSlot.releaseLease(chatLease)
 			t.reviewBusy.Store(false)
 			s.engine.decInflight(t.ID)
 		}()

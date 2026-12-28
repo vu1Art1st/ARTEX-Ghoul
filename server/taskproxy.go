@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
@@ -34,9 +35,10 @@ type tunnelLister interface {
 
 // taskProxyInst 是一个任务级 MITM 实例及其受管端口/当前上游。
 type taskProxyInst struct {
-	tr       *traffic.Traffic
-	port     int
-	upstream string // 当前上游原文(""/globalProxy/socks5://...),变化检测用
+	tr         *traffic.Traffic
+	port       int
+	generation uint64
+	upstream   string // 当前上游原文(""/globalProxy/socks5://...),变化检测用
 }
 
 // taskProxyManager 按 taskID 懒建并管理任务级 MITM 实例。零值不可用,经
@@ -49,6 +51,9 @@ type taskProxyManager struct {
 	portMax     int
 	mu          sync.Mutex
 	proxies     map[int64]*taskProxyInst
+	onCreated   func(taskID int64, port int, generation uint64)
+	onClosed    func(taskID int64, port int, generation uint64)
+	seq         atomic.Uint64
 }
 
 func newTaskProxyManager(dir string, store tunnelLister, globalProxy func() string, portMin, portMax int) *taskProxyManager {
@@ -56,6 +61,16 @@ func newTaskProxyManager(dir string, store tunnelLister, globalProxy func() stri
 		dir: filepath.Join(dir, "traffic-tasks"), store: store, globalProxy: globalProxy,
 		portMin: portMin, portMax: portMax, proxies: map[int64]*taskProxyInst{},
 	}
+}
+
+// SetObserver installs lifecycle callbacks for the durable resource ledger.
+func (m *taskProxyManager) SetObserver(onCreated func(taskID int64, port int, generation uint64), onClosed func(taskID int64, port int, generation uint64)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onCreated, m.onClosed = onCreated, onClosed
+	m.mu.Unlock()
 }
 
 // pickUpstream 选任务上游:最新(id 最大)的 alive socks 隧道入口;无可用隧道
@@ -111,20 +126,30 @@ func (m *taskProxyManager) ForTask(ctx context.Context, taskID int64) (addr, caC
 		return "", ""
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	inst := m.proxies[taskID]
+	created := false
 	if inst == nil {
-		created, err := m.buildLocked(ctx, taskID)
+		built, err := m.buildLocked(ctx, taskID)
 		if err != nil {
+			m.mu.Unlock()
 			log.Printf("[taskproxy] 任务 %d MITM 实例创建失败(回落全局代理): %v", taskID, err)
 			return "", ""
 		}
-		inst = created
+		inst = built
 		m.proxies[taskID] = inst
 		log.Printf("[taskproxy] 任务 %d MITM 实例就绪 %s(CA %s)", taskID, inst.tr.ProxyAddrRedacted(), inst.tr.CACertPath())
+		created = true
 	}
 	m.refreshLocked(ctx, taskID, inst)
-	return inst.tr.ProxyAddr(), inst.tr.CACertPath()
+	addr, caCert = inst.tr.ProxyAddr(), inst.tr.CACertPath()
+	port := inst.port
+	generation := inst.generation
+	onCreated := m.onCreated
+	m.mu.Unlock()
+	if created && onCreated != nil {
+		onCreated(taskID, port, generation)
+	}
+	return addr, caCert
 }
 
 // buildLocked 建实例:分配端口 → traffic.Open(独立目录/CA)→ 初始上游 → 起监听
@@ -143,7 +168,7 @@ func (m *taskProxyManager) buildLocked(ctx context.Context, taskID int64) (*task
 	if err != nil {
 		return nil, err
 	}
-	inst := &taskProxyInst{tr: tr, port: port}
+	inst := &taskProxyInst{tr: tr, port: port, generation: m.seq.Add(1)}
 	if up, err := m.resolveUpstream(ctx, taskID); err != nil {
 		log.Printf("[taskproxy] 任务 %d 台账读取失败,初始上游按回落处理: %v", taskID, err)
 		gp := ""
@@ -207,9 +232,18 @@ func (m *taskProxyManager) RefreshAll(ctx context.Context) {
 // CloseTask 销毁任务实例:停监听、关索引、端口注销;CA 目录保留(录制的留痕
 // 数据不随实例销毁)。幂等。
 func (m *taskProxyManager) CloseTask(taskID int64) {
+	m.closeTaskGeneration(taskID, 0)
+}
+
+func (m *taskProxyManager) closeTaskGeneration(taskID int64, generation uint64) {
 	m.mu.Lock()
 	inst := m.proxies[taskID]
+	if inst != nil && generation != 0 && inst.generation != generation {
+		m.mu.Unlock()
+		return
+	}
 	delete(m.proxies, taskID)
+	onClosed := m.onClosed
 	m.mu.Unlock()
 	if inst == nil {
 		return
@@ -218,6 +252,9 @@ func (m *taskProxyManager) CloseTask(taskID int64) {
 	if err := inst.tr.Close(); err != nil {
 		log.Printf("[taskproxy] 任务 %d MITM 实例关闭: %v", taskID, err)
 	}
+	if onClosed != nil {
+		onClosed(taskID, inst.port, inst.generation)
+	}
 }
 
 // Close 进程退出时全清(幂等)。
@@ -225,11 +262,15 @@ func (m *taskProxyManager) Close() {
 	m.mu.Lock()
 	insts := m.proxies
 	m.proxies = map[int64]*taskProxyInst{}
+	onClosed := m.onClosed
 	m.mu.Unlock()
 	for id, inst := range insts {
 		unregisterManagedPort(inst.port)
 		if err := inst.tr.Close(); err != nil {
 			log.Printf("[taskproxy] 任务 %d MITM 实例关闭: %v", id, err)
+		}
+		if onClosed != nil {
+			onClosed(id, inst.port, inst.generation)
 		}
 	}
 }

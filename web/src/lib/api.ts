@@ -182,6 +182,9 @@ import type {
   SharedAssetVersion,
   DataPreviewPayload,
   TaskArtifact,
+  ResourceReviewItem,
+  ResourceReviewReport,
+  ResourceRetryResult,
 } from "@/lib/types";
 
 function getToken(): string | null {
@@ -2037,5 +2040,22 @@ export const api = {
     ).then((r) => arr(r.items)),
   decidePendingScope: (id: number, action: "approve" | "dismiss") =>
     post<PendingScopeRow>(`/pending-scope/${id}/decide`, { action }),
+
+  // ---- G0.6 资源回收与复核 ----
+  resourceReview: () =>
+    get<ResourceReviewReport>("/resources/review").then((r) => ({
+      ...r,
+      unreleased: arr(r.unreleased),
+    })),
+  resourceReviewRetry: (id: string, body?: { reason?: string; actor?: string }) =>
+    post<ResourceRetryResult>(`/resources/review/${encodeURIComponent(id)}/retry`, body ?? {}),
+  resourceReviewResolve: (
+    id: string,
+    body: { status?: "completed" | "failed"; released?: boolean; reviewer?: string; note?: string },
+  ) => post<ResourceReviewItem>(`/resources/review/${encodeURIComponent(id)}/resolve`, body),
+  resourceReviewAssignOwner: (
+    id: string,
+    body: { owner_kind: string; owner_id: string; responsible?: string; actor?: string },
+  ) => post<ResourceReviewItem>(`/resources/review/${encodeURIComponent(id)}/assign-owner`, body),
 
 };

@@ -3,16 +3,19 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/resource"
 	"github.com/Autumn-27/artex/vulnintel"
 )
 
@@ -30,6 +33,7 @@ type vulnIntelService struct {
 	pg        *db.DB
 	store     *vulnintel.Store
 	nucleiDir string
+	resources *resource.Manager
 
 	mu        sync.Mutex
 	running   bool
@@ -37,6 +41,8 @@ type vulnIntelService struct {
 	phase     string
 	cancel    context.CancelFunc
 }
+
+var vulnIntelJobSeq atomic.Uint64
 
 func newVulnIntelService(pg *db.DB, dataDir string) *vulnIntelService {
 	return &vulnIntelService{
@@ -156,6 +162,27 @@ func (v *vulnIntelService) runPass(parent context.Context) error {
 		v.cancel = nil
 		v.phase = ""
 		v.mu.Unlock()
+	}()
+	jobID := ""
+	if v.resources != nil {
+		jobID = fmt.Sprintf("bg:vulnintel:sync:%d", vulnIntelJobSeq.Add(1))
+		if _, err := v.resources.Register(resource.Resource{
+			ID:    jobID,
+			Kind:  resource.KindBackgroundTask,
+			Owner: resource.Owner{Kind: "system", ID: "vulnintel"},
+			Name:  "vulnerability intel sync",
+			Meta:  map[string]string{"job": "vulnintel_sync"},
+		}); err != nil {
+			log.Printf("[resource] register vulnintel sync %s: %v", jobID, err)
+			jobID = ""
+		}
+	}
+	defer func() {
+		if v.resources != nil && jobID != "" {
+			if _, err := v.resources.MarkReleased(jobID, "vulnintel sync ended"); err != nil {
+				log.Printf("[resource] mark vulnintel sync %s released: %v", jobID, err)
+			}
+		}
 	}()
 
 	v.setPhase("同步 CVE / KEV / PoC")

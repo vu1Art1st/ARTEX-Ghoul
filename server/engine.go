@@ -1233,6 +1233,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 func (e *Engine) workerLoop(ctx context.Context, t *Task, slot *workerLoopSlot) {
 	name := slot.name
 	defer e.finishWorkerSlot(t.ID, slot)
+	if slot.done != nil {
+		defer close(slot.done)
+	}
 	for {
 		select {
 		case <-ctx.Done():

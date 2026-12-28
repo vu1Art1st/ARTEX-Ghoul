@@ -294,6 +294,7 @@ func (e *Engine) completeTask(ctx context.Context, t *Task, run *completionRun) 
 	committed = true
 	run.committed.Store(true)
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "收官完成：" + status, Detail: reason})
+	e.m.scheduleTaskResourceCleanup(t.ID, terminalResourceTrigger(status))
 }
 
 // completionFailureKind 对应源侧同名函数，但映射到本仓库**已有**的错误分类面：

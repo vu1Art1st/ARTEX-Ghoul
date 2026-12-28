@@ -15,6 +15,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/resource"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -230,6 +231,14 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		log.Printf("[task-archive] task %s: %s", taskID, warning)
 		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
 	}
+	s.cancelTaskReview(taskID)
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 20*time.Second)
+	if _, cleanupErr := s.m.cleanupTaskResources(cleanupCtx, taskID, resource.TriggerNormalExit, taskCleanupKinds(resource.TriggerNormalExit)...); cleanupErr != nil {
+		warning := "归档已完成，但后台资源回收不完整：" + cleanupErr.Error()
+		log.Printf("[task-archive] task %s: %s", taskID, warning)
+		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
+	}
+	cancelCleanup()
 	s.engine.StopTask(taskID)
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, taskID)

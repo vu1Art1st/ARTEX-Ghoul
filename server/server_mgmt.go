@@ -25,6 +25,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/resource"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -155,6 +156,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	// Main-agent runs use a separate context from planner/workers. Cancel it, then
 	// wait until both execution domains have returned before removing transcripts.
 	s.cancelTaskChat(id, agent.AbortTaskDeleted)
+	s.cancelTaskReview(id)
 	drainCtx, cancelDrain := context.WithTimeout(r.Context(), taskDeleteDrainTimeout)
 	defer cancelDrain()
 	if err := s.waitTaskQuiescent(drainCtx, id); err != nil {
@@ -166,7 +168,18 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+	_, resourceErr := s.m.cleanupTaskResources(cleanupCtx, id, resource.TriggerUserCancel)
+	cancelCleanup()
 	result, err := s.m.DeleteTask(id, opts)
+	if resourceErr != nil {
+		warning := "resource cleanup incomplete: " + resourceErr.Error()
+		if result.CleanupWarning != "" {
+			result.CleanupWarning += "; " + warning
+		} else {
+			result.CleanupWarning = warning
+		}
+	}
 	if err != nil {
 		var committed *taskDeleteCommittedError
 		if errors.As(err, &committed) {
@@ -195,7 +208,11 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeCommittedTaskDelete(w http.ResponseWriter, result DeleteTaskResult, err error) {
-	result.CleanupWarning = err.Error()
+	if result.CleanupWarning != "" {
+		result.CleanupWarning = err.Error() + "; " + result.CleanupWarning
+	} else {
+		result.CleanupWarning = err.Error()
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
