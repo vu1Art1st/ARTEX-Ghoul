@@ -7,8 +7,12 @@ func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
 	if d == nil || taskID == "" {
 		return 0, 0, nil
 	}
-	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
-FROM llm_usage WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
+	err = d.QueryRow(`WITH rows AS (
+ SELECT `+normalizedUsageRoleCaseSQL+` AS role, input_tokens, output_tokens
+ FROM llm_usage WHERE task_id=$1
+)
+SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
+FROM rows WHERE role IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
 	return tokens, turns, err
 }
 
@@ -26,7 +30,7 @@ func (d *DB) TaskLLMSpendCostMicros(taskID string) (int64, error) {
 		return 0, nil
 	}
 	rows, err := d.Query(`SELECT COALESCE(profile_name,''), input_tokens, output_tokens, cache_read, cache_write
-FROM llm_usage WHERE task_id=$1 AND worker IN ('planner','worker','judge','compactor')`, taskID)
+FROM llm_usage WHERE task_id=$1 AND (`+normalizedUsageRoleCaseSQL+`) IN ('planner','worker','judge','compactor')`, taskID)
 	if err != nil {
 		return 0, err
 	}
@@ -62,13 +66,7 @@ func UsageCostMicros(inputTokens, outputTokens, cacheRead, cacheWrite int64, p *
 	if p == nil {
 		return 0, false
 	}
-	price := func(v float64) float64 {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-			return 0
-		}
-		return v
-	}
-	inP, outP, crP, cwP := price(p.PriceInputPerM), price(p.PriceOutputPerM), price(p.PriceCacheReadPerM), price(p.PriceCacheWritePerM)
+	inP, outP, crP, cwP := usagePriceValues(p)
 	if inP == 0 && outP == 0 && crP == 0 && cwP == 0 {
 		return 0, false
 	}
@@ -76,4 +74,17 @@ func UsageCostMicros(inputTokens, outputTokens, cacheRead, cacheWrite int64, p *
 	fresh := max(inTok-crTok-cwTok, 0)
 	cost := float64(fresh)*inP + float64(outTok)*outP + float64(crTok)*crP + float64(cwTok)*cwP
 	return int64(math.Round(cost)), true
+}
+
+func usagePriceValues(p *LLMProfile) (inP, outP, crP, cwP float64) {
+	if p == nil {
+		return 0, 0, 0, 0
+	}
+	price := func(v float64) float64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return 0
+		}
+		return v
+	}
+	return price(p.PriceInputPerM), price(p.PriceOutputPerM), price(p.PriceCacheReadPerM), price(p.PriceCacheWritePerM)
 }

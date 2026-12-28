@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,13 @@ type LLMUsage struct {
 	AttemptNo     int    `json:"attempt_no"`
 	Role          string `json:"role"`
 	ProfileID     int64  `json:"profile_id"`
+	// ActualCostMicros is an explicitly billed cost reported by a provider or
+	// gateway. Nil means not reported, so the summary must estimate from prices.
+	// PriceSnapshot preserves the price table captured with the call; when nil
+	// on a historical row the summary estimates using current profile prices and
+	// marks the result as such.
+	ActualCostMicros *int64            `json:"actual_cost_micros,omitempty"`
+	PriceSnapshot    *LLMPriceSnapshot `json:"price_snapshot,omitempty"`
 }
 
 // Usage existence states stored in llm_usage.usage_status.
@@ -96,6 +104,22 @@ func UsageRoleFromWorker(worker string) string {
 	return role
 }
 
+// normalizedUsageRoleCaseSQL maps the legacy worker lane onto the fixed usage
+// role when role is empty, matching NormalizeUsageRole. It is shared by the
+// budget spend queries and the cost summary so both use the same role scope.
+const normalizedUsageRoleCaseSQL = `CASE
+        WHEN COALESCE(role,'') <> '' THEN role
+        WHEN lower(COALESCE(worker,'')) IN ('planner','goals','goal') THEN 'planner'
+        WHEN lower(COALESCE(worker,'')) = 'worker' THEN 'worker'
+        WHEN lower(COALESCE(worker,'')) = 'judge' THEN 'judge'
+        WHEN lower(COALESCE(worker,'')) = 'compactor' THEN 'compactor'
+        WHEN lower(COALESCE(worker,'')) IN ('reviewer','review','completion') THEN 'reviewer'
+        WHEN lower(COALESCE(worker,'')) IN ('mainagent','main') THEN 'mainagent'
+        WHEN lower(COALESCE(worker,'')) = 'pentest' THEN 'pentest'
+        WHEN lower(COALESCE(worker,'')) = 'auto' THEN 'auto'
+        ELSE 'custom'
+    END`
+
 const llmUsageSchema = `
 CREATE TABLE IF NOT EXISTS llm_usage (
     id             BIGSERIAL PRIMARY KEY,
@@ -115,7 +139,9 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     logical_call_id TEXT,
     attempt_no     INTEGER NOT NULL DEFAULT 1,
     role           TEXT,
-    profile_id     BIGINT
+    profile_id     BIGINT,
+    actual_cost_micros BIGINT,
+    price_snapshot JSONB
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
@@ -143,6 +169,8 @@ func (d *DB) EnsureLLMUsageTable() error {
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS attempt_no INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS role TEXT`,
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS profile_id BIGINT`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS actual_cost_micros BIGINT`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS price_snapshot JSONB`,
 		`CREATE INDEX IF NOT EXISTS idx_llm_usage_task_role ON llm_usage(task_id, role)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_logical_attempt ON llm_usage(logical_call_id, attempt_no)`,
 	} {
@@ -156,12 +184,22 @@ func (d *DB) EnsureLLMUsageTable() error {
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
 // error (a lost metering row must never break the LLM call).
 func (d *DB) InsertLLMUsage(u *LLMUsage) error {
-	var expID, profileID any
+	var expID, profileID, actualCost, priceSnapshot any
 	if u.ExplorationID > 0 {
 		expID = u.ExplorationID
 	}
 	if u.ProfileID > 0 {
 		profileID = u.ProfileID
+	}
+	if u.ActualCostMicros != nil {
+		actualCost = *u.ActualCostMicros
+	}
+	if u.PriceSnapshot != nil {
+		raw, err := json.Marshal(u.PriceSnapshot)
+		if err != nil {
+			return err
+		}
+		priceSnapshot = string(raw)
 	}
 	role := NormalizeUsageRole(u.Role)
 	if role == "" {
@@ -173,12 +211,12 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 	}
 	logicalCallID := strings.TrimSpace(u.LogicalCallID)
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, usage_status, logical_call_id, attempt_no, role, profile_id)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,COALESCE(NULLIF($12,''),'legacy_unknown'),NULLIF($13,''),$14,NULLIF($15,''),$16)
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, usage_status, logical_call_id, attempt_no, role, profile_id, actual_cost_micros, price_snapshot)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,COALESCE(NULLIF($12,''),'legacy_unknown'),NULLIF($13,''),$14,NULLIF($15,''),$16,$17,NULLIF($18,'')::jsonb)
 ON CONFLICT (logical_call_id, attempt_no) DO NOTHING`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
 		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.UsageStatus,
-		logicalCallID, attemptNo, role, profileID)
+		logicalCallID, attemptNo, role, profileID, actualCost, priceSnapshot)
 	return err
 }
 
@@ -231,18 +269,7 @@ type RoleUsage struct {
 func (d *DB) TokenByRole(taskID string) ([]RoleUsage, error) {
 	rows, err := d.Query(`
 WITH normalized AS (
-    SELECT CASE
-        WHEN COALESCE(role,'') <> '' THEN role
-        WHEN lower(COALESCE(worker,'')) IN ('planner','goals','goal') THEN 'planner'
-        WHEN lower(COALESCE(worker,'')) = 'worker' THEN 'worker'
-        WHEN lower(COALESCE(worker,'')) = 'judge' THEN 'judge'
-        WHEN lower(COALESCE(worker,'')) = 'compactor' THEN 'compactor'
-        WHEN lower(COALESCE(worker,'')) IN ('reviewer','review','completion') THEN 'reviewer'
-        WHEN lower(COALESCE(worker,'')) IN ('mainagent','main') THEN 'mainagent'
-        WHEN lower(COALESCE(worker,'')) = 'pentest' THEN 'pentest'
-        WHEN lower(COALESCE(worker,'')) = 'auto' THEN 'auto'
-        ELSE 'custom'
-    END AS role,
+    SELECT `+normalizedUsageRoleCaseSQL+` AS role,
     NULLIF(logical_call_id,'') AS logical_call_id,
     input_tokens, output_tokens, cache_read, cache_write
 FROM llm_usage
