@@ -179,6 +179,7 @@ type Recorder struct {
 	thinkingType    string
 	reasoningEffort string
 	enabled         func() bool // reports whether recording is currently on; nil = always record
+	prefix          *prefixTracker
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
@@ -195,6 +196,7 @@ func WrapWithProfileID(inner llm.Provider, pg *db.DB, profileID int64, model, pr
 	return &Recorder{
 		inner: inner, pg: pg, profileID: profileID, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
+		prefix: newPrefixTracker(),
 	}
 }
 
@@ -261,6 +263,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	}
 
 	return func(yield func(llm.StreamEvent, error) bool) {
+		metrics := r.observeRequest(session, req)
 		var (
 			textBuf     strings.Builder
 			thinkingBuf strings.Builder
@@ -281,7 +284,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, usage, int(time.Since(start).Milliseconds()), status)
+			metrics.CacheReadTokens = usage.CacheReadTokens
+			metrics.CacheWriteTokens = usage.CacheWriteTokens
+			metrics.UncachedInputTokens = UncachedInputTokens(usage)
+			r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, metrics, usage, int(time.Since(start).Milliseconds()), status)
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
 				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
@@ -355,12 +361,16 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	}
 
 	role, logicalCallID, attemptNo := r.usageAttribution(ctx, worker)
+	metrics := r.observeRequest(session, req)
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
 	status := "ok"
 	if err != nil {
 		status = "error"
 	}
-	r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, usage, int(time.Since(start).Milliseconds()), status)
+	metrics.CacheReadTokens = usage.CacheReadTokens
+	metrics.CacheWriteTokens = usage.CacheWriteTokens
+	metrics.UncachedInputTokens = UncachedInputTokens(usage)
+	r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, metrics, usage, int(time.Since(start).Milliseconds()), status)
 	if recordBodies {
 		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
@@ -390,29 +400,34 @@ func (r *Recorder) usageAttribution(ctx context.Context, worker string) (role, l
 }
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies).
-func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker, role, logicalCallID string, attemptNo int, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker, role, logicalCallID string, attemptNo int, metrics RequestMetrics, usage llm.Usage, latencyMs int, status string) {
 	reportUsageSinks(ctx, r.prof, usage)
+	reportRequestMetrics(ctx, metrics)
 	if r.pg == nil {
 		return
 	}
 	usageStatus := usageExistenceStatus(usage)
 	err := r.pg.InsertLLMUsage(&db.LLMUsage{
-		TaskID:        taskID,
-		ExplorationID: expID,
-		Worker:        worker,
-		Model:         r.model,
-		ProfileName:   r.prof,
-		LatencyMs:     latencyMs,
-		InputTokens:   usage.InputTokens,
-		OutputTokens:  usage.OutputTokens,
-		CacheRead:     usage.CacheReadTokens,
-		CacheWrite:    usage.CacheWriteTokens,
-		Status:        status,
-		UsageStatus:   usageStatus,
-		LogicalCallID: logicalCallID,
-		AttemptNo:     attemptNo,
-		Role:          role,
-		ProfileID:     r.profileID,
+		TaskID:                     taskID,
+		ExplorationID:              expID,
+		Worker:                     worker,
+		Model:                      r.model,
+		ProfileName:                r.prof,
+		LatencyMs:                  latencyMs,
+		InputTokens:                usage.InputTokens,
+		OutputTokens:               usage.OutputTokens,
+		CacheRead:                  usage.CacheReadTokens,
+		CacheWrite:                 usage.CacheWriteTokens,
+		Status:                     status,
+		UsageStatus:                usageStatus,
+		LogicalCallID:              logicalCallID,
+		AttemptNo:                  attemptNo,
+		Role:                       role,
+		ProfileID:                  r.profileID,
+		SystemHash:                 metrics.SystemHash,
+		ToolsHash:                  metrics.ToolsHash,
+		PrefixStableTokensEstimate: metrics.PrefixStableTokensEstimate,
+		UncachedInputTokens:        metrics.UncachedInputTokens,
 	})
 	if err != nil {
 		// A failed ledger write is itself a usage gap; make it explicit in logs

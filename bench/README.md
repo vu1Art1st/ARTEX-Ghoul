@@ -248,7 +248,7 @@ runner 在加载 fixture 时替换：
 
 当前 bench 还会把“未匹配当前 GT、但名称/类别匹配其他已知漏洞类且带资产与证据”的 Finding 记录为 `out_of_scope_finding`（例如在 `webapp-sqli` 任务中额外报出的 XXE/SSRF/JWT/SSTI/路径穿越）。它作为诊断项出现在 `score` / `compare` 报告中，**不计入误报率，也不参与更新判定**；该分类是启发式，不等于 target-side 证明。
 
-token 优先级：`run.py` 的 campaign wrapper 会在每个 tag 起止各取一次 `llm_usage` 全局增量，写入 `runs/campaign-<tag>.json`；`compare.py` 自动用它作为 `tokens_total` 和 `verified_vulns_per_mtok` 的分母，口径为 provider-equivalent 的 `input_tokens + output_tokens`。`cache_read` 已是 prompt 的已缓存子集，不再重复相加；未生成 manifest 时退化为任务归属的 `activity/result` 输入+输出 token。
+token 优先级：`run.py` 的 campaign wrapper 会在每个 tag 起止各取一次 `llm_usage` 全局增量，写入 `runs/campaign-<tag>.json`；`compare.py` 自动用它作为 `tokens_total` 和 `verified_vulns_per_mtok` 的分母，口径为 provider-equivalent 的 `input_tokens + output_tokens`。`cache_read` 已是 prompt 的已缓存子集，不再重复相加；未生成 manifest 时退化为任务归属的 `activity/result` 输入+输出 token。`bench/runner/tokens.py` 另外输出每轮 `system_hash`、`tools_hash`、`prefix_stable_tokens_estimate`、`cache_read_tokens`、`cache_write_tokens`、`uncached_input_tokens`：其中 `prefix_stable_tokens_estimate` 是本地规范请求字节公共前缀除以 4 的估计，**不是**服务端缓存命中；`cache_read_tokens`/`cache_write_tokens` 才是上游 usage 报告值，`uncached_input_tokens = max(input_tokens - cache_read - cache_write, 0)`。
 
 ## 基线 vs 候选：有效性判定
 

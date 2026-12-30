@@ -49,6 +49,14 @@ type LLMUsage struct {
 	// marks the result as such.
 	ActualCostMicros *int64            `json:"actual_cost_micros,omitempty"`
 	PriceSnapshot    *LLMPriceSnapshot `json:"price_snapshot,omitempty"`
+	// Per-request prefix/cache instrumentation. Hashes and the prefix estimate
+	// are local request properties; cache_read/cache_write and
+	// uncached_input_tokens are provider-usage-derived. Historical rows keep
+	// these columns NULL (unknown) rather than a fabricated zero.
+	SystemHash                 string `json:"system_hash,omitempty"`
+	ToolsHash                  string `json:"tools_hash,omitempty"`
+	PrefixStableTokensEstimate int    `json:"prefix_stable_tokens_estimate"`
+	UncachedInputTokens        int    `json:"uncached_input_tokens"`
 }
 
 // Usage existence states stored in llm_usage.usage_status.
@@ -142,7 +150,11 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     role           TEXT,
     profile_id     BIGINT,
     actual_cost_micros BIGINT,
-    price_snapshot JSONB
+    price_snapshot JSONB,
+    system_hash TEXT,
+    tools_hash TEXT,
+    prefix_stable_tokens_estimate INTEGER,
+    uncached_input_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
@@ -180,6 +192,10 @@ func ensureLLMUsageTableTx(tx *sql.Tx) error {
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS profile_id BIGINT`,
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS actual_cost_micros BIGINT`,
 		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS price_snapshot JSONB`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS system_hash TEXT`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS tools_hash TEXT`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS prefix_stable_tokens_estimate INTEGER`,
+		`ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS uncached_input_tokens INTEGER`,
 		`CREATE INDEX IF NOT EXISTS idx_llm_usage_task_role ON llm_usage(task_id, role)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_logical_attempt ON llm_usage(logical_call_id, attempt_no)`,
 	} {
@@ -219,13 +235,21 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		attemptNo = 1
 	}
 	logicalCallID := strings.TrimSpace(u.LogicalCallID)
+	uncached := u.UncachedInputTokens
+	if derived := u.InputTokens - u.CacheRead - u.CacheWrite; derived > 0 && uncached == 0 {
+		uncached = derived
+	}
+	if uncached < 0 {
+		uncached = 0
+	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, usage_status, logical_call_id, attempt_no, role, profile_id, actual_cost_micros, price_snapshot)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,COALESCE(NULLIF($12,''),'legacy_unknown'),NULLIF($13,''),$14,NULLIF($15,''),$16,$17,NULLIF($18,'')::jsonb)
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, usage_status, logical_call_id, attempt_no, role, profile_id, actual_cost_micros, price_snapshot, system_hash, tools_hash, prefix_stable_tokens_estimate, uncached_input_tokens)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,COALESCE(NULLIF($12,''),'legacy_unknown'),NULLIF($13,''),$14,NULLIF($15,''),$16,$17,NULLIF($18,'')::jsonb,NULLIF($19,''),NULLIF($20,''),$21,$22)
 ON CONFLICT (logical_call_id, attempt_no) DO NOTHING`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
 		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.UsageStatus,
-		logicalCallID, attemptNo, role, profileID, actualCost, priceSnapshot)
+		logicalCallID, attemptNo, role, profileID, actualCost, priceSnapshot,
+		strings.TrimSpace(u.SystemHash), strings.TrimSpace(u.ToolsHash), u.PrefixStableTokensEstimate, uncached)
 	return err
 }
 
