@@ -153,6 +153,10 @@ func syntheticToolPayload(turn, size int) string {
 }
 
 func run20TurnWorkerSimulation(t *testing.T, recorder *Recorder, baseCtx context.Context) ([]simTurn, []llm.CompletionRequest) {
+	return run20TurnWorkerSimulationWithConfig(t, recorder, baseCtx, compaction.Config{ContextWindow: 60000, MaxOutputTokens: 8000})
+}
+
+func run20TurnWorkerSimulationWithConfig(t *testing.T, recorder *Recorder, baseCtx context.Context, compactionCfg compaction.Config) ([]simTurn, []llm.CompletionRequest) {
 	t.Helper()
 	system := []string{"synthetic worker system prefix", "stable worker rules; no production prompt text"}
 	tools := []llm.ToolSchema{{
@@ -167,7 +171,7 @@ func run20TurnWorkerSimulation(t *testing.T, recorder *Recorder, baseCtx context
 	}
 	// Small synthetic window: the legacy 60% micro threshold is first crossed at
 	// turn 6 (6 x 16KB results), so turn 6 is the first in-place fold.
-	compactor := compaction.New(compaction.Config{ContextWindow: 60000, MaxOutputTokens: 8000}, nil)
+	compactor := compaction.New(compactionCfg, nil)
 
 	var captured []RequestMetrics
 	ctx := WithRequestMetricsSink(baseCtx, func(m RequestMetrics) { captured = append(captured, m) })
@@ -208,7 +212,11 @@ func run20TurnWorkerSimulation(t *testing.T, recorder *Recorder, baseCtx context
 		}
 		effectiveEvent := event
 		if turn == 6 {
-			effectiveEvent = "fold_triggered_legacy_micro"
+			if compactionCfg.MicroMode == compaction.MicroModeFreezeAppend {
+				effectiveEvent = "fold_triggered_freeze_append"
+			} else {
+				effectiveEvent = "fold_triggered_legacy_micro"
+			}
 		} else if regressed && effectiveEvent == "" {
 			effectiveEvent = "legacy_in_place_fold"
 		}
@@ -229,9 +237,7 @@ func run20TurnWorkerSimulation(t *testing.T, recorder *Recorder, baseCtx context
 }
 
 // TestPrefixStable20TurnWorkerConversationBaseline covers the switch-independent
-// measurement path with the legacy compaction mode. CTX_APPEND_MICRO / G5.1
-// freeze_append is not implemented in this baseline, so the switch-on
-// acceptance check (prefix stable from turn 7) is not_run.
+// measurement path with the legacy compaction mode (CTX_APPEND_MICRO off).
 func TestPrefixStable20TurnWorkerConversationBaseline(t *testing.T) {
 	recorder := Wrap(nil, nil, "synthetic", "profile", "", "", func() bool { return false })
 	turns, requests := run20TurnWorkerSimulation(t, recorder, context.Background())
@@ -273,6 +279,81 @@ func TestPrefixStable20TurnWorkerConversationBaseline(t *testing.T) {
 	for _, turn := range turns {
 		b, _ := json.Marshal(turn)
 		t.Logf("prefix_stability %s", b)
+	}
+}
+
+// TestPrefixStable20TurnWorkerConversationFreezeAppend covers the G1.3/G5.1
+// switch-on path: with CTX_APPEND_MICRO wired to freeze_append, turn 6 folds
+// eligible old results once, and from turn 7 onward the public request prefix
+// no longer regresses. Local prefix_stable_tokens_estimate and provider cache_read
+// remain separate fields in every metrics row and in the emitted report log.
+func TestPrefixStable20TurnWorkerConversationFreezeAppend(t *testing.T) {
+	recorder := Wrap(nil, nil, "synthetic", "profile", "", "", func() bool { return false })
+	cfg := compaction.Config{
+		ContextWindow:    60000,
+		MaxOutputTokens:  8000,
+		MicroMode:        compaction.MicroModeFreezeAppend,
+		MicroMinAgeTurns: 2,
+	}
+	turns, requests := run20TurnWorkerSimulationWithConfig(t, recorder, context.Background(), cfg)
+	if len(turns) != 20 || len(requests) != 20 {
+		t.Fatalf("turns=%d requests=%d want 20/20", len(turns), len(requests))
+	}
+	firstSys, firstTools := turns[0].Metrics.SystemHash, turns[0].Metrics.ToolsHash
+	if firstSys == "" || firstTools == "" {
+		t.Fatal("system_hash and tools_hash must be recorded")
+	}
+	for _, turn := range turns {
+		if turn.Metrics.SystemHash != firstSys || turn.Metrics.ToolsHash != firstTools {
+			t.Fatalf("turn %d hashes changed: %+v", turn.Turn, turn.Metrics)
+		}
+		want := syntheticTurnUsage(turn.Turn)
+		if turn.Metrics.CacheReadTokens != want.CacheReadTokens || turn.Metrics.CacheWriteTokens != want.CacheWriteTokens {
+			t.Fatalf("turn %d provider cache fields mismatch: %+v want %+v", turn.Turn, turn.Metrics, want)
+		}
+		if turn.Metrics.UncachedInputTokens != UncachedInputTokens(want) {
+			t.Fatalf("turn %d uncached=%d want %d", turn.Turn, turn.Metrics.UncachedInputTokens, UncachedInputTokens(want))
+		}
+	}
+	if turns[5].Event != "fold_triggered_freeze_append" || !turns[5].PrefixRegressed {
+		t.Fatalf("turn 6 should be the one-time freeze fold and may regress once: %+v", turns[5])
+	}
+	for _, turn := range turns[6:] {
+		if turn.PrefixRegressed {
+			t.Fatalf("turn %d regressed after freeze fold: stable=%d previous=%d", turn.Turn, turn.Metrics.PrefixStableTokensEstimate, turn.PreviousTokensEst)
+		}
+		if turn.Metrics.PrefixStableTokensEstimate != turn.PreviousTokensEst {
+			t.Fatalf("turn %d stable=%d want strict append to previous request=%d", turn.Turn, turn.Metrics.PrefixStableTokensEstimate, turn.PreviousTokensEst)
+		}
+	}
+	if len(requests[9].Messages) == 0 || requests[9].Messages[len(requests[9].Messages)-1].Content[0].ToolUseID != "read-history-10" {
+		t.Fatal("turn 10 readback tail result missing from request")
+	}
+	var folded, directories int
+	for _, m := range requests[5].Messages {
+		for _, b := range m.Content {
+			if b.Type == llm.BlockToolResult {
+				var text strings.Builder
+				for _, cb := range b.Content {
+					text.WriteString(cb.Text)
+				}
+				if strings.HasPrefix(text.String(), "[Result folded: ref=") {
+					folded++
+				}
+			}
+		}
+		if strings.HasPrefix(m.Text(), "[History archive: folded tool results available by ref: ") {
+			directories++
+		}
+	}
+	if folded != 4 || directories != 1 {
+		t.Fatalf("turn 6 freeze fold markers=%d directories=%d want 4/1", folded, directories)
+	}
+	for _, turn := range turns {
+		b, _ := json.Marshal(turn)
+		t.Logf("prefix_stability_switch_on %s", b)
+		t.Logf("cache_fields turn=%d local_prefix_stable_tokens_estimate=%d provider_cache_read_tokens=%d provider_cache_write_tokens=%d uncached_input_tokens=%d",
+			turn.Turn, turn.Metrics.PrefixStableTokensEstimate, turn.Metrics.CacheReadTokens, turn.Metrics.CacheWriteTokens, turn.Metrics.UncachedInputTokens)
 	}
 }
 

@@ -22,6 +22,8 @@ package compaction
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -42,6 +44,14 @@ type Config struct {
 	// KeepRecent is the number of recent messages AutoCompact always preserves as
 	// the un-summarized tail (default 8). MicroCompact uses its own microKeepRecent.
 	KeepRecent int
+	// MicroMode selects the MicroCompact strategy. "" and "legacy" keep the
+	// historical behavior (clear all but the most recent compactable results).
+	// "freeze_append" folds eligible old results once into a permanent marker and
+	// appends an incremental archive directory at the tail.
+	MicroMode string
+	// MicroMinAgeTurns is the minimum completed model-turn age required before a
+	// compactable tool result is folded in freeze_append mode (default 2).
+	MicroMinAgeTurns int
 }
 
 func (c *Config) defaults() {
@@ -54,7 +64,23 @@ func (c *Config) defaults() {
 	if c.KeepRecent == 0 {
 		c.KeepRecent = 8
 	}
+	if c.MicroMinAgeTurns == 0 {
+		c.MicroMinAgeTurns = DefaultMicroMinAgeTurns
+	}
 }
+
+const (
+	// MicroModeLegacy is the default behavior: no config change when the flag is off.
+	MicroModeLegacy = "legacy"
+	// MicroModeFreezeAppend folds eligible old results once into permanent markers
+	// and appends an incremental archive directory at the tail.
+	MicroModeFreezeAppend = "freeze_append"
+
+	// DefaultMicroMinAgeTurns is the default minimum age (>=2) before folding.
+	DefaultMicroMinAgeTurns = 2
+	freezeMarkerPrefix      = "[Result folded: ref="
+	freezeDirectoryPrefix   = "[History archive: folded tool results available by ref: "
+)
 
 // compactableTools — tools whose results MicroCompact may clear. Mirrors
 // claude-code COMPACTABLE_TOOLS (file read, shell, grep/glob, web, edit/write);
@@ -77,6 +103,13 @@ type Compactor struct {
 	summarize Summarizer
 	failures  int
 	tripped   bool
+
+	// freeze_append state (per session, since one Compactor belongs to one session).
+	// Once the first freeze pass has run, the prefix is frozen forever: later Pre
+	// calls must not rewrite any earlier message, so the cacheable prefix only grows.
+	freezeFrozen     bool
+	foldedMarkers    map[string]string
+	archiveDirectory []string
 }
 
 // New builds a Compactor. summarize may be nil to disable AutoCompact.
@@ -247,6 +280,9 @@ func lastNNonMarkerStart(msgs []llm.Message, keep int) int {
 // recent microKeepRecent, returning the (possibly new) message slice and whether
 // anything changed. It is non-destructive: a cleared result can be re-read.
 func (c *Compactor) microCompact(msgs []llm.Message) ([]llm.Message, bool) {
+	if c.cfg.MicroMode == MicroModeFreezeAppend {
+		return c.freezeAppendMicroCompact(msgs)
+	}
 	// Collect compactable tool_use ids in encounter order.
 	var ids []string
 	for _, m := range msgs {
@@ -284,6 +320,138 @@ func (c *Compactor) microCompact(msgs []llm.Message) ([]llm.Message, bool) {
 		return msgs, false
 	}
 	return out, true
+}
+
+// freezeAppendMicroCompact implements the append-only single-fold MicroCompact
+// strategy selected by MicroMode=="freeze_append". It performs at most one
+// in-place fold pass per session: only tool results that were delivered at least
+// MicroMinAgeTurns completed model turns ago and belong to compactableTools are
+// eligible. Each folded block is replaced by a permanent marker derived from the
+// original bytes; the same marker is never rewritten or nested. New refs are
+// announced once in a tail directory message. After the freeze pass the earlier
+// message prefix is never mutated again, so subsequent requests are strict
+// extensions of the previous request prefix.
+func (c *Compactor) freezeAppendMicroCompact(msgs []llm.Message) ([]llm.Message, bool) {
+	if c.freezeFrozen || c.cfg.MicroMode != MicroModeFreezeAppend {
+		return msgs, false
+	}
+	if c.foldedMarkers == nil {
+		c.foldedMarkers = make(map[string]string)
+	}
+
+	// Locate compactable tool_use ids and the assistant message that issued each.
+	toolUseIndex := make(map[string]int)
+	for i, m := range msgs {
+		if m.Role != llm.RoleAssistant {
+			continue
+		}
+		for _, b := range m.Content {
+			if b.Type == llm.BlockToolUse && compactableTools[b.Name] {
+				toolUseIndex[b.ID] = i
+			}
+		}
+	}
+	if len(toolUseIndex) == 0 {
+		return msgs, false
+	}
+
+	// Count completed model turns after each assistant message: an assistant
+	// message at index j has age equal to the number of assistant messages after j.
+	assistantAfter := make([]int, len(msgs)+1)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		assistantAfter[i] = assistantAfter[i+1]
+		if msgs[i].Role == llm.RoleAssistant {
+			assistantAfter[i]++
+		}
+	}
+	minAge := c.cfg.MicroMinAgeTurns
+	if minAge <= 0 {
+		minAge = DefaultMicroMinAgeTurns
+	}
+
+	changed := false
+	var newRefs []string
+	out := append([]llm.Message(nil), msgs...)
+	for i := range out {
+		var nc []llm.ContentBlock
+		for j, b := range out[i].Content {
+			if b.Type != llm.BlockToolResult {
+				continue
+			}
+			resultText := toolResultTextForFold(b.Content)
+			if isFreezeMarkerText(resultText) {
+				// Already folded: keep the exact marker bytes, never fold again.
+				continue
+			}
+			assistantIdx, ok := toolUseIndex[b.ToolUseID]
+			if !ok {
+				continue
+			}
+			// Age is measured from the assistant message that issued the tool_use
+			// to the end of the delivered history (assistantAfter includes itself,
+			// so subtract one to count only later completed model turns).
+			age := assistantAfter[assistantIdx] - 1
+			if age < minAge {
+				continue
+			}
+			marker := c.foldedMarkers[b.ToolUseID]
+			if marker == "" {
+				marker = freezeMarker(b.ToolUseID, resultText)
+				c.foldedMarkers[b.ToolUseID] = marker
+			}
+			if nc == nil {
+				nc = append([]llm.ContentBlock(nil), out[i].Content...)
+			}
+			nc[j].Content = []llm.ContentBlock{llm.TextBlock(marker)}
+			changed = true
+			newRefs = append(newRefs, b.ToolUseID)
+		}
+		if nc != nil {
+			out[i].Content = nc
+		}
+	}
+	if !changed {
+		return msgs, false
+	}
+	c.freezeFrozen = true
+	c.archiveDirectory = append(c.archiveDirectory, newRefs...)
+	// Append one incremental archive-directory message at the tail. Only newly
+	// folded refs are listed, and a repeat call after the freeze is a no-op.
+	out = append(out, llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{
+		llm.TextBlock(freezeDirectoryText(newRefs)),
+	}})
+	return out, true
+}
+
+func toolResultTextForFold(blocks []llm.ContentBlock) string {
+	var s strings.Builder
+	for _, b := range blocks {
+		switch b.Type {
+		case llm.BlockText:
+			s.WriteString(b.Text)
+		default:
+			if b.Text != "" {
+				s.WriteString(b.Text)
+			}
+			for _, cb := range b.Content {
+				s.WriteString(toolResultTextForFold([]llm.ContentBlock{cb}))
+			}
+		}
+	}
+	return s.String()
+}
+
+func freezeMarker(toolUseID, original string) string {
+	sum := sha256.Sum256([]byte(original))
+	return fmt.Sprintf("[Result folded: ref=%s bytes=%d sha256=%x]", toolUseID, len(original), sum)
+}
+
+func isFreezeMarkerText(text string) bool {
+	return strings.HasPrefix(text, freezeMarkerPrefix) && strings.HasSuffix(text, "]")
+}
+
+func freezeDirectoryText(refs []string) string {
+	return freezeDirectoryPrefix + strings.Join(refs, ", ") + ". Use the history read tool with these refs to retrieve the original results.]"
 }
 
 func isCleared(blocks []llm.ContentBlock) bool {

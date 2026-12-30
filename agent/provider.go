@@ -135,7 +135,12 @@ func compactionConfig(windowTokens int) *compaction.Config {
 	if windowTokens <= 0 {
 		windowTokens = defaultWindowK * 1000
 	}
-	return &compaction.Config{ContextWindow: windowTokens}
+	cfg := &compaction.Config{ContextWindow: windowTokens, MicroMode: compaction.MicroModeLegacy}
+	if CtxAppendMicroEnabled() {
+		cfg.MicroMode = compaction.MicroModeFreezeAppend
+		cfg.MicroMinAgeTurns = compaction.DefaultMicroMinAgeTurns
+	}
+	return cfg
 }
 
 // FromEnv resolves the LLM provider config:

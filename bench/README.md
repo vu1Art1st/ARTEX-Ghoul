@@ -305,6 +305,17 @@ runner 会在该 fixture 跑到第 45 秒时调用 `ghoul-ctl.sh restart` 杀掉
 
 验证重启实验要保证 Ghoul、靶场、runner 在同一 PID 命名空间（本机直接跑即可；容器/沙箱里 `pid` 文件跨命名空间无效）。脚本已用 `/proc/<pid>/cmdline` 校验，避免 PID 复用误杀。
 
+## G1.4 四阶段事实送达探针（离线合成）
+
+`runner/delivery_probe.py` 对离线导出的最终请求快照与预标注事实清单，按 `fact_id + content_hash + condition_tag` 分别核对 `persisted`（DB/transcript）、`accessible`（有权限工具可读）、`discoverable`（目录/索引/搜索命中）、`presented`（最终请求内完整未截断）四层，证据源缺失时输出 `unknown` 而不是 `false`。同一事实重复出现仍计为 1 份事实，重复出现次数与估算 Token 单独列在 `duplicate_*`。探针只消费合成样本/捕获快照，不连数据库、不调用外部模型，报告不写原始正文：
+
+```bash
+python3 bench/runner/delivery_probe.py --demo
+python3 bench/runner/delivery_probe.py --input /tmp/synthetic-bundle.json --out /tmp/delivery-report.json
+```
+
+`--demo` 内置 5 个要求的合成场景（DB 不可读、可读无目录、索引截断、尾部完整、早期摘要压缩后丢失）与同一内容 5 次重复场景。请把 `presented` 仅当作送达指标，不要当作模型已用对或任务成功率。
+
 ## 设计边界
 
 - **原生运行意味着工具在宿主机执行**：Agent 的 bash/浏览器以当前用户身份运行，和原生部署一致。跑 bench 的机器应视为测试机，不要放生产凭据。

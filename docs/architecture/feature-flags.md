@@ -48,7 +48,7 @@
 | `ORG_BOUNDED_BRANCH` | I4 | `org_bounded_branch_enabled` | off | 同上 | planner, worker | 不启用有界并行分支结论回收 |
 | `ORG_SHADOW_SOLO` | I4 | `org_shadow_solo_enabled` | off | 同上 | planner, worker | 不派生 Shadow Solo |
 | `ORG_REVIEWER_TICK` | I4 | `org_reviewer_tick_enabled` | off | 同上 | reviewer, planner | 不启动周期性 Reviewer 复核 |
-| `CTX_APPEND_MICRO` | I5 | `ctx_append_micro_enabled` | off | 同上 | planner, worker, mainagent, chat | 保持原有上下文压缩/追加语义 |
+| `CTX_APPEND_MICRO` | I5 | `ctx_append_micro_enabled` | off | 同上 | planner, worker, mainagent, chat | 保持原有 legacy MicroCompact 语义；开启时 `compactionConfig` 使用 `freeze_append`（单次固定标记折叠 + 尾部增量归档目录，`MicroMinAgeTurns` 默认 2） |
 | `CTX_HISTORY_REF_TOOL` | I5 | `ctx_history_ref_tool_enabled` | off | 同上 | planner, worker | 不注册历史引用回读工具 |
 | `CTX_EPISODE_HANDOFF` | I5 | `ctx_episode_handoff_enabled` | off | 同上 | planner, worker | 不启用 episode 交接摘要 |
 | `CTX_EVENT_DRIVEN_BG` | I5 | `ctx_event_driven_bg_enabled` | off | 同上 | planner, worker, scheduler | 不启用事件驱动后台唤醒 |
