@@ -126,10 +126,16 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		}
 		tok := extractToken(r)
 		if tok == "" {
+			if isSettingsWriteRequest(r) {
+				s.auditSettingsDenied(r, "anonymous", "missing_token")
+			}
 			writeErr(w, 401, "未授权")
 			return
 		}
 		if !verifyJWT(tok, s.jwtKey) {
+			if isSettingsWriteRequest(r) {
+				s.auditSettingsDenied(r, "invalid-token", "invalid_token")
+			}
 			writeErr(w, 401, "token 无效或已过期")
 			return
 		}

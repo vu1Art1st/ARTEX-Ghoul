@@ -17,6 +17,23 @@ func TestApplyHoneypotBudgetRuntime(t *testing.T) {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
 	defer pg.Close()
+	// 这个测试使用全局 settings 键；先快照并在结束时恢复，避免共享测试库的
+	// 顺序依赖或中断残留让后续轮次默认就处于开启态。
+	oldEnabled, hadEnabled, err := pg.GetSetting(settingHoneypotBudgetEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if hadEnabled {
+			_ = pg.SetSetting(settingHoneypotBudgetEnabled, oldEnabled)
+			return
+		}
+		_, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, settingHoneypotBudgetEnabled)
+	})
+	if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingHoneypotBudgetEnabled); err != nil {
+		t.Fatal(err)
+	}
+
 	as := pg.Assets()
 	task, err := pg.CreateTaskWithOptions("A3 预算阈值测试", "goal", db.TaskCreateOptions{})
 	if err != nil {
@@ -24,6 +41,7 @@ func TestApplyHoneypotBudgetRuntime(t *testing.T) {
 	}
 	defer pg.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
 	defer pg.Exec(`DELETE FROM explorations WHERE id=$1`, task.ExplorationID)
+	defer pg.Exec(`DELETE FROM task_asset_budget WHERE task_id=$1`, task.ID)
 	const ip = "10.196.7.1"
 	defer pg.Exec(`DELETE FROM assets WHERE ip=$1`, ip)
 	aid, err := as.UpsertIP(db.UpsertIPReq{IP: ip, TaskID: task.ID})

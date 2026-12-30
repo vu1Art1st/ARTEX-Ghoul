@@ -2964,3 +2964,27 @@ CREATE TABLE IF NOT EXISTS agent_tool_paths (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_tool_paths_scope
     ON agent_tool_paths(owner_user_id, project_id, conversation_id, updated_at DESC);
+
+-- =====================================================================
+-- G1.1: append-only feature flag / protected switch audit trail.
+-- Rows are never updated or deleted by application code so restarts and
+-- denied configuration attempts remain reviewable.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS feature_flag_audit (
+    id              BIGSERIAL PRIMARY KEY,
+    flag_key        TEXT NOT NULL,
+    setting_key     TEXT NOT NULL DEFAULT '',
+    action          TEXT NOT NULL,
+    source          TEXT NOT NULL DEFAULT '',
+    effective_value BOOLEAN NOT NULL DEFAULT false,
+    previous_value  TEXT NOT NULL DEFAULT '',
+    new_value       TEXT NOT NULL DEFAULT '',
+    actor           TEXT NOT NULL DEFAULT '',
+    remote_addr     TEXT NOT NULL DEFAULT '',
+    reason          TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_feature_flag_audit_flag
+    ON feature_flag_audit(flag_key, id DESC);
+CREATE INDEX IF NOT EXISTS idx_feature_flag_audit_created
+    ON feature_flag_audit(created_at DESC);

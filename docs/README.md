@@ -24,6 +24,7 @@
 | `architecture/traffic-evidence.md` | 漏洞流量证据、绑定与报告版本行为 | 现行 |
 | `architecture/repository-layout.md` | 仓库目录归属、文件落地与测试产物边界 | 现行 |
 | `architecture/shared-runtime.md` | 共享运行时设计、阶段与验收 | 已落地/收尾 |
+| [`architecture/feature-flags.md`](architecture/feature-flags.md) | 特性开关配置矩阵：存量清点、新增统一解析、权限与审计、关闭态语义 | G1.1 实施记录 |
 | `architecture/agent-comparison.md` | 同类 Agent 对比与提升建议（I1/I5/I7 依据） | 依据文档 |
 | `architecture/artex-history-analysis.md` | ARTEX 历史问题定位与整改顺序 | 历史基线 |
 | `plans/artex-ld-workflow.md` | LD 五能力吸收详细设计（I2/I3） | 设计完成，未实现 |

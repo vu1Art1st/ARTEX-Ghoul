@@ -16,6 +16,15 @@ import (
 //   - 链序 = 激活配置 → 其余按 priority DESC,排除 pool_exclude 的;
 //   - 熔断状态进程级共享(s.llmHealth),重建 pool 不清空。
 
+// llmHealthStore is the subset of *db.DB used by the circuit-breaker writer.
+// Keeping it injectable lets writer-boundedness tests use an in-memory store
+// without opening DB connections or being perturbed by other tests' goroutines.
+type llmHealthStore interface {
+	SaveLLMHealth(db.LLMHealth) error
+	ClearLLMHealth(int64) error
+	LoadLLMHealth() ([]db.LLMHealth, error)
+}
+
 // newLLMHealthRegistry builds the process-wide circuit-breaker registry, mirroring
 // state into PG so a cooling-off window survives a restart. Writes are async and
 // best-effort — the in-memory copy is authoritative.
@@ -23,6 +32,10 @@ func newLLMHealthRegistry(pg *db.DB) *llmpool.Registry {
 	if pg == nil {
 		return llmpool.NewRegistry(nil, nil)
 	}
+	return newLLMHealthRegistryWithStore(pg)
+}
+
+func newLLMHealthRegistryWithStore(store llmHealthStore) *llmpool.Registry {
 	// Ported from IcebergN2026/artex-ld@f89a374 server/llmpool.go（B9）：单 writer + 有界队列。
 	// 熔断事件不再 per-event 起 goroutine；写库 best-effort，队列满直接丢弃并记日志。
 	healthCh := make(chan func(), 2000)
@@ -45,18 +58,18 @@ func newLLMHealthRegistry(pg *db.DB) *llmpool.Registry {
 			h.OpenUntil = &t
 		}
 		enqueue(func() {
-			if err := pg.SaveLLMHealth(h); err != nil {
+			if err := store.SaveLLMHealth(h); err != nil {
 				log.Printf("[llmpool] 熔断状态落库失败: %v", err)
 			}
 		})
 	}
 	forget := func(id int64) {
-		enqueue(func() { _ = pg.ClearLLMHealth(id) })
+		enqueue(func() { _ = store.ClearLLMHealth(id) })
 	}
 	reg := llmpool.NewRegistry(persist, forget)
 	// Restore only windows that haven't expired (LoadLLMHealth filters), so a
 	// profile that finished cooling while we were down comes back healthy.
-	if rows, err := pg.LoadLLMHealth(); err == nil {
+	if rows, err := store.LoadLLMHealth(); err == nil {
 		for _, h := range rows {
 			st := llmpool.State{Fails: h.Fails, Trips: h.Trips, LastError: h.LastError, LastAt: h.LastAt}
 			if h.OpenUntil != nil {

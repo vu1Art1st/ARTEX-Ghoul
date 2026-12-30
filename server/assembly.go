@@ -14,8 +14,8 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/mcphttp"
 	"github.com/Autumn-27/artex/traffic"
-	"github.com/Autumn-27/norma/skill"
 	normamcp "github.com/Autumn-27/norma/mcp"
+	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -221,6 +221,7 @@ func seedPrompts(pg *db.DB) {
 // and缺省入参 get injected. MCP/skill/host tools have no row and pass through.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	agent.FindingTrafficBindingEnabled = func() bool { return pg.GetBool(settingAgentTrafficBinding, false) }
+	agent.FeatureFlagSettingLookup = func(key string) (string, bool, error) { return pg.GetSetting(key) }
 	agent.TaskArtifactsEnabledFn = func() bool { return pg.GetBool(settingTaskArtifactsEnabled, false) }
 	agent.VisionEnabledFn = func() bool { return pg.GetBool(settingVisionEnabled, false) }
 	agent.CoverageLedgerEnabledFn = func() bool { return pg.GetBool(settingCoverageLedgerEnabled, false) }

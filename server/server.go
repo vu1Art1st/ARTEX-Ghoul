@@ -474,6 +474,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	// C1（B12）：内建 worker 反蜜罐规则 deny → 资产排除 + 系统事实 + 停止 work。
 	s.wireInterceptHoneypot()
+	if m != nil && m.pg != nil {
+		s.auditResolvedFeatureFlags()
+	}
 	return s
 }
 
@@ -1219,7 +1222,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/internal/gateway/events", s.postGatewayEvents)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("GET /api/settings/noise", s.noiseStatus)
-	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("PUT /api/settings", s.putSettingsWithAudit)
 	// BaaRai B3：受管代理池（默认无条目；激活需显式操作）。
 	mux.HandleFunc("GET /api/proxy-pool", s.proxyPoolList)
 	mux.HandleFunc("POST /api/proxy-pool", s.proxyPoolCreate)
@@ -4526,6 +4529,12 @@ func (s *Server) settingsPayload() map[string]any {
 	for k, v := range s.sophonSettingsPayload() {
 		out[k] = v
 	}
+	for _, d := range featureFlagDefs {
+		if d.Stage != "" && d.Stage != "existing" && d.JSONKey != "" {
+			out[d.SettingKey] = d.Resolve(s).Enabled
+		}
+	}
+	out["feature_flags"] = s.featureFlagsPayload()
 	return out
 }
 
@@ -4639,6 +4648,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var sp sophonSettingsPatch
 	if err := json.Unmarshal(body, &sp); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.applyNewFeatureFlagSettings(body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
