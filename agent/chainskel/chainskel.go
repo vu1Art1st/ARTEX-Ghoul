@@ -3,7 +3,8 @@
 //
 //   - L3 场景骨架:9 个分类(web/ad/app/priv/pwn/recon/rev/pivot/meta)的
 //     "场景→判据→转向"决策骨架,离线人工蒸馏为 <category>.md,go:embed 进二进制,
-//     按意图 chain_tags(或回退关键词匹配)注入 worker system —— 代码路由,不靠模型。
+//     按意图 chain_tags(或回退关键词匹配)注入 worker 首条 user 上下文
+//     (renderWorkerIntentContext) —— 代码路由,不靠模型。
 //   - L2 meta 铁律:planner/worker 两份常量文本(meta_rules.go),追加在各自
 //     system prompt 的代码固定尾(静态,利于缓存)。
 //
@@ -27,7 +28,7 @@ var Categories = []string{"web", "ad", "app", "priv", "pwn", "recon", "rev", "pi
 // MaxTagsPerIntent 是每条意图最多注入的骨架类别数(L3 路由上限)。
 const MaxTagsPerIntent = 2
 
-// sectionCapRunes 是注入 worker system 的骨架块总字符(rune)上限,超出截断并标注。
+// sectionCapRunes 是注入 worker 首条 user 上下文的骨架块总字符(rune)上限,超出截断并标注。
 // 包级变量以便测试调小验证截断路径。
 var sectionCapRunes = 8000
 
@@ -140,7 +141,7 @@ func wrapSection(category, body string) string {
 	return `<chains-skeleton source="chains-skeleton" category="` + category + `">` + "\n" + safe + "\n</chains-skeleton>"
 }
 
-// Section 把若干类别的骨架拼成注入 worker system 的区块:每类一个
+// Section 把若干类别的骨架拼成注入 worker 首条 user 上下文的区块:每类一个
 // <chains-skeleton> 分区,总字符 cap sectionCapRunes(8K),超出截断并标注。
 // 骨架缺失的类别静默跳过;最终为空返回 ""。
 func Section(cats []string) string {

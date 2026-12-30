@@ -381,40 +381,58 @@ func (w *Worker) taskPromptOverride() string {
 // ①任务级快照优先；渲染失败或为空回退既有 workerSystem 链（全局覆盖 > 默认）。
 // 代码占有的尾部规约照常追加；内网期保留内网红线尾。
 func workerSystemWithTaskPrompt(proxyAddr, caCert, dataDir, runDir string, intranet bool, taskOverride string) string {
-	if strings.TrimSpace(taskOverride) != "" {
-		if out, err := renderTmpl(taskOverride, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()}); err == nil {
-			tail := ""
-			if intranet {
-				tail = workerIntranetRules
-			}
-			out2 := out + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + HostEnvironmentNote(dataDir) + chainskel.WorkerMetaRules + workerAntiTrapRules + tail + noiseProfileBlock()
-			if UntrustedBoundaryEnabled() {
-				out2 += untrustedContentTail(out)
-			}
-			return out2
-		}
-	}
-	return workerSystem(proxyAddr, caCert, dataDir, runDir, intranet)
+	return joinPromptSegments(workerSystemSegmentsWithTaskPrompt(proxyAddr, caCert, dataDir, runDir, intranet, taskOverride, nowStr())...)
 }
 
 func workerSystem(proxyAddr, caCert, dataDir, runDir string, intranet bool) string {
-	vars := WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()}
+	return joinPromptSegments(workerSystemSegments(proxyAddr, caCert, dataDir, runDir, intranet, nowStr())...)
+}
+
+func workerSystemSegmentsWithTaskPrompt(proxyAddr, caCert, dataDir, runDir string, intranet bool, taskOverride, now string) []promptSegment {
+	if strings.TrimSpace(taskOverride) != "" {
+		if out, err := renderTmpl(taskOverride, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: now}); err == nil {
+			return workerSystemSegmentsForBody(out, caCert, dataDir, runDir, intranet)
+		}
+	}
+	return workerSystemSegments(proxyAddr, caCert, dataDir, runDir, intranet, now)
+}
+
+func workerSystemSegments(proxyAddr, caCert, dataDir, runDir string, intranet bool, now string) []promptSegment {
+	vars := WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: now}
 	body := renderSystem("worker", workerDefaultTmpl, vars)
-	tail := ""
 	if intranet {
 		// 内网期：正文换 "worker.intranet" 变体（无 DB 覆盖时退回 worker 链），
 		// 并追加代码固定内网红线尾（不可被 DB 正文编辑掉）。
 		body = renderSystemVariant("worker", "intranet", workerDefaultTmpl, vars)
+	}
+	return workerSystemSegmentsForBody(body, caCert, dataDir, runDir, intranet)
+}
+
+// workerSystemSegmentsForBody is the single source of worker system assembly
+// after the editable body has been rendered. Concatenating its segments is the
+// exact legacy prompt string; per-intent blocks do not belong here.
+func workerSystemSegmentsForBody(body, caCert, dataDir, runDir string, intranet bool) []promptSegment {
+	tail := ""
+	if intranet {
 		tail = workerIntranetRules
 	}
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	out := body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + HostEnvironmentNote(dataDir) + chainskel.WorkerMetaRules + workerAntiTrapRules + tail + noiseProfileBlock()
-	if UntrustedBoundaryEnabled() {
-		out += untrustedContentTail(body)
+	segments := []promptSegment{
+		{Name: "db_body", Text: body},
+		{Name: "traffic_tools", Text: workerTrafficBlock(caCert != "")},
+		{Name: "artifact_spec", Text: workerArtifactSpec(runDir)},
+		{Name: "host_environment", Text: HostEnvironmentNote(dataDir)},
+		{Name: "chainskel_meta", Text: chainskel.WorkerMetaRules},
+		{Name: "antitrap_rules", Text: workerAntiTrapRules},
+		{Name: "intranet_rules", Text: tail},
+		{Name: "noise_profile", Text: noiseProfileBlock()},
 	}
-	return out
+	if UntrustedBoundaryEnabled() {
+		segments = append(segments, promptSegment{Name: "untrusted_tail", Text: untrustedContentTail(body)})
+	}
+	return segments
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
@@ -439,6 +457,25 @@ func intentAssetIDs(intent *db.Node) []int64 {
 
 func renderIntentTask(intent *db.Node) string {
 	return fmt.Sprintf("\n\n【你领到的意图（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
+}
+
+// renderWorkerIntentContext is the per-intent half of the worker's first USER
+// message: the intent itself, its L3 chainskel decision skeleton + refs guide,
+// and the intent's anchored target assets. Keeping these out of the system prompt
+// makes the system prefix stable across intents and across a run (a per-intent
+// skeleton in system used to change the cached prefix). L3 policy stays in
+// chainskel; this function only places it in the user context block.
+func renderWorkerIntentContext(intent *db.Node, assetsJSON string) string {
+	var b strings.Builder
+	b.WriteString(renderIntentTask(intent))
+	b.WriteString(chainskel.ForIntent(intent.Payload))
+	b.WriteString(chainskel.RefsGuideForIntent(intent.Payload))
+	if assetsJSON != "" {
+		b.WriteString("\n\n本意图 asset_ids 对应的目标资产：\n")
+		b.WriteString(assetsJSON)
+	}
+	b.WriteString("\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。")
+	return b.String()
 }
 
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's
@@ -538,12 +575,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 
-	// 意图是 worker 的【唯一职责、贯穿整个 run 的不变量】→ 连同启动指令、意图锚定的目标资产
-	// 原始数据一起放进 system prompt：system 每次 run 都重新拼一遍、绝不会被 compaction 压掉，
-	// 长 run 里意图永远在场，续跑时也不依赖 transcript 历史是否留住那条首消息。代价是 system
-	// 混入 per-intent 易变数据、失去跨意图缓存复用；这是刻意的取舍（意图丢失比省 token 严重得多）。
-	// 与 planner「态势块放 user turn」分叉是有意的：planner 本身是产意图的那个、没有单一 mandate，
-	// worker 有。仅【全局态势 overview】留在启动 user 消息里——它可降级、容忍 stale，压掉无碍。
+	// system 只保留角色级固定段；意图、L3 chainskel 骨架、refs 指引、意图锚定资产与
+	// 启动指令全部放进首条 user 上下文块（见下方 input），避免 per-intent 内容改写
+	// system 前缀。意图仍在首条 user 消息里，不依赖 compaction 后是否保留。
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -555,16 +589,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
-	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
-	sysBody += renderIntentTask(intent)
-	// L3 反问骨架：按意图的 chain_tags 注入对应场景的决策骨架 + 语料索引。
-	sysBody += chainskel.ForIntent(intent.Payload)
-	sysBody += chainskel.RefsGuideForIntent(intent.Payload)
+	intentAssetsJSON := ""
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {
 				if b, err := json.Marshal(assets); err == nil {
-					sysBody += "\n\n本意图 asset_ids 对应的目标资产：\n" + string(b)
+					intentAssetsJSON = string(b)
 				}
 				// 意图明确针对的这些资产 → 自动纳入任务测试范围（与 insertAssets 同一套
 				// 保守粒度）。upsertTaskScope 的 ON CONFLICT DO NOTHING + uq_task_scope
@@ -578,7 +608,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
-	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
@@ -650,13 +679,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			emit(r)
 		}
 	}
-	// 意图 / 启动指令 / 意图锚定资产已随 system prompt 下发（见上方 sysBody 组装）。
-	// 这条启动 user 消息只承载【全局态势 overview】——可降级的了解大局信息，压掉无碍。
-	// overview 罕见地 marshal 失败为空时，回退一句启动词，避免首轮出现空 user 消息。
-	input := overview
-	if strings.TrimSpace(input) == "" {
-		input = "开始执行 system 里领到的意图：只做它、只产生事实、assets、finding、做完即停。"
-	}
+	// 首条 user 上下文块 = 可降级的全局态势 overview + 本条意图及其 L3 骨架/refs/锚定资产。
+	intentContext := renderWorkerIntentContext(intent, intentAssetsJSON)
+	input := overview + intentContext
 
 	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)

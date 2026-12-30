@@ -409,44 +409,45 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。简洁、聚焦、高效。`
 
 func plannerSystem(goal, dataDir, workDir string) string {
-	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B3）：开启收官终验时
-	// 追加收官完成协议；关闭时提示词与移植前逐字节一致。
-	if CompletionReviewEnabled() {
-		res := body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance + noiseProfileBlock()
-		if UntrustedBoundaryEnabled() {
-			res += untrustedDataRules + plannerPlatformVoiceRule
-		}
-		return res
-	}
-	res := body + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + noiseProfileBlock()
-	if UntrustedBoundaryEnabled() {
-		res += untrustedDataRules + plannerPlatformVoiceRule
-	}
-	return res
+	return plannerSystemWithTaskPrompt(goal, dataDir, workDir, "")
 }
 
 // Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B2 任务级提示词快照）：
 // ①任务级快照优先；渲染失败回退既有 renderSystem 链（全局 DB 覆盖 > 内置默认）。
 // 代码占有的尾部规约（artifactSpec/PlannerMetaRules/plannerHoneypotRules/收官指引）照常追加。
 func plannerSystemWithTaskPrompt(goal, dataDir, workDir, taskOverride string) string {
+	return joinPromptSegments(plannerSystemSegments(goal, dataDir, workDir, taskOverride, nowStr())...)
+}
+
+// plannerSystemSegments is the single source of planner system assembly. Each
+// segment is labelled for the contract-digest gate; concatenating them is the
+// exact legacy prompt string.
+func plannerSystemSegments(goal, dataDir, workDir, taskOverride, now string) []promptSegment {
+	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: now})
 	if strings.TrimSpace(taskOverride) != "" {
-		if out, err := renderTmpl(taskOverride, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}); err == nil {
-			if CompletionReviewEnabled() {
-				res := out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + completionGuidance + noiseProfileBlock()
-				if UntrustedBoundaryEnabled() {
-					res += untrustedDataRules + plannerPlatformVoiceRule
-				}
-				return res
-			}
-			res := out + artifactSpec(workDir) + chainskel.PlannerMetaRules + plannerHoneypotRules + noiseProfileBlock()
-			if UntrustedBoundaryEnabled() {
-				res += untrustedDataRules + plannerPlatformVoiceRule
-			}
-			return res
+		if out, err := renderTmpl(taskOverride, PlannerVars{Goal: goal, DataDir: dataDir, Now: now}); err == nil {
+			body = out
 		}
 	}
-	return plannerSystem(goal, dataDir, workDir)
+	segments := []promptSegment{
+		{Name: "db_body", Text: body},
+		{Name: "artifact_spec", Text: artifactSpec(workDir)},
+		{Name: "chainskel_meta", Text: chainskel.PlannerMetaRules},
+		{Name: "honeypot_rules", Text: plannerHoneypotRules},
+	}
+	// Ported from sharenjun/ARTEX-main@cf084b8 agent/planner.go（B3）：开启收官终验时
+	// 追加收官完成协议；关闭时提示词与移植前逐字节一致。
+	if CompletionReviewEnabled() {
+		segments = append(segments, promptSegment{Name: "completion_guidance", Text: completionGuidance})
+	}
+	segments = append(segments, promptSegment{Name: "noise_profile", Text: noiseProfileBlock()})
+	if UntrustedBoundaryEnabled() {
+		segments = append(segments,
+			promptSegment{Name: "untrusted_data_rules", Text: untrustedDataRules},
+			promptSegment{Name: "planner_platform_voice", Text: plannerPlatformVoiceRule},
+		)
+	}
+	return segments
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution

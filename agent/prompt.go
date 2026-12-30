@@ -24,7 +24,25 @@ type GoalsVars struct{ EngagementDescription, DataDir, Now string }
 // prompt variable. renderSystem runs on every agent turn/round, so this is fresh
 // each run — a prompt can subtract it from a fixed start stamp to reason about
 // elapsed time (e.g. a timed benchmark's "last N hours" window).
-func nowStr() string { return time.Now().Format("2006-01-02 15:04:05 MST") }
+func nowStr() string { return nowStrAt(time.Now()) }
+
+func nowStrAt(t time.Time) string { return t.Format("2006-01-02 15:04:05 MST") }
+
+// promptSegment is one ordered piece of a system prompt. Production prompt
+// builders join these segments; the contract-digest gate hashes each segment
+// independently so a change can be attributed to its owner.
+type promptSegment struct {
+	Name string
+	Text string
+}
+
+func joinPromptSegments(segments ...promptSegment) string {
+	var b bytes.Buffer
+	for _, s := range segments {
+		b.WriteString(s.Text)
+	}
+	return b.String()
+}
 
 // renderSystem returns the rendered system-prompt BODY (段 [A]) for agentKey.
 // Precedence: the DB-stored template (if any) over the built-in default template
