@@ -1,5 +1,6 @@
 # artex-ymh 吸收计划（函数级移植）
 
+> 历史移植台账。下文 I4、I6 属于当时的编号，现行任务见[统一迭代计划](../NEXT_ITERATION_PLAN.md)。
 > 状态：已完成（B1-B8 落地；验收记录见第 6 节），来源仓库已归档
 > 来源：`vu1Art1st/artex-ymh`，固定 `48adc7f`（2026-09-20），AGPL-3.0
 > 定位：把 `README-FORK.md` 的七类能力移植进 Ghoul，完成后归档来源仓库

@@ -30,6 +30,22 @@ func findingVerifyAutoEnabled(mode string) bool {
 	return mode != "off"
 }
 
+// findingVerifyMode returns the effective stored mode, defaulting to auto when unset.
+func findingVerifyMode(pg *db.DB) string {
+	if pg == nil {
+		return "auto"
+	}
+	mode, ok, err := pg.GetSetting(settingFindingVerifyMode)
+	if err != nil || !ok || strings.TrimSpace(mode) == "" {
+		return "auto"
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode != "off" {
+		return "auto"
+	}
+	return mode
+}
+
 func (s *Server) listFindingChecks(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -292,10 +308,9 @@ func (s *Server) seedFindingVerifier() error {
 		return err
 	}
 	if id > 0 {
-		// on_finding 触发器:调度器据此把新 finding 派进 finding_checks 管线
-		// (verifier 在 fireFindings 里特判,不走通用触发队列;FindingMessage 留空,
-		// 会话首条消息由 CreateFindingCheck 生成)。用户可在触发器 UI 停用它,
-		// 与 finding_verify_mode=off 等效。
+		// on_finding 触发器保留给 UI/兼容；调度器 fireFindings 会跳过 verifier
+		// 触发器，新 finding 由 dispatchFindingVerify 经 CreateFindingCheck 进入
+		// 独立 finding_checks 会话。关闭自动验证请设置 finding_verify_mode=off。
 		if _, err := s.m.pg.CreateTrigger(&db.AgentTrigger{
 			AgentKey:  db.FindingVerifierAgentKey,
 			Enabled:   true,

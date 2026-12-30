@@ -1,9 +1,10 @@
 # Ghoul WebShell 管理功能规划
 
-> 状态：Draft v2，未实现；归属统一计划 I4（Phase 0-2）、I6（Phase 3-4）、I7（Phase 5-6）
-> 日期：2026-11-10
-> 定位：Agent-first、Headless-first、UI-optional 的 WebShell 会话与操作管理能力
-> 调研依据：见 [WebShell 参考项目源码调研](../research/webshell-survey.md)
+> 历史详细设计 v2。现行[统一迭代计划](../NEXT_ITERATION_PLAN.md)（I0～I8）中立足点与通道恢复（G6.5、G8.2～G8.3）优先复用现有 payload 与 C2 能力；下文完整 WebShell Driver 生命周期设计作为后续参考，具体范围以统一计划与开发指南为准。
+> 设计日期为 2026-11-10
+> 状态更新日期为 2026-12-25
+> 定位为 Agent-first、Headless-first、UI-optional 的 WebShell 会话与操作管理能力
+> 调研依据见 [WebShell 参考项目源码调研](../research/webshell-survey.md)
 
 ## 1. 结论摘要
 

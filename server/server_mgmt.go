@@ -2027,6 +2027,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		httpReq.Header = c.hdr
+		if httpReq.Header.Get("User-Agent") == "" {
+			httpReq.Header.Set("User-Agent", agent.LLMUserAgent)
+		}
 		resp, err := client.Do(httpReq)
 		if err != nil {
 			lastErr = "请求失败: " + err.Error()

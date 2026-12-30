@@ -1,12 +1,13 @@
 # Ghoul x artex-ld 流程控制能力吸收方案
 
-> 状态：详细设计完成，未实现；归属统一计划 I2（WP-LD-00/01/02）与 I3（WP-LD-03/04/05）
-> 版本：1.0  
-> 日期：2026-11-11  
-> 适用仓库：`E:\SecTools\AI-Agent\Ghoul`  
-> 参考仓库：`E:\SecTools\AI-Agent\ARTEX-fork\artex-ld`  
-> 关联计划：`docs/archive/toshell-merge-plan.md`（已完成）  
-> 建议分支：`codex/ghoul-ld-workflow`
+> 历史详细设计。现行[统一迭代计划](../NEXT_ITERATION_PLAN.md)（I0～I8）聚焦探索、漏洞发现、攻击链与得分增强；下文的意图审核、触发器和自定义执行器设计可作为对应卡片（如 G4.4 Reviewer 复核、G8 调度）的复用底座，实施时以统一计划与开发指南为准。
+> 版本为 1.0
+> 设计日期为 2026-11-11
+> 状态更新日期为 2026-12-25
+> 适用仓库为 `E:\SecTools\AI-Agent\Ghoul`
+> 参考仓库为 `E:\SecTools\AI-Agent\ARTEX-fork\artex-ld`
+> 关联计划为已完成的 `docs/archive/toshell-merge-plan.md`
+> 建议分支为 `codex/ghoul-ld-workflow`
 
 ---
 

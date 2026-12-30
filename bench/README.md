@@ -1,6 +1,6 @@
 # Ghoul 本地 Bench（GhoulBench v2）
 
-本目录是 I1 的本地评测骨架：**Ghoul 以原生二进制运行**，配一个隔离的 PostgreSQL 容器和一组仅回环可达的靶场，用真实 LLM 跑固定 fixture，产出 `runs/*.json`，再由 `compare.py` 给出「这次更新是否有效」的判定。
+本目录提供 GhoulBench v2 本地评测套件：**Ghoul 以原生二进制运行**，配一个隔离的 PostgreSQL 容器和一组仅回环可达的靶场，用真实 LLM 跑固定 fixture，产出 `runs/*.json`，再由 `compare.py` 给出「这次更新是否有效」的判定。
 
 v2 在原有本地 Web 靶场之上补齐了四类能力：
 
@@ -46,6 +46,8 @@ python3 bench/runner/compare.py compare --baseline-tag baseline --candidate-tag 
 首次启动后打开 `http://127.0.0.1:18787`，用 `GHOUL_ADMIN_PASSWORD` 登录。
 
 `up.sh` 会从根目录 `.env` 只补 `GHOUL_LLM_*` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`（`bench/.env` 优先），不会带入生产的 PostgreSQL 配置。如果当前 LLM 配置只存在 UI/数据库里，bench 用的是全新库，读不到它——请在 bench UI 新建同样的 LLM 配置，或把 provider/model/base_url/key 写进 `bench/.env`。
+
+**多 provider 与分任务切换**：在 `bench/.env` 配置 `BENCH_LLM_PROVIDERS=cn:hy4.1-flash,global:hy4.1-flash,cn:hy4.1-flash-paid`（逗号或分号分隔，支持 `name=model`；provider/base_url/key 继承 `GHOUL_LLM_*` 与 `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`），或用 `BENCH_LLM_PROVIDERS_JSON` 为每个 provider 单独指定 `provider`/`model`/`base_url`/`api_key_env`。`run.py` 启动时经 `/api/llm/profiles` 同步全部配置并激活第一个；默认每个任务按配置顺序轮换主 provider，其余 provider 作为该任务的故障转移链；设置 `BENCH_LLM_PRIMARY_PROVIDER=cn:hy4.1-flash-paid`（或 `--primary-provider`）可让后续所有任务固定以该 provider 为主、其余仍作故障转移链。遇到网关明确的 `model_unavailable` / `no_healthy_account`（模型池冷却、无健康账号）时会临时切到链上下一个配置，不会永久耗尽任务链。bench 默认通过 `BENCH_FINDING_VERIFY_MODE=off` 关闭后台自动漏洞验证，避免验证 Agent 与任务并发修改共享 proof/靶场状态；设为 `auto` 可恢复（需自行承担并发干扰与额外 Token）。
 
 ## 为什么不在容器里跑 Ghoul
 
@@ -290,7 +292,6 @@ python3 bench/runner/usage_baseline.py replay \
 ```
 
 输出目录包含 `baseline-report.json`、`baseline-report.md` 和 `raw_rows.jsonl`。JSON 中每个汇总值都有同名 `drilldown` 的 `row_id` 列表，可直接回溯到 `raw_rows` 的原始合成行；不同币种不合并金额，缺失用量与无价格行单列且 `cost_incomplete` / `budget_cost_incomplete` 置真。三轮汇总一致只说明计量与汇总管道稳定，不是真实模型表现；需要真实模型评测时仍用上面的 GhoulBench 流程。
-
 
 ## 重启恢复实验
 

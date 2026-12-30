@@ -248,6 +248,16 @@ func TestShouldFailoverByStatus(t *testing.T) {
 	if !shouldFailover(context.Background(), errors.New("dial tcp: connection reset by peer")) {
 		t.Error("network error should fail over")
 	}
+	// Explicit gateway model-pool/account-unavailable bodies are failover-worthy
+	// even when wrapped in an HTTP 400/503 response.
+	for _, message := range []string{
+		`openai: status 400: {"error":{"code":"model_unavailable","message":"model is unavailable on every account (per-model cooldown), try another model"}}`,
+		`openai: status 503: {"error":{"code":"no_healthy_account","message":"no healthy account available in pool"}}`,
+	} {
+		if !shouldFailover(context.Background(), errors.New(message)) {
+			t.Errorf("provider-unavailable error should fail over: %s", message)
+		}
+	}
 }
 
 func TestHardVsSoftClassification(t *testing.T) {

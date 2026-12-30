@@ -538,6 +538,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
 	finishStatus, finishReason := "failed", "复测未能启动"
+	if c.AgentKey == db.FindingVerifierAgentKey {
+		finishReason = "验证未能启动"
+	}
 	if c.AgentKey == db.FindingRetestAgentKey {
 		// Read without the run cancellation so an immediate stop still seals pending.
 		r, err := s.m.pg.FindingRetestForConversation(context.Background(), c.ID)
@@ -570,8 +573,48 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 		}
 	}
+	if c.AgentKey == db.FindingVerifierAgentKey {
+		check, err := s.m.pg.FindingCheckForConversation(context.Background(), c.ID)
+		if err != nil {
+			log.Printf("[conv %d] load finding check: %v", c.ID, err)
+			if sealErr := s.m.pg.FailPendingCheckForConversation(c.ID, "验证状态读取失败，请重新发起"); sealErr != nil {
+				log.Printf("[conv %d] seal finding check: %v", c.ID, sealErr)
+			}
+			return
+		}
+		if check != nil && (check.Status == "pending" || check.Status == "running") {
+			defer func() {
+				if ctx.Err() != nil {
+					finishStatus, finishReason = "stopped", "验证已停止或服务已关闭"
+				}
+				s.finishCheck(check.ID, finishStatus, finishReason)
+			}()
+			if check.Status == "pending" {
+				if ctx.Err() != nil {
+					return
+				}
+				started, err := s.m.pg.StartFindingCheck(ctx, check.ID)
+				if err != nil {
+					finishReason = err.Error()
+					return
+				}
+				if !started {
+					return
+				}
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return
+	}
+	// Attribute finding_checks verifier calls to the finding's task so usage
+	// reports can drill these conversations back to the originating task.
+	if c.AgentKey == db.FindingVerifierAgentKey && llmrec.TaskIDFrom(ctx) == "" {
+		if check, err := s.m.pg.FindingCheckForConversation(context.Background(), c.ID); err == nil && check != nil {
+			if finding, err := s.m.pg.GetFinding(check.FindingID); err == nil && finding != nil && finding.TaskID != nil {
+				ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(*finding.TaskID, 10))
+			}
+		}
 	}
 	// precedence: the conversation agent's own binding → this conversation's pin → global.
 	ca := s.resolveChatAgent(c)

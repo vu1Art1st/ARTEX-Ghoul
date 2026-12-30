@@ -334,6 +334,36 @@ func IsQuotaExhaustedMessage(message string) bool {
 		!strings.Contains(message, "too many requests")
 }
 
+// IsProviderUnavailableMessage recognizes explicit gateway signals that the
+// selected model pool/account is temporarily unavailable and another configured
+// model pool should be tried (for example a per-model cooldown or an empty
+// healthy-account pool). Generic 400/503 responses still follow the normal
+// retry/failover rules; only these explicit markers qualify.
+func IsProviderUnavailableMessage(message string) bool {
+	m := strings.ToLower(message)
+	markers := []string{
+		"model_unavailable",
+		"model is unavailable on every account",
+		"try another model",
+		"model_blocked",
+		"no_healthy_account",
+		"no healthy account available in pool",
+		"all accounts are temporarily unavailable",
+	}
+	for _, marker := range markers {
+		if strings.Contains(m, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// LLMUserAgent is the User-Agent sent with Ghoul's own LLM API requests
+// (completions, connection tests and model listing). It is intentionally
+// separate from the browser UA pool used for target-facing HTTP, and avoids
+// exposing the stdlib's default Go-http-client/1.1 fingerprint.
+const LLMUserAgent = "Go-http-client/6.9"
+
 // quotaAwareTransport preserves Norma's normal retry behavior except for a 429
 // whose body explicitly says the account quota/balance is exhausted. Norma's
 // retry loop treats every 429 as transient; normalizing only that response to
@@ -352,6 +382,9 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	req, err = applyDeliveryReportReasoningOverride(req)
 	if err != nil {
 		return nil, err
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", LLMUserAgent)
 	}
 	// Custom session-id header: name is user-configured, value is THIS run's
 	// session id (norma stashes it on the context via transcript.WithSessionID).

@@ -20,10 +20,10 @@ import (
 // + finding watermark + fired-goal set) so a restart resumes without double-firing.
 // Triggers only attach to CUSTOM agents.
 type Scheduler struct {
-	s                 *Server
-	pg                *db.DB
-	tick              time.Duration
-	lastAutoReconcile time.Time
+	s                     *Server
+	pg                    *db.DB
+	tick                  time.Duration
+	lastAutoReconcile     time.Time
 	reportRecoveryBefore  time.Time
 	reportRecoveryChecked bool
 }
@@ -196,12 +196,7 @@ func (sc *Scheduler) fireIntervals(triggers []*db.AgentTrigger) {
 // fireFindings fires on_finding triggers for findings above the persisted
 // watermark (monotonic node id → no double-fire across restarts).
 func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
-	var want []*db.AgentTrigger
-	for _, tr := range triggers {
-		if tr.OnFinding {
-			want = append(want, tr)
-		}
-	}
+	want := genericFindingTriggers(triggers)
 	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastFinding), 10, 64)
 	events, err := sc.pg.NewFindingsSince(last)
 	if err != nil || len(events) == 0 {
@@ -228,6 +223,22 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
+}
+
+// genericFindingTriggers returns on_finding triggers that should run through the
+// generic task-context trigger queue. The built-in verifier trigger is handled by
+// dispatchFindingVerify/CreateFindingCheck instead; firing it here would start a
+// second verifier conversation seeded with the task goal instead of the finding
+// check message.
+func genericFindingTriggers(triggers []*db.AgentTrigger) []*db.AgentTrigger {
+	var want []*db.AgentTrigger
+	for _, tr := range triggers {
+		if tr == nil || !tr.OnFinding || strings.EqualFold(tr.AgentKey, db.FindingVerifierAgentKey) {
+			continue
+		}
+		want = append(want, tr)
+	}
+	return want
 }
 
 // fireGoals fires on_goal_met triggers for met goals not yet in the fired set.

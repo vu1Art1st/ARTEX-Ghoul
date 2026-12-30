@@ -405,16 +405,21 @@ def build_manifest(config: dict, *, repo_dir=None, fixture_paths=None,
         ([actual_model_id] if actual_model_id else []),
         "reasons": runtime.get("reasons") or [],
     }
+    model_info = {
+        "provider": str(cfg.get("provider") or ""),
+        "model": str(cfg.get("model") or ""),
+        "base_url": sanitize_base_url(cfg.get("base_url")),
+        "actual_model_id": actual_model_id,
+        "actual_model_id_reason": actual_reason,
+    }
+    if cfg.get("providers"):
+        model_info["providers"] = cfg.get("providers")
+    if cfg.get("provider_routing"):
+        model_info["provider_routing"] = cfg.get("provider_routing")
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "git": git_info(repo_dir),
-        "model": {
-            "provider": str(cfg.get("provider") or ""),
-            "model": str(cfg.get("model") or ""),
-            "base_url": sanitize_base_url(cfg.get("base_url")),
-            "actual_model_id": actual_model_id,
-            "actual_model_id_reason": actual_reason,
-        },
+        "model": model_info,
         "params": {
             "temperature": param("temperature"),
             "top_p": param("top_p"),

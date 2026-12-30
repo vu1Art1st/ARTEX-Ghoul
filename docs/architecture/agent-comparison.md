@@ -1,6 +1,6 @@
 # 同类 Agent 项目对比与 Ghoul 提升建议
 
-> 性质：依据文档；未实现部分已纳入 `docs/NEXT_ITERATION_PLAN.md`（P0 → I1/I5，P1/P2 → I5/I7）
+> 调研材料。下文的建议和优先级保留原意，现行迭代任务（含调度经济学、专家 Agent 与经验蒸馏）以[统一迭代计划](../NEXT_ITERATION_PLAN.md)（I0～I8）为准。
 > 调研对象：CyberStrikeAI、hxbai、sapper-v2、T3MP3ST、StrikeAgent_AtkBrain-Flash、strix、pentagi，以及长亭“蜂群”公开文章。
 >
 > 判断口径：优先看可执行机制和代码约束，不把 README 中的宣传语直接当作已落地能力。对 Ghoul 的评估以当前工作区代码为准，并参考 `artex-history-analysis.md` 中已经核实的历史问题。

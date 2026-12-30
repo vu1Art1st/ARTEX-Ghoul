@@ -54,6 +54,30 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 	}
 }
 
+func TestIsProviderUnavailableMessage(t *testing.T) {
+	t.Parallel()
+	for _, message := range []string{
+		`{"error":{"code":"model_unavailable","message":"model is unavailable on every account (per-model cooldown), try another model"}}`,
+		`{"error":{"code":"no_healthy_account","gateway_hint":"no healthy account available in pool"}}`,
+		`model_blocked: 3 account(s) cooling down this model`,
+		`all accounts are temporarily unavailable, please retry later`,
+	} {
+		if !IsProviderUnavailableMessage(message) {
+			t.Errorf("expected provider-unavailable classification for %q", message)
+		}
+	}
+	for _, message := range []string{
+		`HTTP status 400: invalid request parameter`,
+		`HTTP status 401: invalid api key`,
+		`HTTP status 500: internal server error`,
+		`HTTP status 429: rate limit exceeded`,
+	} {
+		if IsProviderUnavailableMessage(message) {
+			t.Errorf("unexpected provider-unavailable classification for %q", message)
+		}
+	}
+}
+
 func TestQuotaAwareTransportOnlyNormalizesExplicitQuota429(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

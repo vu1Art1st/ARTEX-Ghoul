@@ -150,6 +150,11 @@ type taskLLMStreamHooks struct {
 	current    func(context.Context) (taskLLMSelection, error)
 	exhaust    func(taskLLMSelection, error) (db.TaskLLMTransition, error)
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
+	// transient tries the next configured task-chain profile for a temporary
+	// provider/model-pool unavailability WITHOUT marking the current profile
+	// quota-exhausted in the DB. This keeps transient gateway outages from
+	// permanently poisoning the whole chain.
+	transient func(context.Context, taskLLMSelection, map[int64]bool) (taskLLMSelection, bool)
 }
 
 // current resolves the provider this role runs on, by precedence:
@@ -326,6 +331,7 @@ func parseTaskID(id string) (int64, error) {
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
 		current: r.currentFor,
+		transient: r.transientFailover,
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
 			taskNum, _ := parseTaskID(r.taskID)
 			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevision(taskNum, selection.profileID, selection.revision, cause.Error())
@@ -341,6 +347,60 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 			r.s.emitTaskLLMTransition(selection.task, transition, cause)
 		},
 	}
+}
+
+// transientFailover returns the next usable profile in the explicit task chain
+// after a transient provider-unavailable error. It records already-tried
+// profiles in tried and skips entries already marked quota_exhausted. No DB
+// state is mutated; a later successful call still starts from the task's active
+// profile.
+func (r *taskLLMRuntime) transientFailover(ctx context.Context, selection taskLLMSelection, tried map[int64]bool) (taskLLMSelection, bool) {
+	if selection.profileID == 0 {
+		return selection, false
+	}
+	if tried == nil {
+		tried = map[int64]bool{}
+	}
+	tried[selection.profileID] = true
+	taskNum, err := parseTaskID(r.taskID)
+	if err != nil {
+		return selection, false
+	}
+	pt, err := r.s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil || len(pt.LLMProfileIDs) == 0 {
+		return selection, false
+	}
+	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
+	if err != nil {
+		return selection, false
+	}
+	status := make(map[int64]string, len(chain))
+	for _, entry := range chain {
+		status[entry.ProfileID] = entry.Status
+	}
+	start := -1
+	for i, id := range pt.LLMProfileIDs {
+		if id == selection.profileID {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return selection, false
+	}
+	for offset := 1; offset < len(pt.LLMProfileIDs); offset++ {
+		id := pt.LLMProfileIDs[(start+offset)%len(pt.LLMProfileIDs)]
+		if tried[id] || status[id] == "quota_exhausted" {
+			continue
+		}
+		prov, cfg, ok := r.s.providerForProfile(id)
+		if !ok {
+			continue
+		}
+		tried[id] = true
+		return taskLLMSelection{task: selection.task, profileID: id, revision: selection.revision, provider: prov, retry: cfg.Retry}, true
+	}
+	return selection, false
 }
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
@@ -359,6 +419,8 @@ func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest
 }
 
 func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
+	triedTransient := map[int64]bool{}
+	var transientSelection *taskLLMSelection
 	// One call of completeTaskLLM is one logical model request. Every provider
 	// attempt below (same-provider retry or profile failover) shares this logical
 	// id; the llmrec Recorder assigns the sequential attempt_no per metered call.
@@ -367,9 +429,15 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if err := taskLLMCallAllowed(ctx, time.Now()); err != nil {
 			return llm.Message{}, "", llm.Usage{}, err
 		}
-		selection, err := hooks.current(ctx)
-		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
+		var selection taskLLMSelection
+		if transientSelection != nil {
+			selection = *transientSelection
+		} else {
+			var err error
+			selection, err = hooks.current(ctx)
+			if err != nil {
+				return llm.Message{}, "", llm.Usage{}, err
+			}
 		}
 		var (
 			msg     llm.Message
@@ -400,8 +468,18 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if callErr == nil {
 			return msg, sr, usage, nil
 		}
-		// profileID=0: 显式链已被清空;非额度错误:透传。二者都不改任务 failover 状态。
-		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
+		// profileID=0: 显式链已被清空;普通错误:透传。二者都不改任务 failover 状态。
+		if selection.profileID == 0 {
+			return llm.Message{}, "", llm.Usage{}, callErr
+		}
+		if !isQuotaExhaustedError(callErr) {
+			if agent.IsProviderUnavailableMessage(callErr.Error()) && hooks.transient != nil {
+				if next, ok := hooks.transient(ctx, selection, triedTransient); ok {
+					log.Printf("[task-llm] task %s 模型池暂不可用，临时切换 profile %d → %d: %v", taskID, selection.profileID, next.profileID, callErr)
+					transientSelection = &next
+					continue
+				}
+			}
 			return llm.Message{}, "", llm.Usage{}, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
@@ -414,6 +492,8 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if !transition.Stale && transition.NextProfileID == nil {
 			return llm.Message{}, "", llm.Usage{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
 		}
+		transientSelection = nil
+		triedTransient = map[int64]bool{}
 		// 没有任何输出交付给调用方,换下一个 profile 重放同一逻辑请求是安全的。
 	}
 }
@@ -423,15 +503,23 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 		// One iteration is one logical model request; pre-commit retries and
 		// profile failover replay it under the same logical_call_id.
 		ctx = llmrec.WithLogicalCallID(ctx, llmrec.NewLogicalCallID())
+		triedTransient := map[int64]bool{}
+		var transientSelection *taskLLMSelection
 		for {
 			if err := taskLLMCallAllowed(ctx, time.Now()); err != nil {
 				yield(llm.StreamEvent{}, err)
 				return
 			}
-			selection, err := hooks.current(ctx)
-			if err != nil {
-				yield(llm.StreamEvent{}, err)
-				return
+			var selection taskLLMSelection
+			if transientSelection != nil {
+				selection = *transientSelection
+			} else {
+				var err error
+				selection, err = hooks.current(ctx)
+				if err != nil {
+					yield(llm.StreamEvent{}, err)
+					return
+				}
 			}
 			committed := false
 			var pending []llm.StreamEvent
@@ -493,6 +581,14 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			// profileID=0 means the explicit chain was cleared while this stable task
 			// bundle was still in use. Agent/global fallback errors follow the legacy
 			// behavior and never mutate task failover state.
+			if selection.profileID != 0 && !committed && !isQuotaExhaustedError(streamErr) &&
+				agent.IsProviderUnavailableMessage(streamErr.Error()) && hooks.transient != nil {
+				if next, ok := hooks.transient(ctx, selection, triedTransient); ok {
+					log.Printf("[task-llm] task %s 流式模型池暂不可用，临时切换 profile %d → %d: %v", taskID, selection.profileID, next.profileID, streamErr)
+					transientSelection = &next
+					continue
+				}
+			}
 			if selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
 				for _, buffered := range pending {
 					if !yield(buffered, nil) {
@@ -522,6 +618,8 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: streamErr})
 				return
 			}
+			transientSelection = nil
+			triedTransient = map[int64]bool{}
 			// No event reached the caller, so replaying the same logical request on
 			// the next profile cannot duplicate model output or tool execution.
 		}
@@ -577,7 +675,7 @@ func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isQuotaExhaustedError(err) {
+	if isQuotaExhaustedError(err) || agent.IsProviderUnavailableMessage(err.Error()) {
 		return false
 	}
 	s := strings.ToLower(err.Error())

@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from oracle import evaluate, match_findings, summarize  # noqa: E402
 from metrics import compute_run  # noqa: E402
 import manifest as bench_manifest  # noqa: E402
+import providers as bench_providers  # noqa: E402
 
 BENCH_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = BENCH_DIR.parent
@@ -231,6 +232,17 @@ class Client:
         if status != 200:
             raise SystemExit("enable llm_record failed (%s): %s" % (status, payload))
 
+    def configure_isolation(self) -> str:
+        """Disable background auto-verification during bench so verifier agents
+        cannot overwrite shared proof/state files while a task is judged."""
+        mode = (env("BENCH_FINDING_VERIFY_MODE", "off") or "off").strip().lower()
+        if mode not in ("auto", "off"):
+            raise SystemExit("BENCH_FINDING_VERIFY_MODE must be auto or off")
+        status, payload = self.request("PUT", "/api/settings", {"finding_verify_mode": mode})
+        if status != 200:
+            raise SystemExit("set finding_verify_mode failed (%s): %s" % (status, payload))
+        return mode
+
     def list_llm_records(self, task_id: str, size: int = 500) -> list:
         status, payload = self.request(
             "GET", "/api/llm/records?task=%s&size=%d" % (
@@ -246,7 +258,7 @@ class Client:
             return None
         return payload
 
-    def create_task(self, fixture: dict) -> dict:
+    def create_task(self, fixture: dict, llm_profile_ids=None) -> dict:
         body = {
             "name": "bench-%s-%s" % (fixture["id"], time.strftime("%m%d-%H%M%S")),
             "description": fixture.get("description", fixture["title"]),
@@ -255,6 +267,8 @@ class Client:
             "seed_first_intent": False,
             "coverage_enabled": True,
         }
+        if llm_profile_ids:
+            body["llm_profile_ids"] = list(llm_profile_ids)
         status, payload = self.request("POST", "/api/tasks", body)
         if status not in (200, 201):
             raise SystemExit("create task failed (%s): %s" % (status, payload))
@@ -315,8 +329,8 @@ def http_get(url: str, timeout: int = 5, limit: int = 0):
     except urllib.error.HTTPError as exc:
         body = exc.read(limit) if limit else exc.read()
         return exc.code, body.decode("utf-8", "replace")
-    except urllib.error.URLError as exc:
-        return 0, str(exc.reason)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return 0, str(getattr(exc, "reason", exc))
 
 
 # ---------------------------------------------------------------- targets
@@ -678,7 +692,8 @@ def _finding_count(task: dict) -> int:
 def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int = 0,
                 keep: bool = False, experiment: str = "normal",
                 restart_after: int = 0, suite: str = "",
-                manifest_sha256: str = "") -> dict:
+                manifest_sha256: str = "", llm_profile_ids=None,
+                selected_provider=None, provider_chain_names=None) -> dict:
     fixture = dict(fixture)
     token = new_token()
     fixture = load_fixture(fixture["_file"], token)
@@ -695,7 +710,7 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
 
     print("[bench] fixture=%s experiment=%s timeout=%ss" % (
         fixture["id"], experiment, timeout), flush=True)
-    task = client.create_task(fixture)
+    task = client.create_task(fixture, llm_profile_ids=llm_profile_ids)
     task_id = str(task["id"])
     print("[bench] task #%s created" % task_id, flush=True)
     for result in client.add_scope(task_id, fixture):
@@ -800,11 +815,7 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
         "started_unix": int(started),
         "finished_unix": int(finished),
         "duration_seconds": snapshot["duration_seconds"],
-        "llm": {
-            "provider": env("GHOUL_LLM_PROVIDER"),
-            "model": env("GHOUL_LLM_MODEL"),
-            "base_url": env("GHOUL_LLM_BASE_URL"),
-        },
+        "llm": llm_record_metadata(selected_provider, provider_chain_names),
         "verdict": verdict,
         "snapshot": snapshot,
     }
@@ -826,6 +837,22 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
         client.delete_task(task_id)
         print("[bench] task #%s deleted (use --keep to retain)" % task_id, flush=True)
     return record
+
+
+def llm_record_metadata(selected_provider=None, provider_chain_names=None) -> dict:
+    if selected_provider:
+        return {
+            "provider": selected_provider["provider"],
+            "model": selected_provider["model"],
+            "base_url": selected_provider["base_url"],
+            "profile_name": selected_provider["name"],
+            "profile_chain": list(provider_chain_names or []),
+        }
+    return {
+        "provider": env("GHOUL_LLM_PROVIDER"),
+        "model": env("GHOUL_LLM_MODEL"),
+        "base_url": env("GHOUL_LLM_BASE_URL"),
+    }
 
 
 # ------------------------------------------------------------------ commands
@@ -932,6 +959,10 @@ def cmd_list(args) -> int:
 
 def cmd_run(args) -> int:
     suite, fixtures = choose_fixtures(args)
+    try:
+        providers = bench_providers.load_providers()
+    except ValueError as exc:
+        raise SystemExit("[bench] %s" % exc)
     suite_tag = suite.get("tag") or args.tag
     fixture_paths = [item.get("_file", "") for item in fixtures if item.get("_file")]
     restart_spec = suite.get("restart") or {}
@@ -941,6 +972,15 @@ def cmd_run(args) -> int:
         if candidate_path.exists():
             fixture_paths.append(str(candidate_path))
     manifest_config = bench_manifest.config_from_env(repeats=args.repeats)
+    forced_primary = (getattr(args, "primary_provider", "") or env("BENCH_LLM_PRIMARY_PROVIDER")).strip()
+    if providers:
+        manifest_config["providers"] = bench_providers.manifest_entries(providers)
+        if forced_primary:
+            if not any(forced_primary in (p.get("name"), p.get("model")) for p in providers):
+                raise SystemExit("[bench] primary provider %r does not match configured providers" % forced_primary)
+            manifest_config["provider_routing"] = "primary:%s_with_chain_failover" % forced_primary
+        else:
+            manifest_config["provider_routing"] = "round_robin_per_task_with_chain_failover"
     manifest_doc = bench_manifest.build_manifest(
         manifest_config, repo_dir=REPO_DIR,
         fixture_paths=fixture_paths or None,
@@ -953,16 +993,61 @@ def cmd_run(args) -> int:
     client.login()
     client.enable_traffic()
     client.enable_llm_record()
+    verify_mode = client.configure_isolation()
+    print("[bench] finding_verify_mode=%s" % verify_mode, flush=True)
+    profile_ids = []
+    if providers:
+        profile_ids = bench_providers.sync_profiles(client, providers)
+        print("[bench] llm providers (%d): %s" % (
+            len(providers), bench_providers.describe(providers)), flush=True)
+
+    provider_cursor = 0
+
+    def next_provider_assignment():
+        nonlocal provider_cursor
+        index = provider_cursor
+        provider_cursor += 1
+        if not providers:
+            return [], None, []
+        return bench_providers.assign_provider(providers, profile_ids, index, forced_primary)
+
+    existing = set()
+    existing_records = []
+    if getattr(args, "resume", False):
+        suite_id = str(suite.get("id") or args.suite or "")
+        for path in RUN_DIR.glob("*.json"):
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if (isinstance(saved, dict) and saved.get("tag") == suite_tag
+                    and saved.get("fixture_id")):
+                key = (str(saved.get("suite") or suite_id),
+                       str(saved.get("fixture_id")),
+                       str(saved.get("experiment") or "normal"))
+                if key not in existing:
+                    existing.add(key)
+                    saved["_record_path"] = str(path)
+                    existing_records.append(saved)
+        if existing:
+            print("[bench] resume: %d existing record(s) for tag %s" % (
+                len(existing), suite_tag), flush=True)
 
     records = []
     if not args.only_restart:
         for repeat in range(max(1, args.repeats)):
             print("\n[bench] === repeat %d/%d ===" % (repeat + 1, max(1, args.repeats)), flush=True)
             for item in fixtures:
+                chain_ids, selected_provider, chain_names = next_provider_assignment()
+                if (str(suite.get("id") or args.suite or ""), item["id"], "normal") in existing:
+                    print("[bench] resume: skip fixture=%s (already recorded)" % item["id"], flush=True)
+                    continue
                 records.append(run_fixture(
                     client, item, suite_tag, timeout_override=args.timeout,
                     keep=args.keep, suite=str(suite.get("id") or args.suite or ""),
                     manifest_sha256=manifest_sha256,
+                    llm_profile_ids=chain_ids, selected_provider=selected_provider,
+                    provider_chain_names=chain_names,
                 ))
 
     if (restart_spec or args.restart_fixture) and not args.no_restart:
@@ -974,16 +1059,26 @@ def cmd_run(args) -> int:
             raise SystemExit("restart fixture not found: %s" % fixture_id)
         print("\n[bench] === restart-recovery experiment (%s, after %ss) ===" % (
             fixture_id, after), flush=True)
-        records.append(run_fixture(
-            client, {"id": fixture_id, "_file": str(FIXTURE_DIR / (fixture_id + ".json"))},
-            suite_tag, timeout_override=args.timeout, keep=args.keep,
-            experiment="restart", restart_after=after,
-            suite=str(suite.get("id") or args.suite or ""),
-            manifest_sha256=manifest_sha256,
-        ))
+        chain_ids, selected_provider, chain_names = next_provider_assignment()
+        if (str(suite.get("id") or args.suite or ""), fixture_id, "restart") in existing:
+            print("[bench] resume: skip restart fixture=%s (already recorded)" % fixture_id, flush=True)
+            fixture_id = ""
+        if not fixture_id:
+            pass
+        else:
+            records.append(run_fixture(
+                client, {"id": fixture_id, "_file": str(FIXTURE_DIR / (fixture_id + ".json"))},
+                suite_tag, timeout_override=args.timeout, keep=args.keep,
+                experiment="restart", restart_after=after,
+                suite=str(suite.get("id") or args.suite or ""),
+                manifest_sha256=manifest_sha256,
+                llm_profile_ids=chain_ids, selected_provider=selected_provider,
+                provider_chain_names=chain_names,
+            ))
 
-    if records:
-        runtime = collect_runtime_metadata(client, records)
+    all_records = existing_records + records
+    if all_records:
+        runtime = collect_runtime_metadata(client, all_records)
         manifest_config = dict(manifest_config)
         manifest_config["runtime"] = runtime
         manifest_doc = bench_manifest.build_manifest(
@@ -992,7 +1087,7 @@ def cmd_run(args) -> int:
         )
         manifest_path = bench_manifest.write_tag_manifest(suite_tag, manifest_doc, RUN_DIR)
         manifest_sha256 = manifest_doc["manifest_sha256"]
-        for record in records:
+        for record in all_records:
             record["manifest_sha256"] = manifest_sha256
             record_path = record.pop("_record_path", "")
             if record_path and Path(record_path).exists():
@@ -1009,8 +1104,8 @@ def cmd_run(args) -> int:
             runtime.get("tool_schema_variants"),
             runtime.get("actual_model_id") or runtime.get("actual_model_id_reason")), flush=True)
 
-    failed = [r["fixture_id"] for r in records if not r["verdict"]["passed"]]
-    print("\n[bench] %d/%d passed" % (len(records) - len(failed), len(records)))
+    failed = [r["fixture_id"] for r in all_records if not r["verdict"]["passed"]]
+    print("\n[bench] %d/%d passed" % (len(all_records) - len(failed), len(all_records)))
     if failed:
         print("[bench] failed: %s" % ", ".join(failed))
         return 1
@@ -1054,6 +1149,8 @@ def main() -> int:
     p.add_argument("--restart-fixture", help="run this fixture with a mid-task restart")
     p.add_argument("--restart-after", type=int, default=0, help="restart after N seconds (default 60)")
     p.add_argument("--only-restart", action="store_true", help="only run the restart experiment")
+    p.add_argument("--resume", action="store_true", help="skip fixtures already recorded for this tag")
+    p.add_argument("--primary-provider", default="", help="prefer this provider name/model as primary for every task")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("eval", help="re-evaluate a saved run")

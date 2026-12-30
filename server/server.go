@@ -383,8 +383,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		// Ported from IcebergN2026/artex-ld@f89a374 server/credential_migration.go（B7）：
 		// 存量 assets.auth 一次性回填为 asset_credentials 的 discovered 关系。
 		s.migrateLegacyAssetAuth()
-		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
-		s.seedAgentToolTools(ctx)  // Sophon B4: 注册表 5 工具 seed + 默认绑定（运行时按开关过滤）
+		s.seedOrchestrationTools()                          // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
+		s.seedAgentToolTools(ctx)                           // Sophon B4: 注册表 5 工具 seed + 默认绑定（运行时按开关过滤）
 		if err := s.seedToolCatalogTools(ctx); err != nil { // Sophon B3: catalog 4 工具 seed + 绑定
 			log.Printf("[tool-catalog] seed 失败: %v", err)
 		}
@@ -402,8 +402,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[yaml-tools] seed 失败: %v", err)
 		}
 		s.ensureYAMLInterceptTools() // 执行类 YAML 工具默认进入拦截规则体系（与 Bash 同链）
-		s.initStage(dataDir)       // F13 受管文件投递暂存;失败降级为关闭
-		s.initSessions()           // 期 1a 立足点会话:Registry + 启动恢复
+		s.initStage(dataDir)         // F13 受管文件投递暂存;失败降级为关闭
+		s.initSessions()             // 期 1a 立足点会话:Registry + 启动恢复
 		s.seedSessionTools()
 		s.initCredentials() // 期 2 凭据一等实体
 		s.seedCredentialTools()
@@ -1322,8 +1322,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.pgDeleteCustomTool)
 	mux.HandleFunc("POST /api/settings/python/detect", s.pgDetectPython)
 	mux.HandleFunc("POST /api/tools/{key}/reset", s.pgResetTool)
-	s.registerAgentToolRoutes(mux) // Sophon B4: GET /api/tools/registry, DELETE /api/tools/registry/{id}
-	s.toolCatalogRoutes(mux)       // Sophon B3: /api/tools/catalog* (404 when disabled)
+	s.registerAgentToolRoutes(mux)                        // Sophon B4: GET /api/tools/registry, DELETE /api/tools/registry/{id}
+	s.toolCatalogRoutes(mux)                              // Sophon B3: /api/tools/catalog* (404 when disabled)
 	mux.HandleFunc("GET /api/tools/yaml", s.yamlToolsAPI) // Sophon B2: YAML 工具定义/自检只读视图
 	// MCP CRUD
 	mux.HandleFunc("GET /api/mcp", s.pgListMCP)
@@ -4484,6 +4484,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"traffic_rewrite_enabled":    s.m.pg.GetBool(settingTrafficRewriteEnabled, false),
 		"agent_traffic_binding":      s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"finding_auto_merge_enabled": s.findingAutoMergeEnabled(),
+		"finding_verify_mode":        findingVerifyMode(s.m.pg),
 		"llm_record":                 s.m.LLMRecordEnabled(),
 		"web_search_enabled":         on,
 		"web_search_backend":         backend,
@@ -4577,10 +4578,11 @@ func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
 // off, agents get no proxy config, no traffic tools, and no proxy prompt content.
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TrafficCapture      *bool `json:"traffic_capture"`
-		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
-		FindingAutoMerge    *bool `json:"finding_auto_merge_enabled"`
-		LLMRecord           *bool `json:"llm_record"` // LLM 录制开关（默认关）；即时生效，无需重建 agent
+		TrafficCapture      *bool   `json:"traffic_capture"`
+		AgentTrafficBinding *bool   `json:"agent_traffic_binding"`
+		FindingAutoMerge    *bool   `json:"finding_auto_merge_enabled"`
+		FindingVerifyMode   *string `json:"finding_verify_mode"`
+		LLMRecord           *bool   `json:"llm_record"` // LLM 录制开关（默认关）；即时生效，无需重建 agent
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear.
 		WebSearchEnabled     *bool     `json:"web_search_enabled"`
@@ -4700,6 +4702,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.FindingAutoMerge != nil {
 		if err := s.m.pg.SetBool(settingFindingAutoMergeEnabled, *req.FindingAutoMerge); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.FindingVerifyMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.FindingVerifyMode))
+		if mode != "auto" && mode != "off" {
+			writeErr(w, 400, "finding_verify_mode 只能是 auto 或 off")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingFindingVerifyMode, mode); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

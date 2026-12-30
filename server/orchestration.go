@@ -41,18 +41,19 @@ func jsonResult(v any) (actool.Result, error) {
 func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
-	tools = append(tools, s.platformTools()...)   // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
-	tools = append(tools, s.sessionTools()...)    // 立足点会话工具(期 1a),默认绑 worker
-	tools = append(tools, s.credentialTools()...) // 凭据工具(期 2),默认绑 worker
-	tools = append(tools, s.reverseTools()...)    // 反弹监听工具(期 5),默认绑 worker
-	tools = append(tools, s.tunnelTools()...)     // 隧道工具(期 3a),默认绑 worker
-	tools = append(tools, s.stageShareTool())     // 受管文件投递(期 3a),默认绑 worker
+	tools = append(tools, s.findingCheckTools()...) // verifier 专用工具：经 tools 表绑定过滤，仅 verifier 可见
+	tools = append(tools, s.platformTools()...)     // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
+	tools = append(tools, s.sessionTools()...)      // 立足点会话工具(期 1a),默认绑 worker
+	tools = append(tools, s.credentialTools()...)   // 凭据工具(期 2),默认绑 worker
+	tools = append(tools, s.reverseTools()...)      // 反弹监听工具(期 5),默认绑 worker
+	tools = append(tools, s.tunnelTools()...)       // 隧道工具(期 3a),默认绑 worker
+	tools = append(tools, s.stageShareTool())       // 受管文件投递(期 3a),默认绑 worker
 	tools = append(tools, s.c2Tools()...)
 	tools = append(tools, s.runtimeTools()...)
 	tools = append(tools, s.knowledgeTools()...)
 	tools = append(tools, s.agentToolTools()...)        // Sophon B4: Agent 工具注册表 5 工具（关闭时为空）
 	tools = append(tools, s.agentToolCatalogTools()...) // Sophon B3: tool_catalog_status/install/verify/ensure
-	tools = append(tools, s.agentPayloadTools()...)      // Sophon B7: payload_factory（webshell+payload 开关关闭时为空）
+	tools = append(tools, s.agentPayloadTools()...)     // Sophon B7: payload_factory（webshell+payload 开关关闭时为空）
 	tools = append(tools, s.yamlTools()...)             // Sophon B2: YAML 本地工具（总开关 off 时为空）
 	if s.shared != nil {
 		tools = append(tools, agent.SharedTools(s.shared)...)
@@ -289,9 +290,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"no_result_min_severity": map[string]any{"type": "string", "enum": []string{"", "low", "medium", "high", "critical"}, "description": "计数的最低漏洞等级（含以上），空=不限"},
 			"attachments":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要从当前对话工作区附带到新任务工作区(/workspace/uploads/)的文件路径列表，如 [\"uploads/targets.txt\"]。"},
 			// Ported from IcebergN2026/artex-ld@f89a374 server/orchestration.go（B4）：
-			"finding_id":             map[string]any{"type": "integer", "description": "内网渗透派发必填：触发 Finding 的全局 id，同时用于按实际 IP/域名做跨任务去重和选择要复制的 Finding 血缘链"},
-			"target_asset":           strParam("可选：Finding 关联多个主机时选择本次主目标；必须属于该 Finding"),
-			"name":                   strParam("任务列表短名称；内网子任务由服务端统一规范为「内网渗透·<立足点 host>」"),
+			"finding_id":            map[string]any{"type": "integer", "description": "内网渗透派发必填：触发 Finding 的全局 id，同时用于按实际 IP/域名做跨任务去重和选择要复制的 Finding 血缘链"},
+			"target_asset":          strParam("可选：Finding 关联多个主机时选择本次主目标；必须属于该 Finding"),
+			"name":                  strParam("任务列表短名称；内网子任务由服务端统一规范为「内网渗透·<立足点 host>」"),
 			"pre_agent":             strParam("可选：种子意图的自定义执行器 executor_key（该 agent 须已启用、非内置、已声明 executor_key）；留空=默认 worker 执行种子意图"),
 			"planner_prompt":        strParam("可选：子任务 planner 提示词任务级覆盖【全文】（上限 32KB）。创建时原子写入 tasks.planner_prompt_override，运行中无修改入口；与 planner_template_id 同传时本字段优先"),
 			"planner_template_id":   map[string]any{"type": "integer", "description": "可选（兼容旧调用）：从 planner 模板库按数字 id 选预设模板，正文在创建时快照进 planner_prompt_override；新调用优先使用 planner_template_nkey"},

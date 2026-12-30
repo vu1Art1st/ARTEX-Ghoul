@@ -151,6 +151,130 @@ func TestIsQuotaExhaustedError(t *testing.T) {
 	}
 }
 
+func TestProviderUnavailableIsNotQuotaExhaustion(t *testing.T) {
+	t.Parallel()
+	positive := []string{
+		`openai: status 400: {"error":{"code":"model_unavailable","message":"model is unavailable on every account (per-model cooldown), try another model"}}`,
+		`openai: status 503: {"error":{"code":"no_healthy_account","gateway_hint":"no healthy account available in pool"}}`,
+		`all accounts are temporarily unavailable, please retry later`,
+		`model_blocked: 3 account(s) cooling down this model`,
+	}
+	for _, message := range positive {
+		if isQuotaExhaustedError(errors.New(message)) {
+			t.Errorf("provider-unavailable error must not be marked quota exhausted: %q", message)
+		}
+		if !agent.IsProviderUnavailableMessage(message) {
+			t.Errorf("expected provider-unavailable classification for %q", message)
+		}
+	}
+	for _, message := range []string{
+		`openai: status 400: invalid request parameter`,
+		`openai: status 400: context length exceeded`,
+		`openai: status 401: invalid api key`,
+		`openai: status 500: internal server error`,
+	} {
+		if isQuotaExhaustedError(errors.New(message)) || agent.IsProviderUnavailableMessage(message) {
+			t.Errorf("unexpected transient/quota classification for %q", message)
+		}
+	}
+}
+
+func TestTaskLLMStreamFailsOverOnModelUnavailable(t *testing.T) {
+	t.Parallel()
+	unavailable := errors.New(`openai: status 400: {"error":{"code":"model_unavailable","message":"model is unavailable on every account (per-model cooldown), try another model"}}`)
+	first := &scriptedLLMProvider{err: unavailable}
+	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "fallback"}}}
+	transientCalls := 0
+	hooks := taskLLMStreamHooks{
+		current: func(context.Context) (taskLLMSelection, error) {
+			return taskLLMSelection{profileID: 11, provider: first}, nil
+		},
+		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+			t.Fatal("transient provider unavailability must not poison the quota chain")
+			return db.TaskLLMTransition{}, nil
+		},
+		transient: func(_ context.Context, selection taskLLMSelection, tried map[int64]bool) (taskLLMSelection, bool) {
+			transientCalls++
+			tried[selection.profileID] = true
+			if selection.profileID == 11 {
+				return taskLLMSelection{profileID: 22, provider: second}, true
+			}
+			return selection, false
+		},
+	}
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Text != "fallback" {
+		t.Fatalf("unexpected fallback events: %+v", events)
+	}
+	if first.calls != 1 || second.calls != 1 || transientCalls != 1 {
+		t.Fatalf("calls first=%d second=%d transient=%d", first.calls, second.calls, transientCalls)
+	}
+}
+
+func TestCompleteTaskLLMFailsOverTransientProviderUnavailable(t *testing.T) {
+	t.Parallel()
+	unavailable := errors.New(`openai: status 503: {"error":{"code":"no_healthy_account","message":"all accounts are temporarily unavailable"}}`)
+	first := &scriptedLLMProvider{err: unavailable}
+	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "fallback"}}}
+	transientCalls := 0
+	hooks := taskLLMStreamHooks{
+		current: func(context.Context) (taskLLMSelection, error) {
+			return taskLLMSelection{profileID: 11, provider: first}, nil
+		},
+		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+			t.Fatal("transient provider unavailability must not poison the quota chain")
+			return db.TaskLLMTransition{}, nil
+		},
+		transient: func(_ context.Context, selection taskLLMSelection, tried map[int64]bool) (taskLLMSelection, bool) {
+			transientCalls++
+			tried[selection.profileID] = true
+			if selection.profileID == 11 {
+				return taskLLMSelection{profileID: 22, provider: second}, true
+			}
+			return selection, false
+		},
+	}
+	msg, _, _, err := completeTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Text() != "fallback" {
+		t.Fatalf("message=%q want fallback", msg.Text())
+	}
+	if first.calls != 1 || second.calls != 1 || transientCalls != 1 {
+		t.Fatalf("calls first=%d second=%d transient=%d", first.calls, second.calls, transientCalls)
+	}
+}
+
+func TestTaskLLMStreamTransientUnavailableWithoutFallbackSurfacesError(t *testing.T) {
+	t.Parallel()
+	unavailable := errors.New(`openai: status 503: {"error":{"code":"no_healthy_account","message":"all accounts are temporarily unavailable"}}`)
+	first := &scriptedLLMProvider{err: unavailable}
+	hooks := taskLLMStreamHooks{
+		current: func(context.Context) (taskLLMSelection, error) {
+			return taskLLMSelection{profileID: 11, provider: first}, nil
+		},
+		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+			t.Fatal("transient provider unavailability must not poison the quota chain")
+			return db.TaskLLMTransition{}, nil
+		},
+		transient: func(_ context.Context, selection taskLLMSelection, tried map[int64]bool) (taskLLMSelection, bool) {
+			tried[selection.profileID] = true
+			return selection, false
+		},
+	}
+	_, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	if err == nil || err.Error() != unavailable.Error() {
+		t.Fatalf("error=%v want %v", err, unavailable)
+	}
+	if first.calls != 1 {
+		t.Fatalf("first calls=%d want 1", first.calls)
+	}
+}
+
 func TestTaskDTOUsesEmptyArrays(t *testing.T) {
 	t.Parallel()
 	dto := taskDTO(&Task{ID: "7"}, "created")

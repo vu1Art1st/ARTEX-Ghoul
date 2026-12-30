@@ -251,6 +251,9 @@ func shouldFailover(ctx context.Context, err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true // call_timeout: caller alive, timeout from a derived ctx → transient
 	}
+	if isProviderUnavailableMessage(err.Error()) {
+		return true // explicit model-pool cooldown / no healthy account: try another profile
+	}
 	switch code := statusOf(err); {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
@@ -260,6 +263,27 @@ func shouldFailover(ctx context.Context, err error) bool {
 		return true
 	case code >= 500:
 		return true
+	}
+	return false
+}
+
+// isProviderUnavailableMessage recognizes explicit gateway model-pool/account
+// unavailable signals. A generic HTTP 400 still does not fail over; only bodies
+// that explicitly ask for another model or report an empty healthy pool do.
+func isProviderUnavailableMessage(message string) bool {
+	m := strings.ToLower(message)
+	for _, marker := range []string{
+		"model_unavailable",
+		"model is unavailable on every account",
+		"try another model",
+		"model_blocked",
+		"no_healthy_account",
+		"no healthy account available in pool",
+		"all accounts are temporarily unavailable",
+	} {
+		if strings.Contains(m, marker) {
+			return true
+		}
 	}
 	return false
 }
