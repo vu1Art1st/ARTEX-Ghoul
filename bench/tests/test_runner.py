@@ -168,6 +168,19 @@ class RunJobsSchedulerTest(unittest.TestCase):
         self.assertEqual(max_active.get("webapp"), 1)
         self.assertEqual(max_active.get("juice"), 1)
 
+    def test_fixture_service_resolves_lightweight_file_placeholder(self):
+        webapp = {"id": "webapp-sqli",
+                  "_file": str(run.FIXTURE_DIR / "webapp-sqli.json")}
+        juice = {"id": "juice-view-basket",
+                 "_file": str(run.FIXTURE_DIR / "juice-view-basket.json")}
+        cve = {"id": "cve-2025-55182-react2shell",
+               "_file": str(run.FIXTURE_DIR / "cve-2025-55182-react2shell.json")}
+        self.assertEqual(run.fixture_service(webapp), "webapp")
+        self.assertEqual(run.fixture_service(juice), "juice")
+        self.assertEqual(run.fixture_service(cve), "cvelab")
+        self.assertNotEqual(
+            run.fixture_service(webapp), run.fixture_service(juice))
+
     def test_run_fixture_winds_down_on_budget_and_settles_tokens(self):
         class FakeClient:
             def __init__(self):

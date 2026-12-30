@@ -379,7 +379,17 @@ def prepare_target(fixture: dict) -> None:
 
 
 def fixture_service(fixture: dict) -> str:
-    target = fixture.get("target") or {}
+    target = fixture.get("target")
+    if not isinstance(target, dict) and fixture.get("_file"):
+        # cmd_run passes lightweight {"id", "_file"} placeholders; the target
+        # service is only known after reading the fixture file. Resolve it
+        # here so different services do not share the "default" lock.
+        try:
+            raw = json.loads(Path(str(fixture["_file"])).read_text(encoding="utf-8"))
+            target = raw.get("target") if isinstance(raw, dict) else None
+        except (OSError, json.JSONDecodeError):
+            target = None
+    target = target if isinstance(target, dict) else {}
     return str(target.get("service") or target.get("reset") or "default")
 
 
