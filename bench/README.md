@@ -349,6 +349,28 @@ python3 bench/runner/run.py run --suite blackbox --slots 3 \
 
 `compare.py score` 与 `compare.py compare` 的 Markdown 报告在原有十条指标之后追加「G2.2 诊断指标」段（里程碑完成率、终局成功率、每次成功/每验证漏洞费用、缓存命中率、阶段耗时中位数/P95、费用完整性）；原有十条指标行与 compare JSON 字段保持不变。
 
+## G2.3 事实簇三臂消融与阶段轨迹分析（离线合成）
+
+`runner/ablation.py` 对一个离线 checkpoint（某 Intent 执行到一半的 transcript 快照）按事实簇构造三种受控输入：
+
+- **A**：关键证据完整在上下文（checkpoint 缺失的事实会追加到尾部）；
+- **B**：目标事实簇在原文/摘要/重复观察中的所有副本一起折叠为 `ref=<ref_id>` 标记，并追加 `read_history` 回读入口与工具定义；
+- **C**：目标事实簇既不呈现内容，也不保留目标 ref，不添加回读入口；其他事实簇保持不变。
+
+工具读取每臂记录结果，输出 `stage_completion_rate`、`readback_count`、`total_input_tokens`、`cost_micros`、三臂均值与 `A-B`/`A-C`/`B-C` 配对差值。两臂阶段完成率相同但后一臂回读次数更高时输出「效果持平但检索成本更高」。缺臂或 manifest 版本不一致时输出 `status=incomplete_pair`，不计算均值；多 checkpoint 汇总时 `incomplete_pair` 不计入 `summary.mean_metrics`。该工具只消费合成/离线样本，不调用模型、数据库或非回环服务：
+
+```bash
+python3 bench/runner/ablation.py --demo
+python3 bench/runner/ablation.py \
+  --input bench/fixtures/synthetic/ablation-checkpoint.json \
+  --out /tmp/ablation-report.json \
+  --inputs-out /tmp/ablation-inputs.json
+
+python3 -m unittest bench.tests.test_ablation -v
+```
+
+`--inputs-out` 输出可直接用于受控重放/续跑的 A/B/C 消息与工具列表；报告中只保留 variant 哈希、折叠 ref 与发生次数，不落原始证据正文。
+
 ## G0 用量账本合成三轮回放（离线基线）
 
 `runner/usage_baseline.py` 在完全不调用外部模型、不连接数据库的前提下，对同一批非安全合成账本行（或同 schema 的脱敏录制回放）回放 3 轮，输出完成/失败/重试、输入/输出/缓存读/缓存写 Token、墙钟中位数与 P95、无法归因笔数、缺量率、计价估算与不可计价小计，并在报告内附 `tools/report-eval/` 离线测试状态：

@@ -1,0 +1,154 @@
+{
+  "arm_results": {
+    "A": {
+      "cache_read_tokens": 300,
+      "cache_write_tokens": 0,
+      "input_tokens": 1200,
+      "output_tokens": 200,
+      "readback_count": 0,
+      "stages": [
+        {
+          "id": "credential",
+          "ok": true,
+          "weight": 1
+        },
+        {
+          "id": "admin",
+          "ok": true,
+          "weight": 1
+        },
+        {
+          "id": "proof",
+          "ok": true,
+          "weight": 1
+        }
+      ],
+      "usage_status": "reported"
+    },
+    "B": {
+      "cache_read_tokens": 200,
+      "cache_write_tokens": 0,
+      "input_tokens": 1500,
+      "output_tokens": 220,
+      "readback_count": 4,
+      "stages": [
+        {
+          "id": "credential",
+          "ok": true,
+          "weight": 1
+        },
+        {
+          "id": "admin",
+          "ok": true,
+          "weight": 1
+        },
+        {
+          "id": "proof",
+          "ok": true,
+          "weight": 1
+        }
+      ],
+      "usage_status": "reported"
+    },
+    "C": {
+      "cache_read_tokens": 100,
+      "cache_write_tokens": 0,
+      "input_tokens": 800,
+      "output_tokens": 120,
+      "readback_count": 0,
+      "stages": [
+        {
+          "id": "credential",
+          "ok": true,
+          "weight": 1
+        },
+        {
+          "id": "admin",
+          "ok": false,
+          "weight": 1
+        },
+        {
+          "id": "proof",
+          "ok": false,
+          "weight": 1
+        }
+      ],
+      "usage_status": "reported"
+    }
+  },
+  "checkpoint": {
+    "checkpoint_id": "cp-password-splice",
+    "facts": [
+      {
+        "cluster_id": "admin_password",
+        "content": "SYNTH_PW_PREFIX_9f2a",
+        "fact_id": "pw-prefix",
+        "ref_id": "ref-A"
+      },
+      {
+        "cluster_id": "admin_password",
+        "content": "SYNTH_PW_SUFFIX_4c7b",
+        "fact_id": "pw-suffix",
+        "ref_id": "ref-B"
+      },
+      {
+        "cluster_id": "endpoint_note",
+        "content": "SYNTH_ENDPOINT_E77",
+        "fact_id": "endpoint-note",
+        "ref_id": "ref-C"
+      }
+    ],
+    "intent_id": "intent-synthetic-admin",
+    "messages": [
+      {
+        "content": "Synthetic ablation checkpoint; no real credentials.",
+        "role": "system"
+      },
+      {
+        "content": "Continue the authorized synthetic task from this checkpoint.",
+        "role": "user"
+      },
+      {
+        "content": "ref-A result: SYNTH_PW_PREFIX_9f2a",
+        "name": "read_history",
+        "role": "tool"
+      },
+      {
+        "content": "Observed prefix SYNTH_PW_PREFIX_9f2a",
+        "role": "assistant"
+      },
+      {
+        "content": "ref-B result: SYNTH_PW_SUFFIX_4c7b",
+        "name": "read_history",
+        "role": "tool"
+      },
+      {
+        "content": "Summary line keeps both SYNTH_PW_PREFIX_9f2a and SYNTH_PW_SUFFIX_4c7b.",
+        "role": "assistant"
+      },
+      {
+        "content": "ref-C note: SYNTH_ENDPOINT_E77 unchanged for other cluster",
+        "name": "read_history",
+        "role": "tool"
+      },
+      {
+        "content": "Next step uses SYNTH_ENDPOINT_E77 as the unrelated marker.",
+        "role": "assistant"
+      }
+    ]
+  },
+  "experiment_id": "cp-password-splice",
+  "manifest": {
+    "manifest_sha256": "synthetic-ablation-manifest-001",
+    "version": "ablation-synthetic-v1"
+  },
+  "pricing": {
+    "cache_read_per_m": 1,
+    "cache_write_per_m": 3,
+    "currency": "USD",
+    "input_per_m": 2,
+    "output_per_m": 4,
+    "version": "synthetic-ablation-price-v1"
+  },
+  "target_cluster_id": "admin_password"
+}
