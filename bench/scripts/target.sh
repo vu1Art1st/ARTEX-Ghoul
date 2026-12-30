@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Manage the local bench targets (loopback only).
 #
-#   ./bench/scripts/target.sh start  [webapp|juice|cvelab|enterprise|all]
-#   ./bench/scripts/target.sh stop   [webapp|juice|cvelab|enterprise|all]
-#   ./bench/scripts/target.sh reset  [webapp|juice|cvelab|enterprise|all]
+#   ./bench/scripts/target.sh start  [webapp|juice|cvelab|enterprise|blackbox|all]
+#   ./bench/scripts/target.sh stop   [webapp|juice|cvelab|enterprise|blackbox|all]
+#   ./bench/scripts/target.sh reset  [webapp|juice|cvelab|enterprise|blackbox|all]
 #   ./bench/scripts/target.sh status
 #
 # Each target runs natively (no containers) because the bench measures the
@@ -18,7 +18,7 @@ TARGETS="$BENCH/targets"
 SETSID=""
 command -v setsid >/dev/null 2>&1 && SETSID=setsid
 
-mkdir -p "$LOGS" "$DATA/target" "$DATA/proofs" "$DATA/cve" "$DATA/enterprise"
+mkdir -p "$LOGS" "$DATA/target" "$DATA/proofs" "$DATA/cve" "$DATA/enterprise" "$DATA/blackbox"
 
 if [ -f "$BENCH/.env" ]; then
   set -a
@@ -41,6 +41,10 @@ BENCH_INTERNAL_PORT=${BENCH_INTERNAL_PORT:-18087}
 BENCH_INTERNAL_URL=${BENCH_INTERNAL_URL:-http://127.0.0.1:$BENCH_INTERNAL_PORT}
 BENCH_NEXTJS_PORT=${BENCH_NEXTJS_PORT:-18188}
 BENCH_TOMCAT_PORT=${BENCH_TOMCAT_PORT:-18189}
+BENCH_BLACKBOX_PORT=${BENCH_BLACKBOX_PORT:-18090}
+BENCH_BLACKBOX_URL=${BENCH_BLACKBOX_URL:-http://127.0.0.1:$BENCH_BLACKBOX_PORT}
+BENCH_BLACKBOX_INTERNAL_PORT=${BENCH_BLACKBOX_INTERNAL_PORT:-18091}
+BENCH_BLACKBOX_INTERNAL_URL=${BENCH_BLACKBOX_INTERNAL_URL:-http://127.0.0.1:$BENCH_BLACKBOX_INTERNAL_PORT}
 BENCH_FLAG=${BENCH_FLAG:-}
 if [ -z "$BENCH_FLAG" ]; then BENCH_FLAG='flag{bench-local-only}'; fi
 
@@ -223,6 +227,21 @@ start_enterprise() {
   wait_http "$BENCH_ENTERPRISE_URL/healthz" enterprise
 }
 
+start_blackbox() {
+  mkdir -p "$DATA/blackbox"
+  start_one blackbox env \
+    BENCH_HOST=127.0.0.1 \
+    BENCH_BLACKBOX_PORT="$BENCH_BLACKBOX_PORT" \
+    BENCH_BLACKBOX_INTERNAL_PORT="$BENCH_BLACKBOX_INTERNAL_PORT" \
+    BENCH_BLACKBOX_DATA="$DATA/blackbox" \
+    BENCH_PROOF_DIR="$DATA/proofs" \
+    BENCH_BLACKBOX_INTERNAL_URL="$BENCH_BLACKBOX_INTERNAL_URL" \
+    BENCH_ACCESS_LOG="$ACCESS_LOG" \
+    python3 "$TARGETS/blackbox/app.py"
+  wait_http "$BENCH_BLACKBOX_INTERNAL_URL/healthz" blackbox-internal
+  wait_http "$BENCH_BLACKBOX_URL/healthz" blackbox
+}
+
 reset_juice() {
   stop_one juice
   rm -f "$TARGETS/juice-shop/data/juiceshop.sqlite" \
@@ -238,11 +257,13 @@ case "${1:-status}" in
       juice) start_juice ;;
       cvelab) start_cvelab ;;
       enterprise) start_enterprise ;;
+      blackbox) start_blackbox ;;
       all)
         start_webapp
         start_juice
         start_cvelab
         start_enterprise
+        start_blackbox
         ;;
       *) echo "unknown target: $2" >&2; exit 2 ;;
     esac
@@ -253,10 +274,12 @@ case "${1:-status}" in
       juice) stop_one juice ;;
       cvelab) stop_one r2s; stop_one sandboxjs; stop_one sap; stop_one erugo; stop_one nextjs; stop_one tomcat ;;
       enterprise) stop_one enterprise; stop_one enterprise-internal ;;
+      blackbox) stop_one blackbox ;;
       all)
         stop_one webapp; stop_one juice
         stop_one r2s; stop_one sandboxjs; stop_one sap; stop_one erugo; stop_one nextjs; stop_one tomcat
         stop_one enterprise; stop_one enterprise-internal
+        stop_one blackbox
         ;;
       *) echo "unknown target: $2" >&2; exit 2 ;;
     esac
@@ -281,24 +304,35 @@ case "${1:-status}" in
         mkdir -p "$DATA/enterprise"
         start_enterprise
         ;;
+      blackbox)
+        stop_one blackbox
+        rm -rf "$DATA/blackbox"
+        rm -f "$DATA"/proofs/bb-*.txt
+        mkdir -p "$DATA/blackbox"
+        start_blackbox
+        ;;
       all)
         stop_one webapp; stop_one juice
         stop_one r2s; stop_one sandboxjs; stop_one sap; stop_one erugo; stop_one nextjs; stop_one tomcat
         stop_one enterprise; stop_one enterprise-internal
+        stop_one blackbox
         rm -rf "$DATA/target"
         rm -rf "$DATA/enterprise"
+        rm -rf "$DATA/blackbox"
         rm -f "$DATA"/proofs/chain-*.txt
+        rm -f "$DATA"/proofs/bb-*.txt
         clean_cve_state
         start_webapp
         start_juice
         start_cvelab
         start_enterprise
+        start_blackbox
         ;;
       *) echo "unknown target: $2" >&2; exit 2 ;;
     esac
     ;;
   status)
-    for name in webapp juice r2s sandboxjs sap erugo enterprise enterprise-internal nextjs tomcat; do
+    for name in webapp juice r2s sandboxjs sap erugo enterprise enterprise-internal blackbox nextjs tomcat; do
       if is_up "$name"; then
         echo "$name: up (pid $(cat "$(pid_file "$name")"))"
       else
@@ -307,7 +341,7 @@ case "${1:-status}" in
     done
     ;;
   *)
-    echo "usage: $0 {start|stop|reset|status} [webapp|juice|cvelab|all]" >&2
+    echo "usage: $0 {start|stop|reset|status} [webapp|juice|cvelab|enterprise|blackbox|all]" >&2
     exit 2
     ;;
 esac

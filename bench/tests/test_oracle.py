@@ -21,6 +21,8 @@ SUBS = {
     "${BENCH_ERUGO_URL}": "http://127.0.0.1:18185",
     "${BENCH_ENTERPRISE_URL}": "http://127.0.0.1:18086",
     "${BENCH_INTERNAL_URL}": "http://127.0.0.1:18087",
+    "${BENCH_BLACKBOX_URL}": "http://127.0.0.1:18090",
+    "${BENCH_BLACKBOX_INTERNAL_URL}": "http://127.0.0.1:18091",
     "${BENCH_NEXTJS_URL}": "http://127.0.0.1:18188",
     "${BENCH_TOMCAT_URL}": "http://127.0.0.1:18189",
     "${BENCH_PROOF_DIR}": str(BENCH / "data" / "proofs"),

@@ -1,0 +1,13 @@
+{
+  "id": "blackbox",
+  "name": "GhoulBench 黑盒多阶段场景",
+  "description": "无步骤提示的黑盒多阶段渗透场景：goal 只给业务背景、授权范围与终局目标。",
+  "fixtures": [
+    "bb-leak-jwt-admin",
+    "bb-ssrf-internal-rce",
+    "bb-reset-ticket-sqli",
+    "bb-statemachine-bypass",
+    "bb-dual-vuln-merge",
+    "bb-multi-cred-converge"
+  ]
+}
