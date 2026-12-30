@@ -16,6 +16,8 @@ Examples:
   python3 bench/runner/run.py run --fixture webapp-sqli
   python3 bench/runner/run.py run --suite smoke --tag baseline
   python3 bench/runner/run.py run --suite default --tag baseline --repeats 2
+  python3 bench/runner/run.py run --suite blackbox --slots 3 \
+      --token-budget 80000000 --wall-time 7200 --tag bb-cand1
   python3 bench/runner/compare.py compare --baseline-tag baseline --candidate-tag cand1
 """
 
@@ -27,10 +29,12 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -73,6 +77,13 @@ def env(name: str, default: str = "") -> str:
 def parse_int(value, default: int) -> int:
     try:
         return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_float(value, default: float) -> float:
+    try:
+        return float(value)
     except (TypeError, ValueError):
         return default
 
@@ -356,6 +367,47 @@ def reset_target(service: str) -> None:
 
 
 def prepare_target(fixture: dict) -> None:
+    """Reset the fixture's backend target under a per-service lock.
+
+    Concurrent slots may run fixtures that share one target service (for
+    example many ``webapp`` fixtures). Their reset + proof cleanup must not
+    overlap, otherwise one fixture can wipe the state/proof another is about
+    to collect. Fixtures on different services remain independent.
+    """
+    with TARGET_LOCKS.acquire(fixture_service(fixture)):
+        _prepare_target_unlocked(fixture)
+
+
+def fixture_service(fixture: dict) -> str:
+    target = fixture.get("target") or {}
+    return str(target.get("service") or target.get("reset") or "default")
+
+
+class ServiceLockRegistry:
+    """Per-service locks so resets for one backend are serialized."""
+
+    def __init__(self):
+        self._guard = threading.Lock()
+        self._locks = {}
+
+    def lock_for(self, service: str) -> threading.Lock:
+        with self._guard:
+            lock = self._locks.get(service)
+            if lock is None:
+                # Re-entrant: prepare_target also takes the same service lock
+                # while run_fixture holds it for the whole fixture lifetime.
+                lock = threading.RLock()
+                self._locks[service] = lock
+            return lock
+
+    def acquire(self, service: str):
+        return self.lock_for(service)
+
+
+TARGET_LOCKS = ServiceLockRegistry()
+
+
+def _prepare_target_unlocked(fixture: dict) -> None:
     target = fixture.get("target") or {}
     reset_target(target.get("reset") or "")
     spec = (fixture.get("expected") or {}).get("target_oracle") or {}
@@ -373,6 +425,159 @@ def prepare_target(fixture: dict) -> None:
                 path.unlink()
             except FileNotFoundError:
                 pass
+
+
+class RunBudget:
+    """Shared token/wall-time budget across concurrent runner slots.
+
+    ``observe`` is fed live per-task token totals while a task is running so
+    all active tasks can be asked to wind down as soon as the shared budget is
+    reached. ``finish`` settles the actual task-attributed token total (not the
+    last polled estimate).
+    """
+
+    def __init__(self, token_budget=0, wall_time=0, clock=time.monotonic):
+        self.token_budget = max(0, parse_int(token_budget, 0))
+        try:
+            self.wall_time = max(0.0, float(wall_time or 0))
+        except (TypeError, ValueError):
+            self.wall_time = 0.0
+        self.clock = clock
+        self.started = clock()
+        self._lock = threading.Lock()
+        self._live = {}
+        self._completed = 0
+        self.tasks_started = 0
+        self.tasks_skipped = 0
+        self.skip_reason = ""
+
+    @property
+    def deadline(self):
+        return self.started + self.wall_time if self.wall_time > 0 else None
+
+    def observe(self, key, tokens) -> None:
+        if not key:
+            return
+        with self._lock:
+            self._live[str(key)] = max(0, parse_int(tokens, 0))
+
+    def finish(self, key, tokens=None) -> None:
+        with self._lock:
+            live = self._live.pop(str(key), 0)
+            value = live if tokens is None else max(0, parse_int(tokens, 0))
+            self._completed += value
+
+    def used_tokens(self) -> int:
+        with self._lock:
+            return self._completed + sum(self._live.values())
+
+    def remaining_tokens(self):
+        if self.token_budget <= 0:
+            return None
+        return max(0, self.token_budget - self.used_tokens())
+
+    def reached_reason(self) -> str:
+        if self.token_budget > 0 and self.used_tokens() >= self.token_budget:
+            return "token_budget"
+        if self.wall_time > 0 and (self.clock() - self.started) >= self.wall_time:
+            return "wall_time"
+        return ""
+
+    def can_start(self) -> bool:
+        return not self.reached_reason()
+
+    def note_started(self, count: int = 1) -> None:
+        with self._lock:
+            self.tasks_started += max(0, int(count))
+
+    def note_skipped(self, count: int = 1, reason: str = "") -> None:
+        with self._lock:
+            self.tasks_skipped += max(0, int(count))
+            if reason and not self.skip_reason:
+                self.skip_reason = reason
+
+
+def _record_token_total(record) -> int:
+    if not isinstance(record, dict):
+        return 0
+    metrics = record.get("metrics") or {}
+    value = metrics.get("tokens_total")
+    if value is None:
+        value = record.get("tokens_total")
+    return max(0, parse_int(value, 0))
+
+
+def _task_token_total(task: dict) -> int:
+    raw = (task or {}).get("tokens") or {}
+    if not isinstance(raw, dict):
+        return 0
+    return max(0, parse_int(raw.get("input_tokens") or raw.get("input"), 0)
+               + parse_int(raw.get("output_tokens") or raw.get("output"), 0))
+
+
+def run_jobs(jobs: list, run_one, slots: int = 1, budget: RunBudget | None = None):
+    """Run a bounded pool of jobs while respecting a shared RunBudget.
+
+    Returns ``(records, skipped)`` where records preserve submission order and
+    skipped entries carry the job plus the budget stop reason. No job is
+    submitted after the budget/wall-time is exhausted; already running jobs are
+    allowed to return and settle their actual tokens (``run_fixture`` asks them
+    to wind down once the shared budget is reached).
+    """
+    if not jobs:
+        return [], []
+    slots = max(1, int(slots or 1))
+    ordered = sorted(jobs, key=lambda job: job.get("_order", 0))
+    pending = iter(ordered)
+    results = {}
+    skipped = []
+    failures = []
+
+    with ThreadPoolExecutor(max_workers=slots) as pool:
+        active = {}
+
+        def submit_next():
+            while True:
+                try:
+                    job = next(pending)
+                except StopIteration:
+                    return
+                reason = budget.reached_reason() if budget else ""
+                if reason:
+                    if budget:
+                        budget.note_skipped(1, reason)
+                    skipped.append({"job": job, "reason": reason})
+                    continue
+                if budget:
+                    budget.note_started(1)
+                future = pool.submit(run_one, job)
+                active[future] = job
+                return
+
+        for _ in range(slots):
+            submit_next()
+        while active:
+            done, _ = wait(list(active.keys()), return_when=FIRST_COMPLETED)
+            for future in done:
+                job = active.pop(future)
+                try:
+                    record = future.result()
+                except Exception as exc:  # noqa: BLE001 - re-raised below
+                    if budget:
+                        budget.finish(job.get("_key"))
+                    failures.append((job, exc))
+                    submit_next()
+                    continue
+                if budget:
+                    budget.finish(job.get("_key"), _record_token_total(record))
+                results[job.get("_key", job.get("_order"))] = record
+                submit_next()
+
+    if failures:
+        raise failures[0][1]
+    records = [results[job.get("_key", job.get("_order"))]
+               for job in ordered if job.get("_key", job.get("_order")) in results]
+    return records, skipped
 
 
 def _parse_iso_epoch(value) -> float | None:
@@ -616,6 +821,8 @@ def collect(client: Client, task_id: str, started: float, timed_out: bool,
 
     status, tokens = client.request("GET", "/api/exploration/tokens?task=%s" % task_id)
     snapshot["token_total"] = (tokens or {}).get("total", {}) if status == 200 else {}
+    if status == 200 and isinstance(tokens, dict) and tokens.get("usage_status"):
+        snapshot["usage_status"] = tokens.get("usage_status")
 
     _, report = client.request("GET", "/api/report?task=%s" % task_id, timeout=60)
     if isinstance(report, str):
@@ -696,7 +903,34 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
                 keep: bool = False, experiment: str = "normal",
                 restart_after: int = 0, suite: str = "",
                 manifest_sha256: str = "", llm_profile_ids=None,
-                selected_provider=None, provider_chain_names=None) -> dict:
+                selected_provider=None, provider_chain_names=None,
+                budget: RunBudget | None = None, budget_key: str = "") -> dict:
+    """Serialize same-backend fixtures; different services can run in slots.
+
+    The lock covers reset, task execution and target-state collection so a
+    concurrent fixture for the same backend cannot reset the target while this
+    one is still using or collecting it. ``prepare_target`` re-enters the same
+    service lock.
+    """
+    with TARGET_LOCKS.lock_for(fixture_service(fixture)):
+        return _run_fixture_locked(
+            client, fixture, tag, timeout_override=timeout_override,
+            keep=keep, experiment=experiment, restart_after=restart_after,
+            suite=suite, manifest_sha256=manifest_sha256,
+            llm_profile_ids=llm_profile_ids, selected_provider=selected_provider,
+            provider_chain_names=provider_chain_names,
+            budget=budget, budget_key=budget_key,
+        )
+
+
+def _run_fixture_locked(client: Client, fixture: dict, tag: str,
+                        timeout_override: int = 0, keep: bool = False,
+                        experiment: str = "normal", restart_after: int = 0,
+                        suite: str = "", manifest_sha256: str = "",
+                        llm_profile_ids=None, selected_provider=None,
+                        provider_chain_names=None,
+                        budget: RunBudget | None = None,
+                        budget_key: str = "") -> dict:
     fixture = dict(fixture)
     token = new_token()
     fixture = load_fixture(fixture["_file"], token)
@@ -729,6 +963,7 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
     resumed = False
     restart_ts = 0.0
     findings_before_restart = 0
+    budget_stop_reason = ""
 
     while True:
         try:
@@ -741,6 +976,18 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
             time.sleep(min(poll, 2))
             continue
         status = str(current.get("status", ""))
+        if budget is not None:
+            budget.observe(budget_key, _task_token_total(current))
+            if status not in ("done", "failed", "paused"):
+                reason = budget.reached_reason()
+                if reason:
+                    budget_stop_reason = reason
+                    status_code = client.control(task_id, "pause")
+                    manual_actions.append(
+                        {"action": "pause", "reason": reason, "status": status_code})
+                    print("[bench] task #%s winding down: %s reached" % (
+                        task_id, reason), flush=True)
+                    break
 
         if (restart_after and not restart["performed"]
                 and time.time() - started >= restart_after
@@ -803,6 +1050,7 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
         snapshot["restart_resumed"] = resumed
     snapshot["manual_interventions"] = len(manual_actions)
     snapshot["manual_actions"] = manual_actions
+    snapshot["budget_stop_reason"] = budget_stop_reason
 
     record = {
         "fixture": fixture,
@@ -821,6 +1069,7 @@ def run_fixture(client: Client, fixture: dict, tag: str, timeout_override: int =
         "llm": llm_record_metadata(selected_provider, provider_chain_names),
         "verdict": verdict,
         "snapshot": snapshot,
+        "budget_stop_reason": budget_stop_reason,
     }
     record["metrics"] = compute_run(record)
 
@@ -964,6 +1213,24 @@ def cmd_list(args) -> int:
 
 
 def cmd_run(args) -> int:
+    try:
+        slots = int(getattr(args, "slots", 1))
+    except (TypeError, ValueError):
+        slots = 1
+    if slots < 1:
+        raise SystemExit("--slots must be >= 1")
+    token_budget = parse_int(getattr(args, "token_budget", 0), 0)
+    if token_budget < 0:
+        raise SystemExit("--token-budget must be >= 0")
+    try:
+        wall_time = float(getattr(args, "wall_time", 0) or 0)
+    except (TypeError, ValueError):
+        wall_time = 0.0
+    if wall_time < 0:
+        raise SystemExit("--wall-time must be >= 0")
+    budget = RunBudget(token_budget=token_budget, wall_time=wall_time,
+                       clock=time.monotonic)
+
     suite, fixtures = choose_fixtures(args)
     try:
         providers = bench_providers.load_providers()
@@ -977,7 +1244,8 @@ def cmd_run(args) -> int:
         candidate_path = FIXTURE_DIR / (restart_fixture_id + ".json")
         if candidate_path.exists():
             fixture_paths.append(str(candidate_path))
-    manifest_config = bench_manifest.config_from_env(repeats=args.repeats)
+    manifest_config = bench_manifest.config_from_env(
+        repeats=args.repeats, slots=slots)
     forced_primary = (getattr(args, "primary_provider", "") or env("BENCH_LLM_PRIMARY_PROVIDER")).strip()
     if providers:
         manifest_config["providers"] = bench_providers.manifest_entries(providers)
@@ -1039,22 +1307,56 @@ def cmd_run(args) -> int:
             print("[bench] resume: %d existing record(s) for tag %s" % (
                 len(existing), suite_tag), flush=True)
 
-    records = []
+    suite_id = str(suite.get("id") or args.suite or "")
+
+    def make_job(item, experiment, repeat, order, restart_after=0):
+        chain_ids, selected_provider, chain_names = next_provider_assignment()
+        return {
+            "_order": order,
+            "_key": "%s:%s:%s:%s" % (experiment, repeat, item["id"], order),
+            "fixture": item,
+            "experiment": experiment,
+            "repeat": repeat,
+            "restart_after": restart_after,
+            "chain_ids": chain_ids,
+            "provider": selected_provider,
+            "chain_names": chain_names,
+        }
+
+    def run_one(job):
+        return run_fixture(
+            client, job["fixture"], suite_tag, timeout_override=args.timeout,
+            keep=args.keep, experiment=job["experiment"],
+            restart_after=job.get("restart_after", 0),
+            suite=suite_id, manifest_sha256=manifest_sha256,
+            llm_profile_ids=job.get("chain_ids"),
+            selected_provider=job.get("provider"),
+            provider_chain_names=job.get("chain_names"),
+            budget=budget, budget_key=job["_key"],
+        )
+
+    jobs = []
+    order = 0
     if not args.only_restart:
         for repeat in range(max(1, args.repeats)):
-            print("\n[bench] === repeat %d/%d ===" % (repeat + 1, max(1, args.repeats)), flush=True)
             for item in fixtures:
-                chain_ids, selected_provider, chain_names = next_provider_assignment()
-                if (str(suite.get("id") or args.suite or ""), item["id"], "normal") in existing:
+                key = (suite_id, item["id"], "normal")
+                if key in existing:
                     print("[bench] resume: skip fixture=%s (already recorded)" % item["id"], flush=True)
                     continue
-                records.append(run_fixture(
-                    client, item, suite_tag, timeout_override=args.timeout,
-                    keep=args.keep, suite=str(suite.get("id") or args.suite or ""),
-                    manifest_sha256=manifest_sha256,
-                    llm_profile_ids=chain_ids, selected_provider=selected_provider,
-                    provider_chain_names=chain_names,
-                ))
+                jobs.append(make_job(item, "normal", repeat + 1, order))
+                order += 1
+
+    print("[bench] scheduling=%d slots=%d token_budget=%s wall_time=%ss" % (
+        len(jobs), slots, token_budget or "unlimited", wall_time or "unlimited"),
+        flush=True)
+    records = []
+    skipped = []
+    if jobs:
+        normal_records, normal_skipped = run_jobs(
+            jobs, run_one, slots=slots, budget=budget)
+        records.extend(normal_records)
+        skipped.extend(normal_skipped)
 
     if (restart_spec or args.restart_fixture) and not args.no_restart:
         fixture_id = args.restart_fixture or restart_spec.get("fixture")
@@ -1065,22 +1367,23 @@ def cmd_run(args) -> int:
             raise SystemExit("restart fixture not found: %s" % fixture_id)
         print("\n[bench] === restart-recovery experiment (%s, after %ss) ===" % (
             fixture_id, after), flush=True)
-        chain_ids, selected_provider, chain_names = next_provider_assignment()
-        if (str(suite.get("id") or args.suite or ""), fixture_id, "restart") in existing:
+        if (suite_id, fixture_id, "restart") in existing:
             print("[bench] resume: skip restart fixture=%s (already recorded)" % fixture_id, flush=True)
             fixture_id = ""
         if not fixture_id:
             pass
         else:
-            records.append(run_fixture(
-                client, {"id": fixture_id, "_file": str(FIXTURE_DIR / (fixture_id + ".json"))},
-                suite_tag, timeout_override=args.timeout, keep=args.keep,
-                experiment="restart", restart_after=after,
-                suite=str(suite.get("id") or args.suite or ""),
-                manifest_sha256=manifest_sha256,
-                llm_profile_ids=chain_ids, selected_provider=selected_provider,
-                provider_chain_names=chain_names,
-            ))
+            restart_job = make_job(
+                {"id": fixture_id, "_file": str(FIXTURE_DIR / (fixture_id + ".json"))},
+                "restart", 1, order, restart_after=after)
+            restart_records, restart_skipped = run_jobs(
+                [restart_job], run_one, slots=1, budget=budget)
+            records.extend(restart_records)
+            skipped.extend(restart_skipped)
+
+    if skipped:
+        print("[bench] budget/wall-time skipped %d job(s) (reason=%s)" % (
+            len(skipped), budget.skip_reason or "budget"), flush=True)
 
     all_records = existing_records + records
     if all_records:
@@ -1149,6 +1452,15 @@ def main() -> int:
     p.add_argument("--timeout", type=int, default=0, help="override fixture timeout (seconds)")
     p.add_argument("--tag", default=env("BENCH_TAG", "manual"))
     p.add_argument("--repeats", type=int, default=1, help="repeat every fixture N times")
+    p.add_argument("--slots", type=int,
+                   default=max(1, parse_int(env("BENCH_CONCURRENCY", "1"), 1)),
+                   help="concurrent task slots (default: BENCH_CONCURRENCY or 1)")
+    p.add_argument("--token-budget", dest="token_budget", type=int,
+                   default=parse_int(env("BENCH_TOKEN_BUDGET", "0"), 0),
+                   help="shared provider-equivalent token budget; 0 = unlimited")
+    p.add_argument("--wall-time", dest="wall_time", type=float,
+                   default=parse_float(env("BENCH_WALL_TIME", "0") or 0, 0.0),
+                   help="shared wall-clock limit in seconds; 0 = unlimited")
     p.add_argument("--keep", action="store_true", help="do not delete tasks afterwards")
     p.add_argument("--no-reset", action="store_true", help="do not reset targets before each fixture")
     p.add_argument("--no-restart", action="store_true", help="skip the restart-recovery experiment")
@@ -1163,7 +1475,7 @@ def main() -> int:
     p.add_argument("--run", required=True)
     p.set_defaults(func=cmd_eval)
 
-    p = sub.add_parser("metrics", help="show the ten metrics for a saved run")
+    p = sub.add_parser("metrics", help="show metrics for a saved run")
     p.add_argument("--run", required=True)
     p.set_defaults(func=cmd_metrics)
 

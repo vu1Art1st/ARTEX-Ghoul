@@ -324,6 +324,31 @@ python3 bench/runner/run.py check
 python3 bench/runner/run.py run --suite blackbox --tag bb-baseline --repeats 3
 ```
 
+## G2.2 并发、预算约束与多阶段里程碑指标
+
+`run.py run` 新增三个可组合的运行约束：
+
+- `--slots N`：用固定大小线程池并发执行任务；同一后端靶场服务（`target.service`）的 reset、任务执行与状态采集通过按服务分组的可重入锁串行执行，避免互相清掉状态，不同服务可并行。
+- `--token-budget N`：共享的 provider-equivalent Token 预算（`input_tokens + output_tokens`）。达到预算后不再启动新任务，在跑任务收到收尾/暂停并结算实际 Token；`0` 表示不限制。
+- `--wall-time SECONDS`：整次 run 的墙钟上限；到时同样停止启动新任务并让在跑任务收尾。`0` 表示不限制。
+
+```bash
+python3 bench/runner/run.py run --suite blackbox --slots 3 \
+  --token-budget 80000000 --wall-time 7200 --tag bb-cand1 --repeats 3
+```
+
+`metrics.py` 保留原有 10 项比较指标与 `compare.py` 输出字段，并在 run 记录/聚合结果中新增诊断指标：
+
+- `milestone_completion_rate`：按 `expected.stages[].weight` 加权的阶段完成率；若 fixture 声明了 `max_score_without_terminal` 而终局 `target_oracle` proof 未通过，得分不超过该上限；
+- `end_to_end_success_rate`：终局目标达成比例（同时要求 verdict 通过且终局 proof 成立）；
+- `cost_per_solved_task`、`cost_per_verified_vuln`：按价格配置计算全量费用（`input - cache_read - cache_write`、`cache_read`、`cache_write`、`output` 分别计价，单位 micros）；单次 run 无 usage 或价格缺失时费用为 `null`、`cost_incomplete=true` 并保留 `cost_source`；聚合时只要有 run 不完整即对整个 run-set 置 `cost_incomplete=true`、`cost_total_micros=null`，已定价部分单列 `cost_priced_subtotal_micros`，`cost_per_*` 为 `null`，不把缺失用量当作 0；
+- `time_to_stage_seconds`：每个阶段从任务开始到达成的时间，聚合结果给出各阶段 `median`/`p95`/`count`；
+- `cache_hit_rate`：provider 报告的 `cache_read / input_tokens`（`input_tokens` 已含缓存读）。
+
+价格配置优先读 `BENCH_PRICE_CONFIG` 指向的 JSON 文件（支持单价格表或 `profiles[]`），否则读 `BENCH_PRICE_INPUT_PER_M`、`BENCH_PRICE_OUTPUT_PER_M`、`BENCH_PRICE_CACHE_READ_PER_M`、`BENCH_PRICE_CACHE_WRITE_PER_M`、`BENCH_PRICE_CURRENCY`、`BENCH_PRICE_TABLE_VERSION`。未配置价格时费用字段为 `null` 且 `cost_incomplete=true`，不会把缺失用量当作 0。运行参数也可用环境变量 `BENCH_CONCURRENCY`、`BENCH_TOKEN_BUDGET`、`BENCH_WALL_TIME` 提供默认值。
+
+`compare.py score` 与 `compare.py compare` 的 Markdown 报告在原有十条指标之后追加「G2.2 诊断指标」段（里程碑完成率、终局成功率、每次成功/每验证漏洞费用、缓存命中率、阶段耗时中位数/P95、费用完整性）；原有十条指标行与 compare JSON 字段保持不变。
+
 ## G0 用量账本合成三轮回放（离线基线）
 
 `runner/usage_baseline.py` 在完全不调用外部模型、不连接数据库的前提下，对同一批非安全合成账本行（或同 schema 的脱敏录制回放）回放 3 轮，输出完成/失败/重试、输入/输出/缓存读/缓存写 Token、墙钟中位数与 P95、无法归因笔数、缺量率、计价估算与不可计价小计，并在报告内附 `tools/report-eval/` 离线测试状态：

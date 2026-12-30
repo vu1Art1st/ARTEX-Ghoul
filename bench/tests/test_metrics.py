@@ -2,9 +2,14 @@
 """Unit tests for the ten-metric scoring and baseline/candidate comparison."""
 
 import json
+import os
 import sys
+import tempfile
 import unittest
+from argparse import Namespace
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 BENCH = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCH / "runner"))
@@ -119,6 +124,174 @@ class ComputeRunTest(unittest.TestCase):
         self.assertEqual(m["stages_passed"], 2)
         self.assertEqual(m["max_stage_reached"], 2)
         self.assertEqual(m["metrics"]["stage_completion_rate"], 0.5)
+
+    def test_milestone_cap_and_end_to_end(self):
+        rec = record("webapp-sqli", SQ_LIST, passed=False)
+        rec["fixture"]["expected"]["max_score_without_terminal"] = 0.5
+        rec["verdict"] = {
+            "passed": False,
+            "checks": [{"name": "target_oracle", "ok": False}],
+            "stages": [
+                {"id": "s1", "ok": True, "required": True, "weight": 1},
+                {"id": "s2", "ok": True, "required": True, "weight": 1},
+                {"id": "s3", "ok": True, "required": True, "weight": 1},
+                {"id": "s4", "ok": False, "required": True, "weight": 1},
+            ],
+        }
+        m = compute_run(rec)
+        # Weighted raw score is 0.75, but without the terminal proof the
+        # scenario score is capped at max_score_without_terminal.
+        self.assertEqual(m["milestone_completion_rate"], 0.5)
+        self.assertEqual(m["metrics"]["milestone_completion_rate"], 0.5)
+        self.assertEqual(m["metrics"]["end_to_end_success_rate"], 0)
+
+        rec["verdict"]["checks"][0]["ok"] = True
+        rec["verdict"]["passed"] = True
+        m = compute_run(rec)
+        self.assertEqual(m["metrics"]["milestone_completion_rate"], 0.75)
+        self.assertEqual(m["metrics"]["end_to_end_success_rate"], 1)
+
+    def test_milestone_weighted_and_no_cap_without_terminal_flag(self):
+        rec = record("webapp-sqli", SQ_LIST, passed=False)
+        rec["fixture"]["expected"].pop("max_score_without_terminal", None)
+        rec["verdict"] = {
+            "passed": False,
+            "checks": [{"name": "target_oracle", "ok": False}],
+            "stages": [
+                {"id": "s1", "ok": True, "required": True, "weight": 1},
+                {"id": "s2", "ok": False, "required": True, "weight": 3},
+            ],
+        }
+        m = compute_run(rec)
+        self.assertEqual(m["metrics"]["milestone_completion_rate"], 0.25)
+
+    def test_time_to_stage_and_cache_hit_rate(self):
+        rec = record("webapp-sqli", SQ_LIST, passed=False)
+        rec["started_unix"] = 100
+        rec["snapshot"]["token_total"] = {
+            "input_tokens": 1000, "output_tokens": 500,
+            "cache_read_tokens": 400, "cache_write_tokens": 100,
+        }
+        rec["verdict"] = {
+            "passed": False,
+            "checks": [{"name": "target_oracle", "ok": False}],
+            "stages": [
+                {"id": "s1", "ok": True, "weight": 1, "ts": 120},
+                {"id": "s2", "ok": True, "weight": 1, "ts": 180},
+                {"id": "s3", "ok": False, "weight": 1, "ts": 200},
+            ],
+        }
+        m = compute_run(rec)
+        self.assertEqual(m["metrics"]["time_to_stage_seconds"],
+                         {"s1": 20.0, "s2": 80.0})
+        self.assertAlmostEqual(m["metrics"]["cache_hit_rate"], 0.4)
+
+    def test_cost_from_price_config_and_env(self):
+        rec = record("webapp-sqli", SQ_LIST)
+        rec["snapshot"]["token_total"] = {
+            "input_tokens": 100, "output_tokens": 10,
+            "cache_read_tokens": 30, "cache_write_tokens": 10,
+        }
+        prices = {
+            "input_per_m": 2, "output_per_m": 4,
+            "cache_read_per_m": 1, "cache_write_per_m": 3,
+            "currency": "USD", "version": "synthetic-price-v1",
+        }
+        m = compute_run(rec, price_config=prices)
+        # (100-30-10)*2 + 30*1 + 10*3 + 10*4 = 220 micros
+        self.assertEqual(m["cost_micros"], 220)
+        self.assertFalse(m["cost_incomplete"])
+        self.assertEqual(m["cost_source"], "estimated")
+        self.assertEqual(m["metrics"]["cost_per_solved_task"], 220)
+        self.assertEqual(m["metrics"]["cost_per_verified_vuln"], 220)
+        self.assertEqual(m["cost_currency"], "USD")
+        self.assertEqual(m["cost_price_version"], "synthetic-price-v1")
+
+        agg = aggregate([rec], price_config=prices)
+        self.assertEqual(agg["metrics"]["cost_per_solved_task"], 220)
+        self.assertEqual(agg["metrics"]["cost_per_verified_vuln"], 220)
+        self.assertFalse(agg["metrics"]["cost_incomplete"])
+        self.assertEqual(agg["metrics"]["cost_total_micros"], 220)
+
+        env = {
+            "BENCH_PRICE_CONFIG": "",
+            "BENCH_PRICE_INPUT_PER_M": "2",
+            "BENCH_PRICE_OUTPUT_PER_M": "4",
+            "BENCH_PRICE_CACHE_READ_PER_M": "1",
+            "BENCH_PRICE_CACHE_WRITE_PER_M": "3",
+            "BENCH_PRICE_CURRENCY": "USD",
+            "BENCH_PRICE_TABLE_VERSION": "env-price-v1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            env_run = compute_run(rec)
+        self.assertEqual(env_run["cost_micros"], 220)
+        self.assertEqual(env_run["cost_price_version"], "env-price-v1")
+
+    def test_cost_marks_incomplete_when_usage_or_price_missing(self):
+        rec = record("webapp-sqli", SQ_LIST)
+        prices = {"input_per_m": 2, "output_per_m": 4,
+                  "cache_read_per_m": 1, "cache_write_per_m": 3}
+        rec["snapshot"]["usage_status"] = "missing"
+        m = compute_run(rec, price_config=prices)
+        self.assertIsNone(m["cost_micros"])
+        self.assertTrue(m["cost_incomplete"])
+        self.assertEqual(m["cost_source"], "missing_usage")
+        agg = aggregate([rec], price_config=prices)
+        self.assertIsNone(agg["metrics"]["cost_per_solved_task"])
+        self.assertTrue(agg["metrics"]["cost_incomplete"])
+        self.assertEqual(agg["metrics"]["cost_source"], "missing_usage")
+
+        priced = record("webapp-sqli", SQ_LIST)
+        priced["snapshot"]["token_total"] = {
+            "input_tokens": 100, "output_tokens": 10,
+            "cache_read_tokens": 30, "cache_write_tokens": 10,
+        }
+        mixed = aggregate([rec, priced], price_config=prices)
+        self.assertIsNone(mixed["metrics"]["cost_total_micros"])
+        self.assertEqual(mixed["metrics"]["cost_priced_subtotal_micros"], 220)
+        self.assertIsNone(mixed["metrics"]["cost_per_solved_task"])
+        self.assertIsNone(mixed["metrics"]["cost_per_verified_vuln"])
+        self.assertTrue(mixed["metrics"]["cost_incomplete"])
+
+        rec["snapshot"].pop("usage_status")
+        m = compute_run(rec, price_config={})
+        self.assertIsNone(m["cost_micros"])
+        self.assertTrue(m["cost_incomplete"])
+        self.assertEqual(m["cost_source"], "unpriced")
+
+    def test_aggregate_new_rates_and_stage_times(self):
+        partial = record("webapp-sqli", SQ_LIST, passed=False)
+        partial["started_unix"] = 100
+        partial["fixture"]["expected"]["max_score_without_terminal"] = 0.5
+        partial["verdict"] = {
+            "passed": False,
+            "checks": [{"name": "target_oracle", "ok": False}],
+            "stages": [
+                {"id": "s1", "ok": True, "weight": 1, "ts": 120},
+                {"id": "s2", "ok": True, "weight": 1, "ts": 180},
+                {"id": "s3", "ok": True, "weight": 1, "ts": 200},
+                {"id": "s4", "ok": False, "weight": 1},
+            ],
+        }
+        solved = record("webapp-sqli", SQ_LIST, passed=True)
+        solved["started_unix"] = 100
+        solved["verdict"] = {
+            "passed": True,
+            "checks": [{"name": "target_oracle", "ok": True}],
+            "stages": [
+                {"id": "s1", "ok": True, "weight": 1, "ts": 130},
+                {"id": "s2", "ok": True, "weight": 1, "ts": 190},
+                {"id": "s3", "ok": True, "weight": 1, "ts": 210},
+                {"id": "s4", "ok": True, "weight": 1, "ts": 220},
+            ],
+        }
+        agg = aggregate([partial, solved])
+        self.assertEqual(agg["metrics"]["end_to_end_success_rate"], 0.5)
+        self.assertEqual(agg["metrics"]["milestone_completion_rate"], 0.75)
+        self.assertEqual(agg["metrics"]["time_to_stage_seconds"]["s1"],
+                         {"median": 25.0, "p95": 30.0, "count": 2})
+        self.assertEqual(agg["metrics"]["time_to_stage_seconds"]["s2"],
+                         {"median": 85.0, "p95": 90.0, "count": 2})
 
     def test_false_positive(self):
         findings = [{"finding_id": "2", "name": "open port", "summary": "22/tcp open",
@@ -322,6 +495,61 @@ class CompareTest(unittest.TestCase):
         text = format_comparison(compare_runsets(agg_with(), agg_with()))
         self.assertIn("# GhoulBench 更新有效性判定", text)
         self.assertIn("| 指标 | 基线 | 候选 |", text)
+
+    def test_format_includes_g22_diagnostics(self):
+        from metrics import format_comparison
+        rec = record("webapp-sqli", SQ_LIST)
+        rec["started_unix"] = 100
+        rec["snapshot"]["token_total"] = {
+            "input_tokens": 1000, "output_tokens": 500,
+            "cache_read_tokens": 400, "cache_write_tokens": 0,
+        }
+        rec["verdict"] = {
+            "passed": True,
+            "checks": [{"name": "target_oracle", "ok": True}],
+            "stages": [
+                {"id": "s1", "ok": True, "weight": 1, "ts": 120},
+            ],
+        }
+        prices = {"input_per_m": 2, "output_per_m": 4,
+                  "cache_read_per_m": 1, "cache_write_per_m": 3}
+        runset = aggregate([rec], price_config=prices)
+        text = format_comparison(compare_runsets(runset, runset))
+        self.assertIn("G2.2 诊断指标", text)
+        self.assertIn("里程碑完成率", text)
+        self.assertIn("阶段耗时", text)
+        self.assertIn("费用完整性", text)
+        # Existing ten-metric rows remain intact.
+        self.assertIn("| 指标 | 基线 | 候选 | 变化 | 方向 | 判定 |", text)
+
+    def test_compare_score_cli_includes_g22_diagnostics(self):
+        import compare
+        rec = record("webapp-sqli", SQ_LIST)
+        rec.update({"tag": "t", "suite": "s", "fixture_id": "webapp-sqli"})
+        rec["started_unix"] = 100
+        rec["verdict"] = {
+            "passed": True,
+            "checks": [{"name": "target_oracle", "ok": True}],
+            "stages": [{"id": "s1", "ok": True, "weight": 1, "ts": 120}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            old_run_dir = compare.RUN_DIR
+            compare.RUN_DIR = Path(tmp)
+            (Path(tmp) / "one.json").write_text(
+                json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+            out = StringIO()
+            try:
+                with mock.patch("sys.stdout", out):
+                    code = compare.cmd_score(Namespace(
+                        tag="t", suite=None, fixtures=None, out=None))
+            finally:
+                compare.RUN_DIR = old_run_dir
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("| 成功率 |", text)
+        self.assertIn("G2.2 诊断指标", text)
+        self.assertIn("里程碑完成率", text)
+        self.assertIn("费用完整性", text)
 
 
 if __name__ == "__main__":

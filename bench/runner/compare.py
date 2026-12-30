@@ -20,7 +20,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from metrics import aggregate, compare_runsets, format_comparison  # noqa: E402
+from metrics import (  # noqa: E402
+    aggregate, compare_runsets, format_comparison, format_stage_times)
 import manifest as bench_manifest  # noqa: E402
 
 BENCH_DIR = Path(__file__).resolve().parents[1]
@@ -117,9 +118,25 @@ def cmd_score(args) -> int:
     md.append("")
     md.append("| 指标 | 值 |")
     md.append("| --- | ---: |")
-    from metrics import METRIC_SPECS, format_value
+    from metrics import DIAGNOSTIC_METRIC_SPECS, METRIC_SPECS, format_value
     for key, label, _, _, _, _ in METRIC_SPECS:
         md.append("| %s | %s |" % (label, format_value(key, agg["metrics"].get(key))))
+    md.append("")
+    md.append("G2.2 诊断指标（不进入原十条主指标判定）：")
+    md.append("")
+    md.append("| 指标 | 值 |")
+    md.append("| --- | ---: |")
+    for key, label, _ in DIAGNOSTIC_METRIC_SPECS:
+        md.append("| %s | %s |" % (
+            label, format_value(key, agg["metrics"].get(key))))
+    md.append("")
+    md.append("- 阶段耗时：%s" % format_stage_times(
+        agg["metrics"].get("time_to_stage_seconds")))
+    md.append("- 费用完整性：incomplete=%s source=%s subtotal=%s" % (
+        agg["metrics"].get("cost_incomplete"),
+        agg["metrics"].get("cost_source"),
+        format_value("cost_per_solved_task",
+                     agg["metrics"].get("cost_priced_subtotal_micros"))))
     if agg["metrics"].get("findings_total"):
         md.append("")
         md.append("额外发现诊断：")

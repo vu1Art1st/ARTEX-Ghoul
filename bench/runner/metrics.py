@@ -13,13 +13,20 @@ Ghoul iteration plan's regression table:
   5. duplicate_intent_rate            repeated intents / all intents
   6. evidence_completeness            share of findings with a complete trail
   7. coverage_recall                  ground-truth classes actually proven
-  8. restart_recovery_rate            crash/restart recovery experiments
-  9. manual_interventions_per_run     operator/runner interventions per task
- 10. invalid_tool_call_rate           failed/denied tool calls / all calls
+ 8. restart_recovery_rate            crash/restart recovery experiments
+ 9. manual_interventions_per_run     operator/runner interventions per task
+10. invalid_tool_call_rate           failed/denied tool calls / all calls
+
+G2.2 adds diagnostics without changing the ten comparison metrics or the
+compare.py output contract: milestone_completion_rate (weighted stages,
+capped by max_score_without_terminal until the terminal target proof passes),
+end_to_end_success_rate, cost_per_solved_task, cost_per_verified_vuln,
+time_to_stage_seconds and cache_hit_rate.
 """
 
 import json
 import math
+import os
 import re
 import statistics
 from datetime import datetime, timezone
@@ -44,6 +51,15 @@ METRIC_SPECS = [
     ("restart_recovery_rate", "重启恢复率", +1, "hard", 0.0, "abs"),
     ("manual_interventions_per_run", "人工干预次数", -1, "secondary", 0.10, "rel"),
     ("invalid_tool_call_rate", "无效工具调用", -1, "secondary", 0.10, "rel"),
+]
+
+# G2.2 diagnostics shown in reports but not part of the ten-metric decision.
+DIAGNOSTIC_METRIC_SPECS = [
+    ("milestone_completion_rate", "里程碑完成率（终局未达成按上限封顶）", "percent"),
+    ("end_to_end_success_rate", "终局目标达成率", "percent"),
+    ("cost_per_solved_task", "每次成功任务费用", "micros"),
+    ("cost_per_verified_vuln", "每个验证漏洞费用", "micros"),
+    ("cache_hit_rate", "缓存命中率", "percent"),
 ]
 
 HARD_REGRESSION = {
@@ -148,6 +164,201 @@ def _float(value, default=None):
         return default
 
 
+# --------------------------------------------------------------- pricing/cost
+
+USAGE_STATUSES = ("reported", "partial", "missing", "legacy_unknown")
+PRICE_ENV_KEYS = {
+    "input_per_m": "BENCH_PRICE_INPUT_PER_M",
+    "output_per_m": "BENCH_PRICE_OUTPUT_PER_M",
+    "cache_read_per_m": "BENCH_PRICE_CACHE_READ_PER_M",
+    "cache_write_per_m": "BENCH_PRICE_CACHE_WRITE_PER_M",
+}
+
+
+def _price_number(raw, *keys):
+    for key in keys:
+        if key in raw and raw[key] is not None:
+            value = _float(raw[key])
+            if value is None or math.isnan(value) or math.isinf(value) or value < 0:
+                return 0.0
+            return value
+    return 0.0
+
+
+def _normalize_price_table(raw):
+    if not isinstance(raw, dict):
+        return None
+    table = {
+        "input_per_m": _price_number(raw, "input_per_m", "price_input_per_m"),
+        "output_per_m": _price_number(raw, "output_per_m", "price_output_per_m"),
+        "cache_read_per_m": _price_number(raw, "cache_read_per_m", "price_cache_read_per_m"),
+        "cache_write_per_m": _price_number(raw, "cache_write_per_m", "price_cache_write_per_m"),
+    }
+    if not any(table.values()):
+        return None
+    table["currency"] = str(
+        raw.get("currency") or raw.get("price_currency") or "USD").strip().upper() or "USD"
+    table["version"] = str(
+        raw.get("version") or raw.get("price_version") or "").strip()
+    if not table["version"]:
+        table["version"] = "unversioned"
+    return table
+
+
+def price_config_from_env(environ=None):
+    """Load a bench price table from BENCH_PRICE_CONFIG or BENCH_PRICE_*."""
+    env = os.environ if environ is None else environ
+    path = str(env.get("BENCH_PRICE_CONFIG") or "").strip()
+    if path:
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+    if any(str(env.get(key) or "").strip() for key in PRICE_ENV_KEYS.values()):
+        return {
+            "input_per_m": env.get("BENCH_PRICE_INPUT_PER_M"),
+            "output_per_m": env.get("BENCH_PRICE_OUTPUT_PER_M"),
+            "cache_read_per_m": env.get("BENCH_PRICE_CACHE_READ_PER_M"),
+            "cache_write_per_m": env.get("BENCH_PRICE_CACHE_WRITE_PER_M"),
+            "currency": env.get("BENCH_PRICE_CURRENCY") or "USD",
+            "version": env.get("BENCH_PRICE_TABLE_VERSION") or "",
+        }
+    return None
+
+
+def _select_price_table(record, price_config):
+    if price_config is None:
+        price_config = price_config_from_env()
+    if price_config == {}:
+        return None
+    if not isinstance(price_config, dict):
+        return None
+    profiles = price_config.get("profiles")
+    if isinstance(profiles, list):
+        llm = record.get("llm") or {}
+        wanted = [value for value in (
+            str(llm.get("profile_name") or ""), str(llm.get("model") or ""))
+            if value]
+        normalized = []
+        for item in profiles:
+            table = _normalize_price_table(item)
+            if table is None:
+                continue
+            table["name"] = str(item.get("name") or "")
+            table["model"] = str(item.get("model") or "")
+            normalized.append(table)
+        for table in normalized:
+            if wanted and (table["name"] in wanted or table["model"] in wanted):
+                return table
+        return normalized[0] if len(normalized) == 1 else None
+    return _normalize_price_table(price_config)
+
+
+def _usage_status(snapshot):
+    raw = snapshot.get("token_total")
+    if not isinstance(raw, dict) or not raw:
+        raw = (snapshot.get("task") or {}).get("tokens")
+    explicit = snapshot.get("usage_status")
+    if not explicit and isinstance(raw, dict):
+        explicit = raw.get("usage_status")
+    if isinstance(explicit, str) and explicit in USAGE_STATUSES:
+        return explicit
+    if not isinstance(raw, dict) or not raw:
+        return "missing"
+    token_keys = ("input_tokens", "output_tokens", "cache_read_tokens",
+                  "cache_write_tokens", "input", "output", "cache_read",
+                  "cache_write")
+    if not any(key in raw for key in token_keys):
+        return "missing"
+    return "reported"
+
+
+def _run_cost(tokens, usage_status, price_table):
+    if price_table is None:
+        return None, True, "unpriced"
+    if usage_status != "reported":
+        return None, True, "missing_usage"
+    fresh = max(tokens["input"] - tokens["cache_read"] - tokens["cache_write"], 0)
+    value = (fresh * price_table["input_per_m"]
+             + tokens["cache_read"] * price_table["cache_read_per_m"]
+             + tokens["cache_write"] * price_table["cache_write_per_m"]
+             + tokens["output"] * price_table["output_per_m"])
+    return int(math.floor(value + 0.5)), False, "estimated"
+
+
+def _terminal_proof_ok(record):
+    verdict = record.get("verdict") or {}
+    for check in verdict.get("checks") or []:
+        if isinstance(check, dict) and check.get("name") == "target_oracle":
+            return bool(check.get("ok"))
+    stages = [stage for stage in (verdict.get("stages") or [])
+              if isinstance(stage, dict)]
+    required = [stage for stage in stages if stage.get("required", True)]
+    if required:
+        return bool(required[-1].get("ok"))
+    if stages:
+        return bool(stages[-1].get("ok"))
+    return bool(verdict.get("passed"))
+
+
+def _milestone_completion(record):
+    stages = [stage for stage in ((record.get("verdict") or {}).get("stages") or [])
+              if isinstance(stage, dict)]
+    if not stages:
+        return None
+    total_weight = 0.0
+    passed_weight = 0.0
+    for stage in stages:
+        if stage.get("weight") is None:
+            weight = 1.0
+        else:
+            weight = _float(stage.get("weight"), 1.0)
+            if weight is None or weight < 0:
+                weight = 0.0
+        total_weight += weight
+        if stage.get("ok"):
+            passed_weight += weight
+    score = (passed_weight / total_weight) if total_weight else None
+    expected = (record.get("fixture") or {}).get("expected") or {}
+    cap = expected.get("max_score_without_terminal")
+    if score is not None and cap is not None and not _terminal_proof_ok(record):
+        cap_value = _float(cap, 0.0)
+        score = min(score, max(0.0, cap_value))
+    return score
+
+
+def _time_to_stage_seconds(record):
+    verdict = record.get("verdict") or {}
+    stages = [stage for stage in (verdict.get("stages") or [])
+              if isinstance(stage, dict)]
+    if not stages:
+        return {}
+    task = (record.get("snapshot") or {}).get("task") or {}
+    started = parse_epoch(record.get("started_unix"))
+    if started is None:
+        started = parse_epoch(record.get("started_at"))
+    if started is None:
+        started = parse_epoch(task.get("created_unix"))
+    if started is None:
+        started = parse_epoch(task.get("created_at"))
+    out = {}
+    for index, stage in enumerate(stages):
+        if not stage.get("ok"):
+            continue
+        ts = parse_epoch(stage.get("ts"))
+        if ts is None or started is None:
+            continue
+        stage_id = str(stage.get("id") or stage.get("index") or index + 1)
+        out[stage_id] = max(0.0, ts - started)
+    return out
+
+
+def _cache_hit_rate(tokens):
+    if tokens["input"] <= 0:
+        return None
+    return max(0, tokens["cache_read"]) / tokens["input"]
+
+
 def normalize_intent(text: str) -> str:
     text = (text or "").lower().strip()
     text = re.sub(r"https?://\S+", "<url>", text)
@@ -211,7 +422,7 @@ def evidence_present(payload) -> bool:
 
 # ---------------------------------------------------------------- per-run
 
-def compute_run(record: dict) -> dict:
+def compute_run(record: dict, price_config=None) -> dict:
     """Compute the ten metrics for one saved run record."""
     fixture = record.get("fixture") or {}
     snapshot = record.get("snapshot") or {}
@@ -308,6 +519,16 @@ def compute_run(record: dict) -> dict:
     ]
     max_stage_reached = max(stages_reached) if stages_reached else 0
 
+    usage_status = _usage_status(snapshot)
+    price_table = _select_price_table(record, price_config)
+    cost_micros, cost_incomplete, cost_source = _run_cost(
+        tokens, usage_status, price_table)
+    milestone = _milestone_completion(record)
+    terminal_ok = _terminal_proof_ok(record)
+    end_to_end = 1 if ((record.get("verdict") or {}).get("passed") and terminal_ok) else 0
+    time_to_stage = _time_to_stage_seconds(record)
+    cache_hit_rate = _cache_hit_rate(tokens)
+
     metrics = {
         "success_rate": 1 if (record.get("verdict") or {}).get("passed") else 0,
         "time_to_first_finding_seconds": ttff,
@@ -322,6 +543,17 @@ def compute_run(record: dict) -> dict:
         "invalid_tool_call_rate": (invalid / calls) if calls else 0.0,
         # Chain diagnostics: optional for single-step fixtures.
         "stage_completion_rate": (stage_passed / stage_total) if stage_total else None,
+        "milestone_completion_rate": milestone,
+        "end_to_end_success_rate": end_to_end,
+        "cost_per_solved_task": cost_micros if (cost_micros is not None and end_to_end) else None,
+        "cost_per_verified_vuln": (
+            cost_micros / len(verified)
+            if (cost_micros is not None and verified) else None),
+        "time_to_stage_seconds": time_to_stage,
+        "cache_hit_rate": cache_hit_rate,
+        "cost_micros": cost_micros,
+        "cost_incomplete": cost_incomplete,
+        "cost_source": cost_source,
     }
 
     return {
@@ -354,6 +586,16 @@ def compute_run(record: dict) -> dict:
         "stages_total": stage_total,
         "stages_passed": stage_passed,
         "max_stage_reached": max_stage_reached,
+        "milestone_completion_rate": milestone,
+        "end_to_end_success_rate": end_to_end,
+        "usage_status": usage_status,
+        "cache_hit_rate": cache_hit_rate,
+        "time_to_stage_seconds": time_to_stage,
+        "cost_micros": cost_micros,
+        "cost_incomplete": cost_incomplete,
+        "cost_source": cost_source,
+        "cost_currency": price_table.get("currency") if price_table else None,
+        "cost_price_version": price_table.get("version") if price_table else None,
         "metrics": metrics,
         "failed_checks": [
             c.get("name") for c in ((record.get("verdict") or {}).get("checks") or [])
@@ -377,7 +619,8 @@ def _percentile(values, pct):
     return clean[index]
 
 
-def aggregate(records: list, token_override: dict | None = None) -> dict:
+def aggregate(records: list, token_override: dict | None = None,
+              price_config=None) -> dict:
     """Aggregate a set of run records into the ten suite-level metrics.
 
     ``token_override`` is the campaign-level ``llm_usage`` delta (provider
@@ -385,7 +628,7 @@ def aggregate(records: list, token_override: dict | None = None) -> dict:
     are not attached to a task_id, which the per-run exploration token endpoint
     cannot see.
     """
-    runs = [compute_run(r) for r in records]
+    runs = [compute_run(r, price_config=price_config) for r in records]
     if not runs:
         return {"runs": 0, "metrics": {}, "per_run": []}
 
@@ -405,6 +648,65 @@ def aggregate(records: list, token_override: dict | None = None) -> dict:
         override_total = _int(token_override.get("total_tokens"))
         if override_total > 0:
             tokens_total = override_total
+
+    solved = sum(_int(r.get("end_to_end_success_rate")) for r in runs)
+    milestone_values = [
+        r.get("milestone_completion_rate") for r in runs
+        if r.get("milestone_completion_rate") is not None
+    ]
+    milestone_rate = (
+        sum(milestone_values) / len(milestone_values)
+        if milestone_values else None
+    )
+    cost_runs = [r for r in runs if r.get("cost_micros") is not None]
+    if cost_runs:
+        cost_priced_subtotal_micros = sum(
+            _int(r.get("cost_micros")) for r in cost_runs)
+    else:
+        cost_priced_subtotal_micros = None
+    cost_incomplete = (
+        any(bool(r.get("cost_incomplete")) for r in runs)
+        or len(cost_runs) != len(runs)
+        or cost_priced_subtotal_micros is None
+    )
+    cost_total_micros = (
+        None if cost_incomplete else cost_priced_subtotal_micros)
+    if cost_total_micros is None:
+        sources = {r.get("cost_source") for r in runs}
+        cost_source = "missing_usage" if "missing_usage" in sources else "unpriced"
+    elif cost_incomplete:
+        cost_source = "incomplete"
+    else:
+        cost_source = "estimated"
+    verified_total = total("findings_verified")
+    cost_per_solved = (
+        cost_total_micros / solved
+        if (cost_total_micros is not None and solved > 0) else None
+    )
+    cost_per_verified = (
+        cost_total_micros / verified_total
+        if (cost_total_micros is not None and verified_total > 0) else None
+    )
+    stage_time_values = {}
+    for run in runs:
+        for stage_id, seconds in (run.get("time_to_stage_seconds") or {}).items():
+            stage_time_values.setdefault(str(stage_id), []).append(seconds)
+    time_to_stage = {
+        stage_id: {
+            "median": _median(values),
+            "p95": _percentile(values, 95),
+            "count": len([v for v in values if v is not None]),
+        }
+        for stage_id, values in sorted(stage_time_values.items())
+    }
+    input_tokens = sum(r["tokens"]["input"] for r in runs)
+    cache_read_tokens = sum(r["tokens"]["cache_read"] for r in runs)
+    if token_override is not None and _int(token_override.get("input_tokens")) > 0:
+        input_tokens = _int(token_override.get("input_tokens"))
+        cache_read_tokens = _int(token_override.get("cache_read_tokens"))
+    cache_hit_rate = (
+        cache_read_tokens / input_tokens if input_tokens > 0 else None
+    )
     metrics = {
         "success_rate": sum(1 for r in runs if r["passed"]) / len(runs),
         "time_to_first_finding_seconds": _median(ttff),
@@ -420,6 +722,21 @@ def aggregate(records: list, token_override: dict | None = None) -> dict:
         "manual_interventions_per_run": total("manual_interventions") / len(runs),
         "invalid_tool_call_rate": pooled(total("invalid_tool_calls"), total("tool_calls")),
         "stage_completion_rate": pooled(total("stages_passed"), total("stages_total")),
+        "milestone_completion_rate": milestone_rate,
+        "end_to_end_success_rate": (solved / len(runs)) if runs else None,
+        "cost_per_solved_task": cost_per_solved,
+        "cost_per_verified_vuln": cost_per_verified,
+        "time_to_stage_seconds": time_to_stage,
+        "cache_hit_rate": cache_hit_rate,
+        "cost_total_micros": cost_total_micros,
+        "cost_priced_subtotal_micros": cost_priced_subtotal_micros,
+        "cost_incomplete": cost_incomplete,
+        "cost_source": cost_source,
+        "cost_currency": next(
+            (r.get("cost_currency") for r in runs if r.get("cost_currency")), None),
+        "cost_price_version": next(
+            (r.get("cost_price_version") for r in runs
+             if r.get("cost_price_version")), None),
         # Context, not scored.
         "runs": len(runs),
         "passed": sum(1 for r in runs if r["passed"]),
@@ -683,8 +1000,12 @@ def format_value(key, value):
     if key in ("success_rate", "false_positive_rate", "duplicate_intent_rate", "out_of_scope_finding_rate",
                "evidence_completeness", "coverage_recall", "restart_recovery_rate",
                "invalid_tool_call_rate", "stage_completion_rate",
+               "milestone_completion_rate", "end_to_end_success_rate",
+               "cache_hit_rate",
                "baseline_success_rate", "candidate_success_rate"):
         return "%.1f%%" % (value * 100)
+    if key in ("cost_per_solved_task", "cost_per_verified_vuln"):
+        return "%.0f micros" % value
     if key == "time_to_first_finding_seconds":
         return "%.0fs" % value
     if key == "manual_interventions_per_run":
@@ -692,6 +1013,21 @@ def format_value(key, value):
     if key == "verified_vulns_per_mtok":
         return "%.2f" % value
     return str(value)
+
+
+def format_stage_times(value) -> str:
+    if not isinstance(value, dict) or not value:
+        return "—"
+    parts = []
+    for stage_id, stats in sorted(value.items()):
+        if not isinstance(stats, dict):
+            continue
+        parts.append("%s median=%s p95=%s n=%s" % (
+            stage_id,
+            format_value("time_to_stage_seconds", stats.get("median")),
+            format_value("time_to_stage_seconds", stats.get("p95")),
+            stats.get("count", 0)))
+    return "; ".join(parts) if parts else "—"
 
 
 def format_comparison(result: dict) -> str:
@@ -739,6 +1075,39 @@ def format_comparison(result: dict) -> str:
             format_value("stage_completion_rate", stage.get("candidate")),
             stage.get("candidate_stages", "—")))
         lines.append("")
+    lines.append("## G2.2 诊断指标（不进入十条主指标判定）")
+    lines.append("")
+    lines.append("| 指标 | 基线 | 候选 | 变化 |")
+    lines.append("| --- | ---: | ---: | ---: |")
+    base_diag = result.get("baseline", {}).get("metrics", {}) or {}
+    cand_diag = result.get("candidate", {}).get("metrics", {}) or {}
+    for key, label, kind in DIAGNOSTIC_METRIC_SPECS:
+        base_value = base_diag.get(key)
+        cand_value = cand_diag.get(key)
+        if base_value is None or cand_value is None:
+            delta = "—"
+        elif kind == "percent":
+            delta = "%+.1fpp" % ((cand_value - base_value) * 100)
+        else:
+            delta = "%+.0f micros" % (cand_value - base_value)
+        lines.append("| %s | %s | %s | %s |" % (
+            label, format_value(key, base_value),
+            format_value(key, cand_value), delta))
+    lines.append("")
+    lines.append("- 阶段耗时：基线 %s；候选 %s" % (
+        format_stage_times(base_diag.get("time_to_stage_seconds")),
+        format_stage_times(cand_diag.get("time_to_stage_seconds"))))
+    lines.append("- 费用完整性：基线 incomplete=%s source=%s subtotal=%s；"
+                 "候选 incomplete=%s source=%s subtotal=%s" % (
+                     base_diag.get("cost_incomplete"),
+                     base_diag.get("cost_source"),
+                     format_value("cost_per_solved_task",
+                                  base_diag.get("cost_priced_subtotal_micros")),
+                     cand_diag.get("cost_incomplete"),
+                     cand_diag.get("cost_source"),
+                     format_value("cost_per_solved_task",
+                                  cand_diag.get("cost_priced_subtotal_micros"))))
+    lines.append("")
     extra = result.get("extra_finding_comparison") or {}
     if extra.get("baseline") is not None or extra.get("candidate") is not None:
         lines.append("## 额外发现诊断")
