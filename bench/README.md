@@ -316,6 +316,17 @@ python3 bench/runner/delivery_probe.py --input /tmp/synthetic-bundle.json --out 
 
 `--demo` 内置 5 个要求的合成场景（DB 不可读、可读无目录、索引截断、尾部完整、早期摘要压缩后丢失）与同一内容 5 次重复场景。请把 `presented` 仅当作送达指标，不要当作模型已用对或任务成功率。
 
+## G1.6 来源版本保真与归档前后对账（离线合成）
+
+`runner/source_fidelity.py` 是只读测试观察器：按 `source_id + version + field_path + content_sha256` 建立来源清单，关联原文、派生摘要（记录 `derived_from` 的引用版本）与覆盖成员（`covers` / digest 成员 ID），并对照 `norma/transcript` 的边界视图、冷图折叠摘要与交接快照语义，对短/中/长三档合成历史快照输出归档前（`before_archive`）/后（`after_archive`）的首次、累计、最终送达率、重复 Token（`duplicate_cached_tokens` / `duplicate_uncached_tokens`）、重复字节数与回读次数。
+
+有效送达只认当前版本原文，或引用了当前版本且保留全部条件（platform/version 等）的未过期摘要；派生自旧版本 `A v1` 的摘要不能冒充当前 `A v2`，断开的引用与缺条件摘要不会提高送达率。未提供分词器时 Token 为本地 `chars_div_4_local_estimate` 并始终单列 UTF-8 字节数。脚本不连数据库、不调用模型、不改写输入材料，报告不写原始正文：
+
+```bash
+python3 bench/runner/source_fidelity.py --demo
+python3 bench/runner/source_fidelity.py --input /tmp/source-bundle.json --out /tmp/source-report.json
+```
+
 ## 设计边界
 
 - **原生运行意味着工具在宿主机执行**：Agent 的 bash/浏览器以当前用户身份运行，和原生部署一致。跑 bench 的机器应视为测试机，不要放生产凭据。

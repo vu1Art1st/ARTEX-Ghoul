@@ -288,6 +288,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			metrics.CacheWriteTokens = usage.CacheWriteTokens
 			metrics.UncachedInputTokens = UncachedInputTokens(usage)
 			r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, metrics, usage, int(time.Since(start).Milliseconds()), status)
+			r.reportComponentCost(ctx, worker, role, logicalCallID, attemptNo, usage)
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
 				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
@@ -371,6 +372,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	metrics.CacheWriteTokens = usage.CacheWriteTokens
 	metrics.UncachedInputTokens = UncachedInputTokens(usage)
 	r.recordUsage(ctx, taskID, expID, worker, role, logicalCallID, attemptNo, metrics, usage, int(time.Since(start).Milliseconds()), status)
+	r.reportComponentCost(ctx, worker, role, logicalCallID, attemptNo, usage)
 	if recordBodies {
 		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
