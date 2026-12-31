@@ -498,6 +498,13 @@ func factStructuredPayloadFields(m map[string]any, p map[string]any) {
 			m[ReconAssessmentField] = v
 		}
 	}
+	if OrgBoundedBranchEnabled() {
+		for _, key := range []string{"noise_policy", "digest_only", "trace_ref"} {
+			if v, ok := p[key]; ok && v != nil {
+				m[key] = v
+			}
+		}
+	}
 }
 
 func factEvidenceRefInt(v any) (int64, bool) {

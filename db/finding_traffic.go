@@ -331,6 +331,9 @@ type RecordFindingInput struct {
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given (Ported from BaaRai/ARTEX@95c5cea)
 	EvidenceGrade                                        string
 	AssetIDs                                             []int64
+	// G4.2 bounded branch digest metadata (optional; empty = legacy payload).
+	NoisePolicy string
+	TraceRef    map[string]any
 }
 
 type RecordedFinding struct {
@@ -412,7 +415,14 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, err
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
+	payloadMap := map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}}
+	if in.NoisePolicy != "" {
+		payloadMap["noise_policy"] = in.NoisePolicy
+	}
+	if len(in.TraceRef) > 0 {
+		payloadMap["trace_ref"] = in.TraceRef
+	}
+	payload, _ := json.Marshal(payloadMap)
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
 VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {

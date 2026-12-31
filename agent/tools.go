@@ -54,6 +54,26 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 				m["budget"] = b
 			}
 		}
+		// G4.2：分支意图元数据随意图透出（仅开关开启时展示）。
+		if OrgBoundedBranchEnabled() {
+			if meta, ok := branchMetaFromMap(p); ok {
+				if meta.BranchOf > 0 {
+					m["branch_of"] = meta.BranchOf
+				}
+				if meta.DivergenceAxis != "" {
+					m["divergence_axis"] = meta.DivergenceAxis
+				}
+				if meta.BudgetCapTokens > 0 {
+					m["budget_cap_tokens"] = meta.BudgetCapTokens
+				}
+				if meta.MaxDurationS > 0 {
+					m["max_duration_s"] = meta.MaxDurationS
+				}
+				if meta.NoisePolicy != "" {
+					m["noise_policy"] = meta.NoisePolicy
+				}
+			}
+		}
 		out = append(out, m)
 	}
 	return out
@@ -552,6 +572,15 @@ func (t *ToolSet) graphOverviewDataFiltered(assetFilter int64) map[string]any {
 		m := map[string]any{"id": n.ID, "summary": fp["summary"]}
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本漏洞由哪个意图产生
+		}
+		// G4.2：分支 finding 只展示结论摘要与 trace 引用（原始细节按需回查）。
+		if OrgBoundedBranchEnabled() {
+			if v, ok := fp["noise_policy"]; ok && v != nil {
+				m["noise_policy"] = v
+			}
+			if v, ok := fp["trace_ref"]; ok && v != nil {
+				m["trace_ref"] = v
+			}
 		}
 		findingList = append(findingList, m)
 	}
@@ -1209,6 +1238,12 @@ type intentItem struct {
 	ChainTags []string          `json:"chain_tags"`
 	// G4.1：内置意图模板名（仅 ORG_SCOUT_ROUTING 开启时生效；空=普通意图）。
 	Template string `json:"template,omitempty"`
+	// G4.2：有界分支元数据（仅 ORG_BOUNDED_BRANCH 开启时生效）。
+	BranchOf        int64  `json:"branch_of,omitempty"`
+	DivergenceAxis  string `json:"divergence_axis,omitempty"`
+	BudgetCapTokens int64  `json:"budget_cap_tokens,omitempty"`
+	MaxDurationS    int64  `json:"max_duration_s,omitempty"`
+	NoisePolicy     string `json:"noise_policy,omitempty"`
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B1 审核闸门）：
 	// 送审时的建议执行器（写 payload.pending_executor，批准转正）。直投 add_intent 不使用。
 	TargetExecutor string `json:"target_executor,omitempty"`
@@ -1292,6 +1327,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if err := applyIntentTemplateToPayload(payload, it.Template); err != nil {
 		return 0, err
 	}
+	if err := t.applyBoundedBranchPayload(payload, it); err != nil {
+		return 0, err
+	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
 		return 0, err
@@ -1327,6 +1365,16 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"type": "string", "enum": []string{IntentTemplateReconAssess},
 			"description": "可选：内置意图模板。template=recon_assess 创建短预算只读侦察意图（硬上限 40 次工具调用/15 分钟，只读探测与文档读取，完成时写回 recon_assessment Fact）；不传为普通意图。",
 		}
+	}
+	if OrgBoundedBranchEnabled() {
+		for k, v := range boundedBranchSchemaProps() {
+			props[k] = v
+		}
+		batchFields := "summary/asset_ids/parent_ids/priority/branch_of/divergence_axis/budget_cap_tokens/max_duration_s/noise_policy"
+		if OrgScoutRoutingEnabled() {
+			batchFields += "/template"
+		}
+		props["intents"] = map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（" + batchFields + "）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}}
 	}
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向，不是固定类型——用 summary 一句话自由描述要探索/验证/利用什么。\n"+
 		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。",
@@ -1539,7 +1587,18 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, EvidenceGrade: string(grade), AssetIDs: pidList(a.AssetIDs)}
+		findingIntent := pid(a.IntentID)
+		if findingIntent <= 0 {
+			findingIntent = t.ownerNode
+		}
+		noisePolicy := ""
+		var traceRef map[string]any
+		if meta, ok := t.branchMetaForIntent(findingIntent); ok && meta.NoisePolicy == BranchNoisePolicyDigestOnly {
+			a.Summary, a.Evidence, a.Counterevidence, a.ConfidenceRationale = applyBranchDigestFindingFields(a.Summary, a.Evidence, a.Counterevidence, a.ConfidenceRationale)
+			noisePolicy = BranchNoisePolicyDigestOnly
+			traceRef = branchTraceRef(findingIntent)
+		}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, EvidenceGrade: string(grade), AssetIDs: pidList(a.AssetIDs), NoisePolicy: noisePolicy, TraceRef: traceRef}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
 			recorded, err = t.findingRecorder.Record(ctx, input, refs)
@@ -1693,6 +1752,15 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		if err != nil || node == nil || node.Kind != db.KindIntent {
 			return 0, fmt.Errorf("intent_id 必须是本任务的意图（关联任务意图只读）")
 		}
+	}
+	// G4.2：有界分支 digest_only 写回——只提升结论摘要/关键条件/evidence_ref+trace 引用，
+	// 大段原始输出留在 work trace（detail 不进入图顶层）。
+	policyIntent := intent
+	if policyIntent <= 0 {
+		policyIntent = t.ownerNode
+	}
+	if meta, ok := t.branchMetaForIntent(policyIntent); ok && meta.NoisePolicy == BranchNoisePolicyDigestOnly {
+		applyBranchDigestToFactPayload(payload, meta, policyIntent)
 	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
 	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)

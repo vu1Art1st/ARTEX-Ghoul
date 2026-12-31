@@ -230,6 +230,16 @@ func (t *ToolSet) addReviewIntent() actool.CoreTool {
 		}
 		props["intents"] = map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "批量模式：每条 {summary,priority?,asset_ids?,parent_ids?,replaces?,target_executor?,reason?,template?}。返回 ids 与本数组等长同序（失败项 id=0，详情见 errors）"}
 	}
+	if OrgBoundedBranchEnabled() {
+		for k, v := range boundedBranchSchemaProps() {
+			props[k] = v
+		}
+		batchFields := "summary,priority?,asset_ids?,parent_ids?,replaces?,target_executor?,reason?,branch_of?,divergence_axis?,budget_cap_tokens?,max_duration_s?,noise_policy?"
+		if OrgScoutRoutingEnabled() {
+			batchFields += ",template?"
+		}
+		props["intents"] = map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "批量模式：每条 {" + batchFields + "}。返回 ids 与本数组等长同序（失败项 id=0，详情见 errors）"}
+	}
 	return t.writeExpTool("add_review_intent",
 		"【送审】提交一条意图进入人工审核：落 proposed + review_status=pending + executor='review' 占位，不会直接执行，只被审核面板/审核轮拾取；审核通过后同一节点转 open（资产与血缘保持不变）。与 add_intent（直投 open、立即执行）不同，本工具只送审。支持单条或 intents 数组批量。",
 		obj(props),

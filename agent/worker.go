@@ -471,6 +471,9 @@ func renderWorkerIntentContext(intent *db.Node, assetsJSON string) string {
 	if isReconAssessIntent(intent) {
 		b.WriteString(reconAssessWorkerGuidance())
 	}
+	if meta, ok := parseIntentBranchMeta(intent); ok {
+		b.WriteString(branchWorkerGuidance(meta))
+	}
 	b.WriteString(chainskel.ForIntent(intent.Payload))
 	b.WriteString(chainskel.RefsGuideForIntent(intent.Payload))
 	if assetsJSON != "" {
@@ -584,6 +587,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		def = DeferredInfo{}
 		tools = wrapReconToolBudget(intent, tools)
 	}
+	var branchTokenCap *branchTokenBudget
+	if meta, ok := parseIntentBranchMeta(intent); ok && meta.BudgetCapTokens > 0 {
+		branchTokenCap = newBranchTokenBudget(meta.BudgetCapTokens, priorIntentTokens(ts, intent.ID))
+		tools = wrapBranchTokenBudget(tools, branchTokenCap)
+	}
 
 	// system 只保留角色级固定段；意图、L3 chainskel 骨架、refs 指引、意图锚定资产与
 	// 启动指令全部放进首条 user 上下文块（见下方 input），避免 per-intent 内容改写
@@ -622,6 +630,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
 	effMaxTurns, effRunTimeout := clampIntentBudget(intent, w.maxTurns, w.runTimeout)
+	effMaxTurns, effRunTimeout = clampBoundedBranchRunBudget(intent, effMaxTurns, effRunTimeout)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effRunTimeout)
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
@@ -754,6 +763,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// enters the wrap-up phase on the live ctx, so a run whose tool overran the budget
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
+	if branchTokenCap != nil {
+		ctx = withBranchTokenUsageSink(ctx, branchTokenCap)
+	}
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
 	return reason, tsx.Writes(), err
 }
