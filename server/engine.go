@@ -74,6 +74,40 @@ func preview(s string, n int) string {
 // completionRetryInterval 是收官失败后退避重试的轮询间隔（源侧同值 2s）。
 const completionRetryInterval = 2 * time.Second
 
+// planner 级失败后的同任务退避重试。网关短时 503/空账号池可能在同 provider
+// 重试窗口之后仍未恢复；仅靠 plannerHeartbeatInterval（默认 10 分钟）会让任务
+// 空等到 runner 超时。这里做有上限的指数退避，成功一轮即清零。
+const (
+	plannerErrorRetryBase = time.Second
+	plannerErrorRetryMax  = 30 * time.Second
+)
+
+// 变量形式便于测试缩短等待，不影响默认生产退避。
+var plannerErrorRetryBackoff = func(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	delay := plannerErrorRetryBase
+	for i := 0; i < attempt && delay < plannerErrorRetryMax; i++ {
+		delay *= 2
+	}
+	if delay > plannerErrorRetryMax {
+		delay = plannerErrorRetryMax
+	}
+	return delay
+}
+
+// plannerErrorRetryable 区分可自动重试的临时模型/网关错误与确定性错误。
+func plannerErrorRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isQuotaExhaustedError(err) {
+		return false
+	}
+	return isRetryableStreamError(err) || agent.IsProviderUnavailableMessage(err.Error())
+}
+
 const (
 	modelErrorRetries      = 2               // model_error 收场后额外重试的次数
 	modelErrorRetryBackoff = 3 * time.Second // 每次重试前的退避
@@ -1039,6 +1073,39 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		defer retryTicker.Stop()
 		retryTick = retryTicker.C
 	}
+	var plannerRetryTimer *time.Timer
+	var plannerRetryC <-chan time.Time
+	plannerRetryAttempt := 0
+	stopPlannerRetry := func() {
+		if plannerRetryTimer != nil && !plannerRetryTimer.Stop() {
+			select {
+			case <-plannerRetryTimer.C:
+			default:
+			}
+		}
+		plannerRetryC = nil
+	}
+	resetPlannerRetry := func() {
+		stopPlannerRetry()
+		plannerRetryAttempt = 0
+	}
+	schedulePlannerRetry := func() {
+		delay := plannerErrorRetryBackoff(plannerRetryAttempt)
+		plannerRetryAttempt++
+		if plannerRetryTimer == nil {
+			plannerRetryTimer = time.NewTimer(delay)
+		} else {
+			resetPlannerTimer(plannerRetryTimer, delay)
+		}
+		plannerRetryC = plannerRetryTimer.C
+		log.Printf("[planner] task %s 将在 %v 后重试规划（连续失败 %d 次）",
+			t.ID, delay, plannerRetryAttempt)
+	}
+	defer func() {
+		if plannerRetryTimer != nil {
+			plannerRetryTimer.Stop()
+		}
+	}()
 
 	// runRound 跑一轮规划(含 debounce 合并 + 各 guard)。src 仅用于日志区分触发来源。
 	runRound := func(src string) {
@@ -1180,7 +1247,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)
+			if plannerErrorRetryable(err) {
+				schedulePlannerRetry()
+			} else {
+				resetPlannerRetry()
+			}
 		case met:
+			resetPlannerRetry()
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
 			// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：目标达成
 			// 不再直接落 done。先向在跑的执行批次发结算请求、等它们退出，再用只读终验
@@ -1203,6 +1276,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			// 归为 stopped(而非 blocked)。
 			e.cancelExec(t.ID, agent.AbortGoalMet)
 		default:
+			resetPlannerRetry()
 			log.Printf("[planner] task %s 规划完成", t.ID)
 		}
 		e.touch(t.ID)
@@ -1224,6 +1298,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			// 收官失败 → 到了持久化退避时间就重新申请终验（不做常规规划轮）。
 			e.retryCompletion(ctx, t)
 			continue
+		case <-plannerRetryC:
+			// planner 临时失败后的退避重试；到点后走一次普通规划轮。
+			plannerRetryC = nil
+			runRound("planner_retry")
 		}
 		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
 		resetPlannerTimer(heartbeat, interval)

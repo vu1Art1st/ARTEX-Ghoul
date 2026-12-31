@@ -330,7 +330,7 @@ func parseTaskID(id string) (int64, error) {
 // exhausted, and how to emit a failover transition.
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
-		current: r.currentFor,
+		current:   r.currentFor,
 		transient: r.transientFailover,
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
 			taskNum, _ := parseTaskID(r.taskID)
@@ -667,15 +667,21 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 }
 
 // isRetryableStreamError 判断「提交前的流失败」是否值得在同一 provider 上重放。
-// 瞬时的传输中断 / 供应商过载 / 限流会自行恢复,可安全重试;而以下三类不重试:
+// 瞬时的传输中断 / 供应商过载 / 限流 / 短暂空账号池会自行恢复,可安全重试;
+// 而以下三类不重试:
 //   - 额度耗尽:交给 profile 故障转移处理,别在这里白烧重试
+//   - 模型级冷却/封禁(model_unavailable/model_blocked):直接交给 profile 故障转移
 //   - 上下文过长:相同请求重放也没用,交给 harness 的 reactive 压缩兜底
 //   - 4xx 确定性拒绝(400/401/403/404/422):到哪个 provider 都一样会失败
 func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isQuotaExhaustedError(err) || agent.IsProviderUnavailableMessage(err.Error()) {
+	if isQuotaExhaustedError(err) {
+		return false
+	}
+	if agent.IsProviderUnavailableMessage(err.Error()) &&
+		!agent.IsTransientProviderUnavailableMessage(err.Error()) {
 		return false
 	}
 	s := strings.ToLower(err.Error())

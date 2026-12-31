@@ -78,6 +78,27 @@ func TestIsProviderUnavailableMessage(t *testing.T) {
 	}
 }
 
+func TestIsTransientProviderUnavailableMessage(t *testing.T) {
+	t.Parallel()
+	for _, message := range []string{
+		`openai: status 503: {"error":{"code":"no_healthy_account","gateway_hint":"no healthy account available in pool"}}`,
+		`all accounts are temporarily unavailable, please retry later`,
+	} {
+		if !IsTransientProviderUnavailableMessage(message) {
+			t.Errorf("expected transient provider-unavailable classification for %q", message)
+		}
+	}
+	for _, message := range []string{
+		`openai: status 400: {"error":{"code":"model_unavailable","message":"model is unavailable on every account (per-model cooldown), try another model"}}`,
+		`model_blocked: 3 account(s) cooling down this model`,
+		`HTTP status 500: internal server error`,
+	} {
+		if IsTransientProviderUnavailableMessage(message) {
+			t.Errorf("unexpected transient provider-unavailable classification for %q", message)
+		}
+	}
+}
+
 func TestQuotaAwareTransportOnlyNormalizesExplicitQuota429(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

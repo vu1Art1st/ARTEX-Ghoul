@@ -363,6 +363,36 @@ func IsProviderUnavailableMessage(message string) bool {
 	return false
 }
 
+// IsTransientProviderUnavailableMessage distinguishes a short-lived empty
+// account pool (retry the same provider before failing over) from a model-wide
+// cooldown/block that should move to another profile immediately.
+func IsTransientProviderUnavailableMessage(message string) bool {
+	if !IsProviderUnavailableMessage(message) {
+		return false
+	}
+	m := strings.ToLower(message)
+	for _, marker := range []string{
+		"model_unavailable",
+		"model is unavailable on every account",
+		"try another model",
+		"model_blocked",
+	} {
+		if strings.Contains(m, marker) {
+			return false
+		}
+	}
+	for _, marker := range []string{
+		"no_healthy_account",
+		"no healthy account available in pool",
+		"all accounts are temporarily unavailable",
+	} {
+		if strings.Contains(m, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // LLMUserAgent is the User-Agent sent with Ghoul's own LLM API requests
 // (completions, connection tests and model listing). It is intentionally
 // separate from the browser UA pool used for target-facing HTTP, and avoids

@@ -215,7 +215,7 @@ func TestTaskLLMStreamFailsOverOnModelUnavailable(t *testing.T) {
 }
 
 func TestCompleteTaskLLMFailsOverTransientProviderUnavailable(t *testing.T) {
-	t.Parallel()
+	defer withZeroRetryBackoff()()
 	unavailable := errors.New(`openai: status 503: {"error":{"code":"no_healthy_account","message":"all accounts are temporarily unavailable"}}`)
 	first := &scriptedLLMProvider{err: unavailable}
 	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "fallback"}}}
@@ -244,13 +244,13 @@ func TestCompleteTaskLLMFailsOverTransientProviderUnavailable(t *testing.T) {
 	if msg.Text() != "fallback" {
 		t.Fatalf("message=%q want fallback", msg.Text())
 	}
-	if first.calls != 1 || second.calls != 1 || transientCalls != 1 {
+	if first.calls != sameProviderStreamRetries+1 || second.calls != 1 || transientCalls != 1 {
 		t.Fatalf("calls first=%d second=%d transient=%d", first.calls, second.calls, transientCalls)
 	}
 }
 
 func TestTaskLLMStreamTransientUnavailableWithoutFallbackSurfacesError(t *testing.T) {
-	t.Parallel()
+	defer withZeroRetryBackoff()()
 	unavailable := errors.New(`openai: status 503: {"error":{"code":"no_healthy_account","message":"all accounts are temporarily unavailable"}}`)
 	first := &scriptedLLMProvider{err: unavailable}
 	hooks := taskLLMStreamHooks{
@@ -270,8 +270,58 @@ func TestTaskLLMStreamTransientUnavailableWithoutFallbackSurfacesError(t *testin
 	if err == nil || err.Error() != unavailable.Error() {
 		t.Fatalf("error=%v want %v", err, unavailable)
 	}
-	if first.calls != 1 {
-		t.Fatalf("first calls=%d want 1", first.calls)
+	if first.calls != sameProviderStreamRetries+1 {
+		t.Fatalf("first calls=%d want %d", first.calls, sameProviderStreamRetries+1)
+	}
+}
+
+func TestTaskLLMRetriesTransientNoHealthyAccountOnSameProvider(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	unavailable := errors.New(`openai: status 503: {"error":{"code":"no_healthy_account","message":"all accounts are temporarily unavailable"}}`)
+	streamProvider := &flakyThenOKProvider{
+		failCount: 2,
+		failErr:   unavailable,
+		okEvents:  []llm.StreamEvent{{Type: llm.SETextDelta, Text: "ok"}},
+	}
+	hooks := taskLLMStreamHooks{
+		current: func(context.Context) (taskLLMSelection, error) {
+			return taskLLMSelection{profileID: 11, provider: streamProvider}, nil
+		},
+		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+			t.Fatal("transient empty account pool must not poison the quota chain")
+			return db.TaskLLMTransition{}, nil
+		},
+	}
+	events, err := collectTaskLLMStream(streamTaskLLM(
+		context.Background(), "7", llm.CompletionRequest{}, hooks))
+	if err != nil {
+		t.Fatalf("short empty account pool should recover on retry: %v", err)
+	}
+	if streamProvider.calls != 3 {
+		t.Fatalf("stream calls=%d, want 3", streamProvider.calls)
+	}
+	if len(events) == 0 || events[len(events)-1].Text != "ok" {
+		t.Fatalf("unexpected stream events: %+v", events)
+	}
+
+	completeProvider := &flakyThenOKProvider{
+		failCount: 2,
+		failErr:   unavailable,
+		okEvents:  []llm.StreamEvent{{Type: llm.SETextDelta, Text: "complete-ok"}},
+	}
+	hooks.current = func(context.Context) (taskLLMSelection, error) {
+		return taskLLMSelection{profileID: 11, provider: completeProvider}, nil
+	}
+	msg, _, _, err := completeTaskLLM(
+		context.Background(), "7", llm.CompletionRequest{}, hooks)
+	if err != nil {
+		t.Fatalf("complete should recover on retry: %v", err)
+	}
+	if completeProvider.calls != 3 {
+		t.Fatalf("complete calls=%d, want 3", completeProvider.calls)
+	}
+	if msg.Text() != "complete-ok" {
+		t.Fatalf("message=%q want complete-ok", msg.Text())
 	}
 }
 
