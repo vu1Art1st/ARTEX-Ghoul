@@ -1431,16 +1431,54 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
+	label := fmt.Sprintf("%s · #%d", name, iid)
 	idle := newIdleStopTrackerForMode(workerIdleStopModeFromPG(e.m.pg))
+	// G3.5 跨意图进展窗口绩效门：观察有效进展；超窗先 steer 警告，再升级为
+	// 高优 Planner TriggerEvent（不绕过 Planner 直接 kill_work）。
+	progress := agent.NewProgressWindowChecker(progressWindowConfig(), time.Now(), 0)
+	progressStop := make(chan struct{})
+	defer close(progressStop)
 	taskEmit := func(a db.Activity) {
 		if idle != nil && a.Kind == "tool_result" && !a.IsError && idleStopWriteTools[a.Tool] {
 			idle.noteWrite()
+		}
+		if kind := agent.ProgressActivityKind(a.Tool, a.Kind, a.IsError); kind != "" {
+			progress.ObserveProgress(time.Now(), kind, a.Summary)
 		}
 		nid := iid
 		a.NodeID, a.Worker = &nid, name
 		emit(a)
 	}
-	label := fmt.Sprintf("%s · #%d", name, iid)
+	go func() {
+		ticker := time.NewTicker(progressTickerInterval(progress.EffectiveWindow()))
+		defer ticker.Stop()
+		emitProgress := func(summary, detail string) {
+			a := db.Activity{Kind: "system", Tool: "progress_window", Worker: name, Summary: summary, Detail: detail}
+			nid := iid
+			a.NodeID = &nid
+			emit(a)
+		}
+		for {
+			select {
+			case <-progressStop:
+				return
+			case now := <-ticker.C:
+				dec := progress.Check(now, agent.ProgressCheckState{})
+				switch dec.Action {
+				case "warn":
+					if err := e.SteerWork(iid, dec.Message); err != nil {
+						log.Printf("[work %s] 无进展绩效门 steer 失败：%v", label, err)
+					}
+					emitProgress("无进展绩效门：已发送 steer 警告", dec.Message)
+				case "escalate":
+					detail := dec.Reason + "；挂起回捡条件：" + dec.ResumeCondition
+					emitProgress("无进展绩效门升级：已通知 Planner 评估 kill_work", detail)
+					t.NotifyProgressStalled(iid, detail)
+					return
+				}
+			}
+		}
+	}()
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	if budgetWatch := intentBudgetWatcher(intentBudgetFromPG(e.m.pg), func(msg string) error {
 		return e.SteerWork(iid, msg)

@@ -549,8 +549,10 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// confidence?}；evidence 等详情用 node_detail(id)。更早的用 list_facts 翻。
 	const recentFactsCap = 20
 	recentFacts := make([]map[string]any, 0, recentFactsCap)
+	const pendingFactsCap = 20
+	pendingFacts := make([]map[string]any, 0, pendingFactsCap)
 	for _, n := range factNodes {
-		if len(recentFacts) >= recentFactsCap {
+		if len(recentFacts) >= recentFactsCap && len(pendingFacts) >= pendingFactsCap {
 			break
 		}
 		if hidden(n.ID) {
@@ -567,10 +569,25 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 			if c, ok := fp["confidence"].(string); ok && c != "" {
 				m["confidence"] = c
 			}
+			// G3.5：失效（stale）的否定结论折叠到“待复核历史结论”区，不再作为强剪枝依据。
+			if factValidityStatus(fp) == "stale" {
+				if len(pendingFacts) < pendingFactsCap {
+					m["pending_review"] = true
+					pendingFacts = append(pendingFacts, m)
+				}
+				continue
+			}
+		}
+		if len(recentFacts) >= recentFactsCap {
+			continue
 		}
 		recentFacts = append(recentFacts, m)
 	}
 	out["recent_facts"] = recentFacts
+	if len(pendingFacts) > 0 {
+		out["facts_pending_review"] = pendingFacts
+		out["facts_pending_review_note"] = "待复核历史结论（validity.status=stale）：已被新证据/版本变化失效，不再作为强剪枝依据；请结合新证据复核或重开方向。"
+	}
 	// recent_done_intents：非折叠的已结束意图里最新的一窗（≤N，recentDone 已按 id 降序）。
 	// 更早的看 done_intents_total 计数 + node_detail(id)。
 	const recentDoneCap = 12
@@ -1616,6 +1633,8 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
+	// G3.5：新 positive Fact 写回后，确定性失效同 state_key / 版本变化的旧 negative。
+	t.invalidateAfterFactWrite(id, payload)
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）：
 	// fact 落库即 confirmed：拓扑边在此由 fact 派生（db 层跳过非内网/自环/成环并记日志）。
 	if it.Topology != nil && t.taskID > 0 {

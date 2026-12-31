@@ -208,6 +208,8 @@ func TestCredentialDAGProjectionIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CredentialStore.Create: %v", err)
 	}
+	// defer 在函数返回时先于前面的 defer d.Close() 执行，避免清理时 DB 已关闭。
+	defer func() { _ = cs.Delete(context.Background(), credID) }()
 	got, err := cs.Get(context.Background(), credID)
 	if err != nil || got == nil {
 		t.Fatalf("CredentialStore.Get: %v %#v", err, got)

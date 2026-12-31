@@ -273,6 +273,27 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 	return err
 }
 
+// UpdateNodePayload replaces a node's payload and bumps content_version. The
+// update is scoped to this exploration so a stale id cannot touch another task.
+func (s *ExplorationStore) UpdateNodePayload(id int64, payload map[string]any) error {
+	if id <= 0 {
+		return fmt.Errorf("node id is required")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, content_version=content_version+1
+WHERE id=$2 AND exploration_id=$3`, string(raw), id, s.expID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("exploration node %d not found in this exploration", id)
+	}
+	return nil
+}
+
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
 // scoped to kind='goal' so it can never mutate an intent/fact by id. Returns an
 // error if no such goal exists in this exploration.

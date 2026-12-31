@@ -221,11 +221,14 @@ func renderPlannerTodos(items []actool.Todo) string {
 //	"goal_edited"  — the human edited a goal from 总览的目标管理 (OldGoal→NewGoal 文本).
 //	"cancelled" — the human deleted intent IntentID (Detail = 删除原因). The intent is
 //	            stopped (not deleted) and the reason is attached to it as a fact.
+//	"progress_stalled" — 无进展绩效门升级：意图 IntentID 的 work 在进度窗口内无新
+//	            产出（Detail = 原因与挂起回捡条件），高优建议 Planner 评估 kill_work。
 type TriggerEvent struct {
 	Kind     string
 	IntentID int64
 	Detail   string
 	Summary  string   // Kind=="cancelled" 专用：删除前捕获的意图摘要（真删除后节点已不存在，无法再查）
+	Priority string   // 可选高优标记（如 "high"）；不影响现有触发渲染
 	Goals    []string // Kind=="goal" 专用：本次 set_goals 新增的目标文本（1 条或多条）
 	OldGoal  string   // Kind=="goal_edited" 专用：修改前的目标文本
 	NewGoal  string   // Kind=="goal_edited" 专用：修改后的目标文本
@@ -273,6 +276,8 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 				sm = intentSummary(ts, ev.IntentID)
 			}
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d 由用户删除，意图内容是：%s、删除原因是：%s。该意图已删除（不再执行）；请据此重新规划。", ev.IntentID, sm, ev.Detail))
+		case "progress_stalled":
+			b.WriteString(fmt.Sprintf("\n- 【高优绩效门】意图 #%d（%s）的 work 在进度窗口内没有新 Fact/凭据/Stage 证据/文件版本变化：%s。请评估是否调用 kill_work 终止该 work（不要绕过 Planner 盲目强杀进程）；终止前保留已写回的 Fact/凭据与工作目录，复核后按挂起回捡条件重新派生续打意图。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.Detail))
 		default: // "done"
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束，输出结论：%s", ev.IntentID, intentSummary(ts, ev.IntentID), workerOutput(ts, ev.IntentID)))
 			if fids := factIDsYielded(ts, ev.IntentID); fids != "" {

@@ -2241,6 +2241,21 @@ func (t *Task) NotifyCancelled(intentID int64, summary, reason string) {
 	t.Notify()
 }
 
+// NotifyProgressStalled records the G3.5 high-priority progress-window event and
+// wakes the planner. It deliberately does NOT kill the work itself: the planner
+// decides whether to call kill_work, preserving the suspend/resume contract.
+func (t *Task) NotifyProgressStalled(intentID int64, detail string) {
+	if intentID <= 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+		Kind: "progress_stalled", IntentID: intentID, Detail: detail, Priority: "high",
+	})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
 // drainTriggers returns and clears the trigger events accumulated since the last round.
 func (t *Task) drainTriggers() []agent.TriggerEvent {
 	t.trigMu.Lock()
