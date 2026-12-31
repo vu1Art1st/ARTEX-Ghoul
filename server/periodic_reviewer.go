@@ -100,6 +100,9 @@ func (e *Engine) runPeriodicReviewer(ctx context.Context, t *Task) {
 	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
 		return
 	}
+	if e.isSettling(t.ID) || e.isCompleting(t.ID) {
+		return
+	}
 	if isTerminalStatus(t.lifecycleSnapshot().Status) {
 		return
 	}

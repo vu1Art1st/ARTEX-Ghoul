@@ -1572,6 +1572,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
 			Counterevidence, ConfidenceRationale         string
+			Endpoint, Actor                              string
 			IntentID                                     json.RawMessage   `json:"intent_id"`
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                  []db.TrafficRef   `json:"traffic_refs"`
@@ -1613,7 +1614,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			noisePolicy = BranchNoisePolicyDigestOnly
 			traceRef = branchTraceRef(findingIntent)
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, EvidenceGrade: string(grade), AssetIDs: pidList(a.AssetIDs), NoisePolicy: noisePolicy, TraceRef: traceRef}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, EvidenceGrade: string(grade), AssetIDs: pidList(a.AssetIDs), Endpoint: strings.TrimSpace(a.Endpoint), Actor: strings.TrimSpace(a.Actor), NoisePolicy: noisePolicy, TraceRef: traceRef}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
 			recorded, err = t.findingRecorder.Record(ctx, input, refs)

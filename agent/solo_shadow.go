@@ -380,6 +380,8 @@ func DefaultShadowSoloTriggerConfig() ShadowSoloTriggerConfig {
 type shadowSoloTriggerState struct {
 	lastGoalSig      string
 	noProgressRounds int
+	triggeredSig     string
+	hasTriggered     bool
 }
 
 // ShadowSoloTriggerTracker 按任务跟踪 Goal 进展与活跃意图重复率。
@@ -466,9 +468,15 @@ func (tr *ShadowSoloTriggerTracker) Observe(explorationID int64, ts *db.Explorat
 	} else {
 		st.lastGoalSig = sig
 		st.noProgressRounds = 0
+		st.hasTriggered = false
+		st.triggeredSig = ""
 	}
-	if st.noProgressRounds >= tr.cfg.K && rate > tr.cfg.DuplicateRateThreshold {
-		return true, fmt.Sprintf("连续 %d 个 Planner 周期无 Goal 进展且活跃意图重复率 %.2f > %.2f", st.noProgressRounds, rate, tr.cfg.DuplicateRateThreshold)
+	if st.noProgressRounds >= tr.cfg.K && rate > tr.cfg.DuplicateRateThreshold && !(st.hasTriggered && st.triggeredSig == sig) {
+		rounds := st.noProgressRounds
+		st.hasTriggered = true
+		st.triggeredSig = sig
+		st.noProgressRounds = 0
+		return true, fmt.Sprintf("连续 %d 个 Planner 周期无 Goal 进展且活跃意图重复率 %.2f > %.2f", rounds, rate, tr.cfg.DuplicateRateThreshold)
 	}
 	return false, ""
 }

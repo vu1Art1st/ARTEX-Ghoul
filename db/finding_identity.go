@@ -44,7 +44,15 @@ func FindingFingerprint(in RecordFindingInput) string {
 	for i, id := range ids {
 		parts[i] = strconv.FormatInt(id, 10)
 	}
-	raw := norm(NormalizeVulnClass(in.VulnClass)) + "|" + norm(in.Name) + "|" + strings.Join(parts, ",")
+	var raw string
+	if endpoint := norm(in.Endpoint); endpoint != "" {
+		// Structured identity: same asset + vuln_class + endpoint + actor merges even
+		// when different workers choose different human-readable names.
+		raw = norm(NormalizeVulnClass(in.VulnClass)) + "|" + endpoint + "|" + norm(in.Actor) + "|" + strings.Join(parts, ",")
+	} else {
+		// Legacy identity (unchanged) for reports without an endpoint.
+		raw = norm(NormalizeVulnClass(in.VulnClass)) + "|" + norm(in.Name) + "|" + strings.Join(parts, ",")
+	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:16])
 }

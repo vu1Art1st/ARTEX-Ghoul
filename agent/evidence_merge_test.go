@@ -186,3 +186,54 @@ func TestG45FindingDedupMergeAndEvidenceProjection(t *testing.T) {
 		t.Fatalf("unproven goal current proof=%v err=%v", cur, err)
 	}
 }
+
+func TestG45FindingEndpointActorStructuredIdentity(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+
+	suffix := time.Now().UnixNano()
+	domain := fmt.Sprintf("g45-endpoint-%d.example.test", suffix)
+	assetID, err := d.Assets().UpsertRootDomain(db.UpsertRootDomainReq{Domain: domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Assets().DeleteByIDs([]int64{assetID}) })
+	task, err := d.CreateTask("g45 endpoint identity", "synthetic goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	store := d.Exploration(task.ExplorationID)
+	report := func(worker, name, vulnclass, endpoint, actor, evidence string) string {
+		t.Helper()
+		ts := NewToolSet(store, worker)
+		ts.SetTaskID(task.ID)
+		ts.SetAssetStore(d.Assets(), d.Companies())
+		body, _ := json.Marshal(map[string]any{
+			"vulnclass": vulnclass, "name": name, "severity": "low", "summary": name,
+			"evidence": evidence, "endpoint": endpoint, "actor": actor,
+			"asset_ids": []int64{assetID},
+		})
+		text, isErr := callToolText(t, ts.addFinding(), string(body))
+		if isErr || !strings.Contains(text, "finding recorded:") {
+			t.Fatalf("report rejected: %s", text)
+		}
+		return text
+	}
+	// Same asset + vuln_class + endpoint + actor merges even with different names/workers.
+	first := report("w1", "login SQL injection", "sqli", "/login", "anonymous", "curl http://example.test/login HTTP/1.1 200 OK a")
+	second := report("w2", "auth bypass via SQLi", "sqli", "/login", "anonymous", "curl http://example.test/login HTTP/1.1 200 OK b")
+	if strings.Contains(first, "merged_duplicate") || !strings.Contains(second, "merged_duplicate") {
+		t.Fatalf("structured duplicate merge wrong: first=%s second=%s", first, second)
+	}
+	if text := report("w3", "login XSS", "xss", "/login", "anonymous", "curl http://example.test/login HTTP/1.1 200 OK c"); strings.Contains(text, "merged_duplicate") {
+		t.Fatalf("different vuln_class must not merge: %s", text)
+	}
+	if text := report("w4", "admin SQL injection", "sqli", "/login", "admin", "curl http://example.test/login HTTP/1.1 200 OK d"); strings.Contains(text, "merged_duplicate") {
+		t.Fatalf("different actor must not merge: %s", text)
+	}
+	findings, _ := store.ListByKind(db.KindFinding, 20)
+	if len(findings) != 3 {
+		t.Fatalf("structured identity findings=%d want 3", len(findings))
+	}
+}

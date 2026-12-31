@@ -331,6 +331,7 @@ type RecordFindingInput struct {
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given (Ported from BaaRai/ARTEX@95c5cea)
 	EvidenceGrade                                        string
 	AssetIDs                                             []int64
+	Endpoint, Actor                                      string // G4.5 structured duplicate identity (optional)
 	// G4.2 bounded branch digest metadata (optional; empty = legacy payload).
 	NoisePolicy string
 	TraceRef    map[string]any
@@ -424,6 +425,12 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	payloadMap := map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}}
 	if strings.TrimSpace(in.Worker) != "" {
 		payloadMap["source_workers"] = []string{in.Worker}
+	}
+	if strings.TrimSpace(in.Endpoint) != "" {
+		payloadMap["endpoint"] = in.Endpoint
+	}
+	if strings.TrimSpace(in.Actor) != "" {
+		payloadMap["actor"] = in.Actor
 	}
 	if in.NoisePolicy != "" {
 		payloadMap["noise_policy"] = in.NoisePolicy

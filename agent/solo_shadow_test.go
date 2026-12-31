@@ -354,6 +354,9 @@ func TestShadowSoloDispatchContextDedupAndTrigger(t *testing.T) {
 	if !trig || !strings.Contains(why, "连续") || !strings.Contains(why, "重复率") {
 		t.Fatalf("Shadow Solo trigger did not fire after K=2 no-progress cycles: trig=%v why=%q", trig, why)
 	}
+	if trig, _ := tracker.Observe(triggerStore.ID(), triggerStore); trig {
+		t.Fatal("Shadow Solo trigger repeated within the same no-progress epoch")
+	}
 	if err := triggerStore.SetNodeState(triggerGoal, "met"); err != nil {
 		t.Fatal(err)
 	}

@@ -513,7 +513,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	tsx.SetTaskID(taskID)
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
-	if ExplorationBudgetViewEnabled() {
+	if ExplorationBudgetViewEnabled() || OrgBoundedBranchEnabled() || OrgShadowSoloEnabled() {
 		slots := 0
 		if p.workerSlotsFn != nil {
 			slots = p.workerSlotsFn()

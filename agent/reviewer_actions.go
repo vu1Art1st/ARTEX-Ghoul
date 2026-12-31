@@ -159,8 +159,11 @@ func applyPeriodicReviewActions(store *db.ExplorationStore, cfg PeriodicReviewCo
 	for _, g := range res.DuplicateProposals {
 		valid := make([]int64, 0, len(g.IntentIDs))
 		for _, id := range g.IntentIDs {
-			if id > 0 {
-				valid = append(valid, id)
+			for _, n := range intents {
+				if n != nil && n.ID == id && n.Kind == db.KindIntent && (n.State == "open" || n.State == "running" || n.State == "assigned") {
+					valid = append(valid, id)
+					break
+				}
 			}
 		}
 		if len(valid) < 2 {
