@@ -2529,7 +2529,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 }
 
 func (t *ToolSet) plannerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.graphOverview(), t.listFindings(), t.searchVulns(), t.getVuln(), t.listFacts(), t.nodeDetail(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
@@ -2554,6 +2554,10 @@ func (t *ToolSet) plannerTools() []actool.CoreTool {
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
 	}
+	if OrgShadowSoloEnabled() {
+		tools = append(tools, t.spawnShadowSolo())
+	}
+	return tools
 }
 
 // graphScopeValue / graphCompanyScopeValue 提取 scope 规则的展示值（回归修复：graph_overview

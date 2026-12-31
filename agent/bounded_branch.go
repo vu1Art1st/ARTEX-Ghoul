@@ -73,8 +73,7 @@ func branchMetaFromMap(p map[string]any) (BranchMeta, bool) {
 	meta.MaxDurationS, _ = anyToInt64(p["max_duration_s"])
 	meta.NoisePolicy, _ = p["noise_policy"].(string)
 	meta.NoisePolicy = strings.TrimSpace(meta.NoisePolicy)
-	isBranch := meta.BranchOf > 0 || meta.DivergenceAxis != "" || meta.NoisePolicy == BranchNoisePolicyDigestOnly ||
-		meta.BudgetCapTokens > 0 || meta.MaxDurationS > 0
+	isBranch := meta.BranchOf > 0 || meta.DivergenceAxis != "" || meta.NoisePolicy == BranchNoisePolicyDigestOnly
 	return meta, isBranch
 }
 
@@ -381,16 +380,25 @@ var branchBudgetExemptTools = map[string]bool{
 type branchBudgetedTool struct {
 	actool.CoreTool
 	budget *branchTokenBudget
+	label  string
 }
 
 func (t *branchBudgetedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if t.budget != nil && t.budget.exceeded() && !branchBudgetExemptTools[t.Name()] {
-		return actool.Errorf(fmt.Sprintf("[Budget reached] branch token cap reached (%d/%d tokens): stop probing and write back verified conclusions with record_fact/report_finding; raw output stays in work trace.", t.budget.usedTokens(), t.budget.cap)), nil
+		label := t.label
+		if label == "" {
+			label = "branch"
+		}
+		return actool.Errorf(fmt.Sprintf("[Budget reached] %s token cap reached (%d/%d tokens): stop probing and write back verified conclusions with record_fact/report_finding; raw output stays in work trace.", label, t.budget.usedTokens(), t.budget.cap)), nil
 	}
 	return t.CoreTool.Call(ctx, in, tc)
 }
 
 func wrapBranchTokenBudget(tools []actool.CoreTool, budget *branchTokenBudget) []actool.CoreTool {
+	return wrapTokenBudgetCap(tools, budget, "branch")
+}
+
+func wrapTokenBudgetCap(tools []actool.CoreTool, budget *branchTokenBudget, label string) []actool.CoreTool {
 	if budget == nil {
 		return tools
 	}
@@ -399,7 +407,7 @@ func wrapBranchTokenBudget(tools []actool.CoreTool, budget *branchTokenBudget) [
 		if tool == nil {
 			continue
 		}
-		out = append(out, &branchBudgetedTool{CoreTool: tool, budget: budget})
+		out = append(out, &branchBudgetedTool{CoreTool: tool, budget: budget, label: label})
 	}
 	return out
 }

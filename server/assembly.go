@@ -309,7 +309,8 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				out = append(out, t)
 				continue
 			}
-			if !row.Enabled || !contains(row.Agents, agentKey) {
+			flagReleased := row.Key == "spawn_shadow_solo" && agentKey == "planner" && agent.OrgShadowSoloEnabled()
+			if !row.Enabled || (!contains(row.Agents, agentKey) && !flagReleased) {
 				continue // disabled globally or not bound to this agent → drop
 			}
 			if strings.HasPrefix(t.Name(), "c2_") && agentKey == "worker" && !hasC2Binding {

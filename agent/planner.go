@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,10 @@ type Planner struct {
 	todos              map[int64]*actool.TodoStore
 	handoffLegacyStore *db.DB          // legacy 回退路径的库句柄（GHOUL_PLANNER_HANDOFF=legacy）
 	handoffVersions    map[int64]int64 // legacy 回退路径的版本 CAS
+
+	// G4.3：Shadow Solo 自动触发跟踪（按 exploration id）。
+	shadowMu      sync.Mutex
+	shadowTracker *ShadowSoloTriggerTracker
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
@@ -460,6 +465,9 @@ func plannerSystemSegments(goal, dataDir, workDir, taskOverride, now string) []p
 	if OrgBoundedBranchEnabled() {
 		segments = append(segments, promptSegment{Name: "bounded_branch_discipline", Text: plannerBoundedBranchDiscipline})
 	}
+	if OrgShadowSoloEnabled() {
+		segments = append(segments, promptSegment{Name: "shadow_solo_discipline", Text: plannerShadowSoloDiscipline})
+	}
 	if UntrustedBoundaryEnabled() {
 		segments = append(segments,
 			promptSegment{Name: "untrusted_data_rules", Text: untrustedDataRules},
@@ -524,6 +532,19 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
+	shadowSoloNote := ""
+	if OrgShadowSoloEnabled() {
+		if triggered, why := p.shadowTriggerTracker().Observe(ts.ID(), ts); triggered {
+			if _, _, err := tsx.spawnShadowSoloIntent(ctx, shadowSoloRequest{Subset: why}); err == nil {
+				shadowSoloNote = "\n\n【Shadow Solo 自动触发】：" + why + "；已派生独立 Shadow Solo 意图，等待 worker 执行。"
+			} else if !strings.Contains(err.Error(), "已有活跃 Shadow Solo") {
+				log.Printf("[shadow-solo] task %d 自动派生失败: %v", taskID, err)
+			}
+		}
+		if active, ok := activeShadowSoloIntent(ts); ok {
+			shadowSoloNote += fmt.Sprintf("\n\n【Shadow Solo 运行中】：意图 #%d 正在独立探索同一目标子集；同一时刻仅允许 1 个，勿重复派生。", active.ID)
+		}
+	}
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), guardedDefaultTools()...)
@@ -568,7 +589,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
-	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData())
+	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData()) + shadowSoloNote
 	// 任务级 deadline / 终局模式(经 ctx 注入,见 taskclock.go)。终局那一轮把任务超时
 	// planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),让它只做最后
 	// 目标判定、不产新意图。

@@ -474,6 +474,9 @@ func renderWorkerIntentContext(intent *db.Node, assetsJSON string) string {
 	if meta, ok := parseIntentBranchMeta(intent); ok {
 		b.WriteString(branchWorkerGuidance(meta))
 	}
+	if meta, ok := parseShadowSoloMeta(intent); ok {
+		b.WriteString(shadowSoloWorkerGuidance(meta))
+	}
 	b.WriteString(chainskel.ForIntent(intent.Payload))
 	b.WriteString(chainskel.RefsGuideForIntent(intent.Payload))
 	if assetsJSON != "" {
@@ -592,6 +595,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		branchTokenCap = newBranchTokenBudget(meta.BudgetCapTokens, priorIntentTokens(ts, intent.ID))
 		tools = wrapBranchTokenBudget(tools, branchTokenCap)
 	}
+	var shadowTokenCap *branchTokenBudget
+	if meta, ok := parseShadowSoloMeta(intent); ok && meta.BudgetCapTokens > 0 {
+		shadowTokenCap = newBranchTokenBudget(meta.BudgetCapTokens, priorIntentTokens(ts, intent.ID))
+		tools = wrapTokenBudgetCap(tools, shadowTokenCap, "shadow_solo")
+	}
 
 	// system 只保留角色级固定段；意图、L3 chainskel 骨架、refs 指引、意图锚定资产与
 	// 启动指令全部放进首条 user 上下文块（见下方 input），避免 per-intent 内容改写
@@ -599,7 +607,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
-	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
+	var overview string
+	if _, shadow := parseShadowSoloMeta(intent); shadow {
+		overview = renderShadowSoloOverview(tsx.shadowSoloOverviewData())
+	} else {
+		overview = renderWorkerGraphOverview(tsx.graphOverviewData())
+	}
 	sysBody := workerSystemWithTaskPrompt(runProxyAddr, runProxyCACert, displayDataDir, displayRunDir, w.intranetForTask(taskID), w.taskPromptOverride())
 	if TaskArtifactsEnabled() {
 		sysBody += artifactGuidance
@@ -631,6 +644,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tc := taskClockFrom(ctx)
 	effMaxTurns, effRunTimeout := clampIntentBudget(intent, w.maxTurns, w.runTimeout)
 	effMaxTurns, effRunTimeout = clampBoundedBranchRunBudget(intent, effMaxTurns, effRunTimeout)
+	effMaxTurns, effRunTimeout = clampShadowSoloRunBudget(intent, effMaxTurns, effRunTimeout)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effRunTimeout)
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
@@ -765,6 +779,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
 	if branchTokenCap != nil {
 		ctx = withBranchTokenUsageSink(ctx, branchTokenCap)
+	}
+	if shadowTokenCap != nil {
+		ctx = withBranchTokenUsageSink(ctx, shadowTokenCap)
 	}
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
 	return reason, tsx.Writes(), err
