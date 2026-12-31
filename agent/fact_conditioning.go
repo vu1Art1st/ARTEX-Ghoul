@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -490,5 +492,56 @@ func factStructuredPayloadFields(m map[string]any, p map[string]any) {
 	}
 	if v, ok := p["original_summary"]; ok && v != nil && v != "" {
 		m["original_summary"] = v
+	}
+}
+
+func factEvidenceRefInt(v any) (int64, bool) {
+	switch v := v.(type) {
+	case int64:
+		return v, v > 0
+	case int:
+		return int64(v), v > 0
+	case float64:
+		return int64(v), v > 0
+	case string:
+		id, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return id, err == nil && id > 0
+	default:
+		return 0, false
+	}
+}
+
+// annotateEvidenceRefValidation 在 host 能提供核验入口时，对 evidence_refs 做
+// 尽力而为的存在性/归属检查，并把无法解析的引用写入 payload.evidence_refs_unresolved。
+// 不阻断写入（G3.1 门禁只要求非空结构），但让 Planner 明确知道哪些引用尚未核实。
+func (t *ToolSet) annotateEvidenceRefValidation(payload map[string]any) {
+	if t == nil {
+		return
+	}
+	refs, ok := payload["evidence_refs"].([]map[string]any)
+	if !ok || len(refs) == 0 {
+		return
+	}
+	var unresolved []string
+	for i, ref := range refs {
+		if v, exists := ref["node_id"]; exists {
+			if id, ok := factEvidenceRefInt(v); ok {
+				if t.ts != nil {
+					n, err := t.ts.GetNodeWithSources(id)
+					if err != nil || n == nil {
+						unresolved = append(unresolved, fmt.Sprintf("evidence_refs[%d].node_id=%v", i, v))
+					}
+				}
+			}
+		}
+		if v, exists := ref["traffic_id"]; exists && t.taskTrafficChecker != nil && t.taskID > 0 {
+			ok, err := t.taskTrafficChecker(context.Background(), t.taskID, fmt.Sprint(v))
+			if err != nil || !ok {
+				unresolved = append(unresolved, fmt.Sprintf("evidence_refs[%d].traffic_id=%v", i, v))
+			}
+		}
+	}
+	if len(unresolved) > 0 {
+		payload["evidence_refs_unresolved"] = unresolved
 	}
 }

@@ -899,6 +899,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetReviewSignature(plannerRuntime.reviewSignature)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
+	pl.SetWorkerSlotsFn(func() int { return s.workerSlotsForTask(t) })
 	// Ported from IcebergN2026/artex-ld@f89a374 server/task_llm.go（B1 审核闸门）：
 	// 送审即唤醒审核轮；审核开关每轮现读任务字段（跟随 PATCH 实时生效）。
 	pl.SetNotifyReview(func(int64) { s.wakeReviewRunner() })

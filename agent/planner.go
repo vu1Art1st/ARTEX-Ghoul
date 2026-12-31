@@ -180,6 +180,10 @@ func (p *Planner) taskPromptOverride() string {
 // steer_work tool can inject a mid-run course-correction into a running worker.
 func (p *Planner) SetSteerWork(fn func(intentID int64, msg string) error) { p.steerWork = fn }
 
+// SetWorkerSlotsFn wires the G3.4 portfolio snapshot's concurrency-slot view to
+// the host's real per-task worker count (nil = fall back to active slots only).
+func (p *Planner) SetWorkerSlotsFn(fn func() int) { p.workerSlotsFn = fn }
+
 // renderPlannerTodos formats the persistent planning todo for injection into the
 // wake-up prompt (empty when there are no todos yet — first wake-up).
 func renderPlannerTodos(items []actool.Todo) string {

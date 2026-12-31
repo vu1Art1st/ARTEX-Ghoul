@@ -39,6 +39,13 @@ func progressEnvSeconds(key string) time.Duration {
 	return time.Duration(n) * time.Second
 }
 
+// progressIntentBudget returns the optional per-intent time budget used for the
+// "25m or 60% of intent budget, whichever first" rule. Zero means unset (only
+// the 25m default window applies).
+func progressIntentBudget() time.Duration {
+	return progressEnvSeconds("GHOUL_PROGRESS_INTENT_BUDGET_SECONDS")
+}
+
 func progressTickerInterval(effectiveWindow time.Duration) time.Duration {
 	if effectiveWindow <= 0 {
 		effectiveWindow = agent.DefaultProgressWindow

@@ -1435,7 +1435,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	idle := newIdleStopTrackerForMode(workerIdleStopModeFromPG(e.m.pg))
 	// G3.5 跨意图进展窗口绩效门：观察有效进展；超窗先 steer 警告，再升级为
 	// 高优 Planner TriggerEvent（不绕过 Planner 直接 kill_work）。
-	progress := agent.NewProgressWindowChecker(progressWindowConfig(), time.Now(), 0)
+	progress := agent.NewProgressWindowChecker(progressWindowConfig(), time.Now(), progressIntentBudget())
 	progressStop := make(chan struct{})
 	defer close(progressStop)
 	taskEmit := func(a db.Activity) {

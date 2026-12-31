@@ -564,6 +564,13 @@ WHERE task_id=$1 AND btrim(username)<>'' ORDER BY 1 LIMIT $2`, taskID, maxFronti
 	return actors
 }
 
+// TaskFrontierActors exposes the task's actor dimension (anon + stored test
+// account usernames) for read-only projections such as G3.2's goal-mode
+// untested_frontier_summary. It never returns passwords/secrets.
+func (s *AssetStore) TaskFrontierActors(taskID int64) []string {
+	return s.taskFrontierActors(taskID)
+}
+
 // seedFrontierMatrix seeds non-actor-scoped classes with actor="" and
 // actor-scoped classes across each actor returned by taskFrontierActors.
 func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface, riskAreas []string) (int, bool, error) {

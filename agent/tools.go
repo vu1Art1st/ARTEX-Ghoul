@@ -1609,6 +1609,7 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		if err := applyFactConditioning(payload, it, it.Summary); err != nil {
 			return 0, err
 		}
+		t.annotateEvidenceRefValidation(payload)
 	}
 	// G3.2：state_key 是确定性索引/去重提示，不删除或合并文本结论。
 	// 开关全关时不写入，保持旧 payload 逐字节一致。

@@ -251,6 +251,30 @@ func (t *ToolSet) goalUntestedFrontierSummary(factNodes []*db.Node) map[string]a
 		return nil
 	}
 	actors := factActorRolesFromNodes(factNodes)
+	// G3.2 遗留风险收口：actor 维度同时对齐任务存储的测试账号（task_credentials），
+	// 与结构 Fact 里的 actor.role 合并去重；anon 与 anonymous 归一，绝不读取密码。
+	if t.as != nil {
+		seen := make(map[string]bool, len(actors)+1)
+		for _, a := range actors {
+			seen[strings.ToLower(a)] = true
+		}
+		for _, raw := range t.as.TaskFrontierActors(t.taskID) {
+			a := strings.TrimSpace(raw)
+			if a == "" {
+				continue
+			}
+			if strings.EqualFold(a, "anon") {
+				a = "anonymous"
+			}
+			key := strings.ToLower(a)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			actors = append(actors, a)
+		}
+		sort.Strings(actors)
+	}
 	return buildUntestedFrontierSummary(matrix, actors, untestedFrontierTopCells)
 }
 

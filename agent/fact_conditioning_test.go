@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -287,4 +288,52 @@ func TestRecordFactConditionedPayloadAndOverview(t *testing.T) {
 func jsonInt(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestEvidenceRefSoftValidation(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+
+	t.Setenv("GHOUL_EXPLORATION_HYPOTHESIS_V2", "true")
+	t.Setenv("ARTEX_EXPLORATION_HYPOTHESIS_V2", "")
+	t.Setenv("GHOUL_EXPLORATION_FRONTIER_GOAL", "false")
+	t.Setenv("ARTEX_EXPLORATION_FRONTIER_GOAL", "")
+
+	task, err := d.CreateTask("evidence refs", "synthetic goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	store := d.Exploration(task.ExplorationID)
+	tools := NewToolSet(store, "worker")
+	tools.SetTaskID(task.ID)
+
+	id, err := tools.recordOneFact(factItem{
+		Summary:   "probe",
+		ClaimType: factClaimTypePositive, ClaimScope: factClaimScopeSingleProbe,
+		Actor:      &factActor{Role: "anonymous"},
+		Conditions: &factConditions{Endpoint: "/x"},
+		EvidenceRefs: []factEvidenceRef{
+			{NodeID: 987654321},
+		},
+	}, 0)
+	if err != nil {
+		t.Fatalf("recordOneFact: %v", err)
+	}
+	node, err := store.GetNode(id)
+	if err != nil || node == nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(node.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	unresolved, _ := payload["evidence_refs_unresolved"].([]any)
+	if len(unresolved) != 1 || !strings.Contains(fmt.Sprint(unresolved[0]), "node_id=987654321") {
+		t.Fatalf("missing node_id evidence ref not annotated: %#v", payload["evidence_refs_unresolved"])
+	}
+	// 软校验不阻断写入，原 evidence_refs 仍保留。
+	if payload["evidence_refs"] == nil {
+		t.Fatal("evidence_refs must remain persisted")
+	}
 }
