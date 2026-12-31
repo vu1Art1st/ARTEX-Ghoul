@@ -80,6 +80,9 @@ func (t *ToolSet) createIntent(it intentItem, proposed bool, origin string, extr
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
+	if err := applyIntentTemplateToPayload(payload, it.Template); err != nil {
+		return 0, err
+	}
 	if proposed {
 		// 待审闸门双条件（§2.9.5）：强制写入，禁止 extraPayload 覆盖。
 		payload["review_status"] = "pending"

@@ -213,18 +213,26 @@ func (t *ToolSet) sendPlannerHint() actool.CoreTool {
 // review_enabled=false 时明确报错（§2.4：不得静默改投 open）。送审成功经 wakeReview 立即唤醒
 // ReviewRunner（§2.6：单个/批量都收口，不再只靠 60s 轮询）。
 func (t *ToolSet) addReviewIntent() actool.CoreTool {
+	props := map[string]any{
+		"summary":         str("意图描述（单条模式）：做什么+为什么"),
+		"priority":        intp("优先级 1-10，默认 5"),
+		"asset_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：目标资产 id（list_assets 返回的资产 id，不是探索节点 id）→ 资产锚点 + payload.asset_ids"},
+		"parent_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：上游锚点 id（只能填已存在的 fact/finding 节点 id），只建 derived_from 血缘，不产生资产锚点；顶层全新方向留空（自动挂 origin fact）"},
+		"replaces":        idp("可选：本条意图替代的旧意图 id（必须已存在）"),
+		"target_executor": str("可选：建议执行器标识（executor_key，必须是已注册且启用的自定义 agent）→ payload.pending_executor，审核通过时自动转正为正式 executor"),
+		"reason":          str("可选：送审理由/给审核人的说明（写入 payload.review_reason 供审核参考）"),
+		"intents":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "批量模式：每条 {summary,priority?,asset_ids?,parent_ids?,replaces?,target_executor?,reason?}。返回 ids 与本数组等长同序（失败项 id=0，详情见 errors）"},
+	}
+	if OrgScoutRoutingEnabled() {
+		props["template"] = map[string]any{
+			"type": "string", "enum": []string{IntentTemplateReconAssess},
+			"description": "可选：内置意图模板。template=recon_assess 送审短预算只读侦察意图（硬上限 40 次工具调用/15 分钟，只读探测与文档读取，完成时写回 recon_assessment Fact）",
+		}
+		props["intents"] = map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "批量模式：每条 {summary,priority?,asset_ids?,parent_ids?,replaces?,target_executor?,reason?,template?}。返回 ids 与本数组等长同序（失败项 id=0，详情见 errors）"}
+	}
 	return t.writeExpTool("add_review_intent",
 		"【送审】提交一条意图进入人工审核：落 proposed + review_status=pending + executor='review' 占位，不会直接执行，只被审核面板/审核轮拾取；审核通过后同一节点转 open（资产与血缘保持不变）。与 add_intent（直投 open、立即执行）不同，本工具只送审。支持单条或 intents 数组批量。",
-		obj(map[string]any{
-			"summary":         str("意图描述（单条模式）：做什么+为什么"),
-			"priority":        intp("优先级 1-10，默认 5"),
-			"asset_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：目标资产 id（list_assets 返回的资产 id，不是探索节点 id）→ 资产锚点 + payload.asset_ids"},
-			"parent_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：上游锚点 id（只能填已存在的 fact/finding 节点 id），只建 derived_from 血缘，不产生资产锚点；顶层全新方向留空（自动挂 origin fact）"},
-			"replaces":        idp("可选：本条意图替代的旧意图 id（必须已存在）"),
-			"target_executor": str("可选：建议执行器标识（executor_key，必须是已注册且启用的自定义 agent）→ payload.pending_executor，审核通过时自动转正为正式 executor"),
-			"reason":          str("可选：送审理由/给审核人的说明（写入 payload.review_reason 供审核参考）"),
-			"intents":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "批量模式：每条 {summary,priority?,asset_ids?,parent_ids?,replaces?,target_executor?,reason?}。返回 ids 与本数组等长同序（失败项 id=0，详情见 errors）"},
-		}),
+		obj(props),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			// §2.4：审核总开关在落库前即时校验（不是一轮开始时的快照）；false 明确报错，
 			// 绝不静默改调 add_intent（否则模型以为已送审，实际绕过审核直接执行）。

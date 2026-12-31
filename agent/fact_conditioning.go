@@ -493,6 +493,11 @@ func factStructuredPayloadFields(m map[string]any, p map[string]any) {
 	if v, ok := p["original_summary"]; ok && v != nil && v != "" {
 		m["original_summary"] = v
 	}
+	if OrgScoutRoutingEnabled() {
+		if v, ok := p[ReconAssessmentField]; ok && v != nil {
+			m[ReconAssessmentField] = v
+		}
+	}
 }
 
 func factEvidenceRefInt(v any) (int64, bool) {

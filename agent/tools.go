@@ -45,6 +45,15 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		if ys := yieldsOf[n.ID]; len(ys) > 0 {
 			m["yields"] = ys // 下游：本意图产生了哪些事实/发现
 		}
+		// G4.1：侦察模板意图的模板与硬预算随意图透出（仅开关开启时展示）。
+		if OrgScoutRoutingEnabled() {
+			if tpl, ok := p["template"].(string); ok && tpl != "" {
+				m["template"] = tpl
+			}
+			if b, ok := p["budget"]; ok && b != nil {
+				m["budget"] = b
+			}
+		}
 		out = append(out, m)
 	}
 	return out
@@ -402,11 +411,23 @@ func jsonResult(v any) (actool.Result, error) {
 // --- read tools (planner + worker) ---
 
 func (t *ToolSet) graphOverview() actool.CoreTool {
+	props := map[string]any{}
+	if OrgScoutRoutingEnabled() {
+		props["asset_id"] = idp("可选：仅返回该资产关联的 recon_assessments（侦察预评估）；不传返回全部资产的评估。")
+	}
 	return t.readExpTool("graph_overview",
 		"(探索链路图)探索态势蒸馏摘要：资产计数、无接口的站点、frontier、发现、hints(人类/主 agent 的战略提示，生成意图时须纳入)。规划时先调它。",
-		obj(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
-			return jsonResult(t.graphOverviewData())
+		obj(props),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var assetID int64
+			if OrgScoutRoutingEnabled() && len(in) > 0 {
+				var a struct {
+					AssetID int64 `json:"asset_id"`
+				}
+				_ = json.Unmarshal(in, &a)
+				assetID = a.AssetID
+			}
+			return jsonResult(t.graphOverviewDataFiltered(assetID))
 		})
 }
 
@@ -415,6 +436,10 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 // the model needn't spend a turn calling the tool — every plan round starts with
 // an empty context and always needs this first).
 func (t *ToolSet) graphOverviewData() map[string]any {
+	return t.graphOverviewDataFiltered(0)
+}
+
+func (t *ToolSet) graphOverviewDataFiltered(assetFilter int64) map[string]any {
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
 	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
@@ -624,6 +649,17 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	if ExplorationBudgetViewEnabled() {
 		if snap := t.explorationPortfolioSnapshotCurrent(); snap != nil {
 			out["portfolio_snapshot"] = snap
+		}
+	}
+	// G4.1：侦察预评估高亮块（仅 ORG_SCOUT_ROUTING 开启；支持按资产查询）。
+	if OrgScoutRoutingEnabled() {
+		items := t.reconAssessmentsOverviewFor(factNodes, assetFilter)
+		if len(items) > 0 || assetFilter > 0 {
+			out["recon_assessments"] = items
+			out["recon_assessment_note"] = reconAssessmentOverviewNote
+			if assetFilter > 0 {
+				out["recon_assessments_asset_id"] = assetFilter
+			}
 		}
 	}
 	// coverage：粗略的资产测试覆盖度参考——范围(task_scope)内的资产里，被 fact 碰过的
@@ -1171,6 +1207,8 @@ type intentItem struct {
 	ParentIDs []json.RawMessage `json:"parent_ids"`
 	Priority  int               `json:"priority"`
 	ChainTags []string          `json:"chain_tags"`
+	// G4.1：内置意图模板名（仅 ORG_SCOUT_ROUTING 开启时生效；空=普通意图）。
+	Template string `json:"template,omitempty"`
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B1 审核闸门）：
 	// 送审时的建议执行器（写 payload.pending_executor，批准转正）。直投 add_intent 不使用。
 	TargetExecutor string `json:"target_executor,omitempty"`
@@ -1251,6 +1289,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
+	if err := applyIntentTemplateToPayload(payload, it.Template); err != nil {
+		return 0, err
+	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
 		return 0, err
@@ -1272,16 +1313,24 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
+	props := map[string]any{
+		"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+		"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
+		"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
+		"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
+		"priority":   intp("优先级 0-10，默认5"),
+		"chain_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "按该方向的主要攻击面打 1-2 个链标签（web/ad/app/priv/pwn/recon/rev/pivot/meta）——引擎据此给执行 worker 注入对应场景的反问决策骨架；拿不准留空由引擎按关键词自动匹配。"},
+	}
+	if OrgScoutRoutingEnabled() {
+		props["intents"] = map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority/template）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}}
+		props["template"] = map[string]any{
+			"type": "string", "enum": []string{IntentTemplateReconAssess},
+			"description": "可选：内置意图模板。template=recon_assess 创建短预算只读侦察意图（硬上限 40 次工具调用/15 分钟，只读探测与文档读取，完成时写回 recon_assessment Fact）；不传为普通意图。",
+		}
+	}
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向，不是固定类型——用 summary 一句话自由描述要探索/验证/利用什么。\n"+
 		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。",
-		obj(map[string]any{
-			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
-			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
-			"priority":   intp("优先级 0-10，默认5"),
-			"chain_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "按该方向的主要攻击面打 1-2 个链标签（web/ad/app/priv/pwn/recon/rev/pivot/meta）——引擎据此给执行 worker 注入对应场景的反问决策骨架；拿不准留空由引擎按关键词自动匹配。"},
-		}),
+		obj(props),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Intents    []intentItem `json:"intents"`
@@ -1574,6 +1623,9 @@ type factItem struct {
 	EvidenceRefs   []factEvidenceRef `json:"evidence_refs"`
 	Validity       *factValidity     `json:"validity"`
 	ParameterClass string            `json:"parameter_class"`
+	// G4.1 侦察预评估结构化 Fact（仅 ORG_SCOUT_ROUTING 开启时校验/落库）。
+	// 保留原始 JSON，避免反序列化类型错误被静默吞掉而绕过 schema 校验。
+	ReconAssessment json.RawMessage `json:"recon_assessment"`
 }
 
 // Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）
@@ -1591,6 +1643,7 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
 	}
+	anchors := pidList(it.AssetIDs)
 	payload := map[string]any{"summary": it.Summary}
 	if it.Detail != "" {
 		payload["detail"] = it.Detail
@@ -1616,6 +1669,21 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if ExplorationHypothesisV2Enabled() || ExplorationFrontierGoalEnabled() {
 		applyFactStateKey(payload, it)
 	}
+	// G4.1：recon_assess 侦察预评估结构化 Fact（仅开关开启时校验/落库）。
+	if raw := strings.TrimSpace(string(it.ReconAssessment)); OrgScoutRoutingEnabled() && raw != "" && raw != "null" {
+		var assessment map[string]any
+		if err := json.Unmarshal(it.ReconAssessment, &assessment); err != nil || assessment == nil {
+			return 0, fmt.Errorf("recon_assessment 必须是 JSON 对象：%v", err)
+		}
+		norm, err := normalizeReconAssessment(assessment)
+		if err != nil {
+			return 0, err
+		}
+		payload[ReconAssessmentField] = norm
+		if len(anchors) > 0 {
+			payload["asset_ids"] = anchors
+		}
+	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
 		intent = defaultIntent
@@ -1627,7 +1695,7 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		}
 	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, pidList(it.AssetIDs))
+	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
 	if err != nil {
 		return 0, err
 	}
@@ -1699,6 +1767,9 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			"description": "【可选，条件化 Fact】结论有效期：{target_version_hash}。",
 			"properties":  map[string]any{"target_version_hash": str("目标版本/指纹哈希")},
 		}
+	}
+	if OrgScoutRoutingEnabled() {
+		factProps["recon_assessment"] = ReconAssessmentSchema()
 	}
 	return t.writeExpTool("record_fact", "把探索【事实/结论】写入探索图，连到产生它的意图（intent_id）。用于记录探索结果——包括指纹/枚举等【正向结论】，和'端口关闭'/'参数不可注入'/'未发现登录入口'等【否定结论】。\n"+
 		"⚠️一次探索的多个观察要【汇总成一条事实】，不要拆成多条，可以合并成一条事实的就尽量用一条事实表示：summary=对本次结论的总结性一句话，detail=相关细节（可含多个具体项）。例：指纹意图→一条事实 {summary:'识别了 X 站点的技术栈与响应特征', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}，而不是状态码、指纹、标题各记一条。一条意图通常只产出一条事实，拆太碎会让图谱无限膨胀。\n"+

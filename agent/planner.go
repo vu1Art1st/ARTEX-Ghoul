@@ -454,6 +454,9 @@ func plannerSystemSegments(goal, dataDir, workDir, taskOverride, now string) []p
 	if ExplorationBudgetViewEnabled() {
 		segments = append(segments, promptSegment{Name: "portfolio_discipline", Text: plannerPortfolioDiscipline})
 	}
+	if OrgScoutRoutingEnabled() {
+		segments = append(segments, promptSegment{Name: "scout_routing_discipline", Text: plannerScoutRoutingDiscipline})
+	}
 	if UntrustedBoundaryEnabled() {
 		segments = append(segments,
 			promptSegment{Name: "untrusted_data_rules", Text: untrustedDataRules},

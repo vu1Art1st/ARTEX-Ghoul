@@ -468,6 +468,9 @@ func renderIntentTask(intent *db.Node) string {
 func renderWorkerIntentContext(intent *db.Node, assetsJSON string) string {
 	var b strings.Builder
 	b.WriteString(renderIntentTask(intent))
+	if isReconAssessIntent(intent) {
+		b.WriteString(reconAssessWorkerGuidance())
+	}
 	b.WriteString(chainskel.ForIntent(intent.Payload))
 	b.WriteString(chainskel.RefsGuideForIntent(intent.Payload))
 	if assetsJSON != "" {
@@ -542,6 +545,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// worker 刻意不给 MultiEdit/Glob/Grep：文件精改用 Edit、检索走 Bash(grep/find)，
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
+	// G4.1：recon_assess 意图只保留只读探测、文档读取与探索图写回工具。
+	base = filterToolsForIntent(intent, base)
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
 	tsx.SetRunDir(runDir)
@@ -574,6 +579,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
+	if isReconAssessIntent(intent) {
+		tools = filterToolsForIntent(intent, tools)
+		def = DeferredInfo{}
+		tools = wrapReconToolBudget(intent, tools)
+	}
 
 	// system 只保留角色级固定段；意图、L3 chainskel 骨架、refs 指引、意图锚定资产与
 	// 启动指令全部放进首条 user 上下文块（见下方 input），避免 per-intent 内容改写
@@ -611,7 +621,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
-	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
+	effMaxTurns, effRunTimeout := clampIntentBudget(intent, w.maxTurns, w.runTimeout)
+	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effRunTimeout)
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
@@ -649,7 +660,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
 		BashEnv:    uaEnv(bashEnv, w.uaForTask(taskID)),
 		WorkingDir: runDir,
-		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxTurns:   effMaxTurns, // 0 = unlimited；recon_assess 模板收紧到硬上限
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
 		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
 		MaxDuration: maxDur,
