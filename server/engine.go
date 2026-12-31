@@ -218,6 +218,9 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+	// G4.4 periodic reviewer state (per-task tick state inside the shared tracker).
+	reviewerMu sync.Mutex
+	reviewer   *agent.PeriodicReviewer
 }
 
 type taskRuntime struct {
@@ -1073,6 +1076,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		defer retryTicker.Stop()
 		retryTick = retryTicker.C
 	}
+	// G4.4：ORG_REVIEWER_TICK 开启时每任务独立 reviewerTicker（默认 10 分钟）；
+	// 关闭时保持 nil channel，不产生额外 DB 查询/LLM 调用。
+	var reviewerTickC <-chan time.Time
+	if agent.OrgReviewerTickEnabled() {
+		reviewerTicker := time.NewTicker(agent.DefaultReviewerTickInterval)
+		defer reviewerTicker.Stop()
+		reviewerTickC = reviewerTicker.C
+		e.periodicReviewer().PrimeTask(t.ID, agent.ExplorationMaxNodeID(t.Store))
+	}
 	var plannerRetryTimer *time.Timer
 	var plannerRetryC <-chan time.Time
 	plannerRetryAttempt := 0
@@ -1327,6 +1339,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case <-retryTick:
 			// 收官失败 → 到了持久化退避时间就重新申请终验（不做常规规划轮）。
 			e.retryCompletion(ctx, t)
+			continue
+		case <-reviewerTickC:
+			// G4.4：周期 Reviewer（仅活跃任务且有新节点时真正调用 LLM）。
+			e.runPeriodicReviewer(ctx, t)
 			continue
 		case <-plannerRetryC:
 			// planner 临时失败后的退避重试；到点后走一次普通规划轮。
