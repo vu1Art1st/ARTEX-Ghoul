@@ -421,6 +421,10 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": p["text"]})
 	}
 	out["goals"] = gsum
+	// G3.3：凭据与前置依赖 DAG（只读元数据，不含 secret）。
+	if dag := t.credentialDAGData(goals); dag != nil {
+		out["credential_dag"] = dag
+	}
 	// hints: 人类/主 agent 通过 add_hint 挂上图的战略提示；folded in so the
 	// planner reads them every round when generating intents (否则只写不读).
 	hints, _ := t.ts.ListByKind(db.KindHint, 50)
@@ -1746,8 +1750,9 @@ func (t *ToolSet) addOneHint(it hintItem) (int64, error) {
 }
 
 type goalItem struct {
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass"`
+	Text                  string               `json:"text"`
+	VulnClass             string               `json:"vulnclass"`
+	RequiredPrerequisites goalPrerequisiteList `json:"required_prerequisites"`
 }
 
 // addOneGoal 挂一条 goal 节点(open)到探索图:连到任务根(origin fact,rel spawns)。
@@ -1761,6 +1766,9 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
 		payload["vulnclass"] = vc
+	}
+	if reqs := goalPrerequisitePayload(it.RequiredPrerequisites); len(reqs) > 0 {
+		payload["required_prerequisites"] = reqs
 	}
 	origin := t.worker
 	if origin == "" {
@@ -1784,9 +1792,14 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 			"★优先批量:多个目标放进 goals 数组一次提交,返回 ids 与之等长同序(失败项 id=0,详情见 errors)。单条则省略 goals 直接给顶层 text。\n"+
 			"vulnclass 可选:对应漏洞类(如 SQLi/IDOR),业务逻辑类目标留空。目标是否达成由系统判定标记 met,本工具只负责新增。",
 		obj(map[string]any{
-			"goals":     map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"goals":     map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)+ required_prerequisites(可选,前置凭据名数组或 {name,source_hint} 对象数组)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"text":      str("[单条] 一个独立可验证的最终目标"),
 			"vulnclass": str("[单条] 对应漏洞类(若明确),如 SQLi/IDOR;业务逻辑目标可留空"),
+			"required_prerequisites": map[string]any{
+				"type":        "array",
+				"description": "[单条,可选] 达成该目标所需的前置凭据/条件名称数组（如 [\"api_token_b\"]），或 {name, source_hint} 对象数组（source_hint 用于标记尚未探索的来源区域）。",
+				"items":       map[string]any{"type": "string"},
+			},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {

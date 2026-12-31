@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "review_note": "Reviewed G1.2 baseline. Semantic/permission changes to tool contracts or system segments require explicit reviewer approval; never regenerate this file to hide accidental drift.",
+  "review_note": "Reviewed G1.2 baseline; intentionally updated for reviewed G3.3 record_credential DAG metadata fields (issuer_fact_id/unlocks/required_for/expires_at). Other semantic/permission changes require explicit review; never regenerate this file to hide accidental drift.",
   "roles": {
     "planner": {
       "schema_version": 1,
@@ -366,8 +366,8 @@
         },
         {
           "name": "record_credential",
-          "semantic_sha256": "aeac0356d6c25c22d6af987f665bb8f712ab89b1c0f1f9cfd6ac5a92e764827c",
-          "full_sha256": "be57a023e380f9b86a9dda5ea793f1a2178b853c1cde5e5933022a3eb37eb8af"
+          "semantic_sha256": "965803205f016e792919feb8b2a28bd4f6de40e255d0699b6bbc369a8620d605",
+          "full_sha256": "936d0ee6f097cae0ce301b8df22066ab2d2838e20e207f6c5755aa4b63564318"
         },
         {
           "name": "record_fact",
@@ -420,7 +420,14 @@
           "full_sha256": "44ab1a8738afa5c19592da0997d892ef03a100992043e3edbc376f017905ff7c"
         }
       ],
-      "tools_sha256": "33a5b3d4fa80a0726fede769be9660c671d22ce19cbd1d74ad79dc57e2efa1e1"
+      "tools_sha256": "7785816f87a25049aec406460c7040b5dfa49fab32b3aec03234630e5dabc79d",
+      "volatile": [
+        {
+          "kind": "timestamp",
+          "location": "tool:record_credential:schema.properties.expires_at.description#0",
+          "placeholder": "\u003ctimestamp\u003e"
+        }
+      ]
     }
   }
 }

@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -28,16 +30,55 @@ const (
 // CredentialRecord 是 credentials 表的一行。Secret 在 Go 层是明文;Create 加密、
 // Get/ListByTask 解密,密钥不出 CredentialStore。
 type CredentialRecord struct {
-	ID          int64     `json:"id"`
-	TaskID      int64     `json:"task_id"`
-	HostAssetID int64     `json:"host_asset_id,omitempty"`
-	Username    string    `json:"username"`
-	CredType    string    `json:"cred_type"`
-	Secret      string    `json:"secret"` // 明文;落库时加密
-	Domain      string    `json:"domain,omitempty"`
-	Source      string    `json:"source"`
-	Verified    bool      `json:"verified"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          int64  `json:"id"`
+	TaskID      int64  `json:"task_id"`
+	HostAssetID int64  `json:"host_asset_id,omitempty"`
+	Username    string `json:"username"`
+	CredType    string `json:"cred_type"`
+	Secret      string `json:"secret"` // 明文;落库时加密
+	Domain      string `json:"domain,omitempty"`
+	Source      string `json:"source"`
+	Verified    bool   `json:"verified"`
+	// G3.3 凭据前置依赖 DAG 元数据（不回显到 Planner 的 secret 之外字段）。
+	IssuerFactID int64      `json:"issuer_fact_id,omitempty"`
+	Unlocks      []string   `json:"unlocks,omitempty"`
+	RequiredFor  []string   `json:"required_for,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// NormalizeCredentialMetaList trims, drops empty entries and de-duplicates
+// credential DAG metadata lists while preserving input order.
+func NormalizeCredentialMetaList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func credentialMetaJSONList(in []string) string {
+	norm := NormalizeCredentialMetaList(in)
+	if len(norm) == 0 {
+		return "[]"
+	}
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
 }
 
 // ValidCredType 校验凭据类型。
@@ -133,23 +174,39 @@ func (s *CredentialStore) Create(ctx context.Context, rec *CredentialRecord) (in
 	}
 	var id int64
 	err = s.d.QueryRowContext(ctx, `
-INSERT INTO credentials(task_id, host_asset_id, username, cred_type, secret, domain, source, verified)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO credentials(task_id, host_asset_id, username, cred_type, secret, domain, source, verified,
+    issuer_fact_id, unlocks, required_for, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12)
 RETURNING id`,
 		rec.TaskID, nilIfZero(rec.HostAssetID), rec.Username, rec.CredType, enc,
-		rec.Domain, rec.Source, rec.Verified).Scan(&id)
+		rec.Domain, rec.Source, rec.Verified, nilIfZero(rec.IssuerFactID),
+		credentialMetaJSONList(rec.Unlocks), credentialMetaJSONList(rec.RequiredFor),
+		rec.ExpiresAt).Scan(&id)
 	return id, err
 }
 
 const credentialCols = `id, task_id, COALESCE(host_asset_id,0), username, cred_type, secret,
-	domain, source, verified, created_at`
+	domain, source, verified, COALESCE(issuer_fact_id,0), unlocks, required_for, expires_at, created_at`
 
 func (s *CredentialStore) scan(row interface{ Scan(...any) error }) (*CredentialRecord, error) {
 	var r CredentialRecord
 	var enc string
+	var unlocksRaw, requiredRaw []byte
+	var expires sql.NullTime
 	if err := row.Scan(&r.ID, &r.TaskID, &r.HostAssetID, &r.Username, &r.CredType, &enc,
-		&r.Domain, &r.Source, &r.Verified, &r.CreatedAt); err != nil {
+		&r.Domain, &r.Source, &r.Verified, &r.IssuerFactID, &unlocksRaw, &requiredRaw,
+		&expires, &r.CreatedAt); err != nil {
 		return nil, err
+	}
+	if len(unlocksRaw) > 0 {
+		_ = json.Unmarshal(unlocksRaw, &r.Unlocks)
+	}
+	if len(requiredRaw) > 0 {
+		_ = json.Unmarshal(requiredRaw, &r.RequiredFor)
+	}
+	if expires.Valid {
+		t := expires.Time
+		r.ExpiresAt = &t
 	}
 	plain, err := s.decrypt(enc)
 	if err != nil {

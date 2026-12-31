@@ -30,13 +30,25 @@ func (t *ToolSet) recordCredential() actool.CoreTool {
 			"同一凭据重复登记会自动去重并刷新 last_seen；认证成功请改用 mark_credential_verified，不要重复调用本工具表达认证。\n"+
 			"返回：{credential_id, asset_id, relation:\"discovered\"}，不回显 secret。",
 		obj(map[string]any{
-			"asset_id":  intp("凭据的发现资产 id（必填，须在任务范围内）"),
-			"cred_type": str("凭据类型，如 password/hash/token/key/cookie（必填）"),
-			"username":  str("账号名（可选）"),
-			"domain":    str("账号所属域/租户，如 CORP（可选）"),
-			"secret":    str("凭据本体：密码/哈希/token 等（必填，仅用于写入与去重，不会在任何读取中回显）"),
-			"target":    str("该凭据适用的协议/服务，如 smb/rdp/ssh（可选）"),
-			"source":    str("发现来源，如 文件路径/配置项/内存区域/流量会话（可选，建议填写）"),
+			"asset_id":       intp("凭据的发现资产 id（必填，须在任务范围内）"),
+			"cred_type":      str("凭据类型，如 password/hash/token/key/cookie（必填）"),
+			"username":       str("账号名（可选）"),
+			"domain":         str("账号所属域/租户，如 CORP（可选）"),
+			"secret":         str("凭据本体：密码/哈希/token 等（必填，仅用于写入与去重，不会在任何读取中回显）"),
+			"target":         str("该凭据适用的协议/服务，如 smb/rdp/ssh（可选）"),
+			"source":         str("发现来源，如 文件路径/配置项/内存区域/流量会话（可选，建议填写）"),
+			"issuer_fact_id": intp("【G3.3 可选】签发/发现该凭据的探索图 fact 节点 id（来源 fact_id）"),
+			"unlocks": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "【G3.3 可选】该凭据可解锁的 endpoint/角色/业务动作描述，或它满足的前置凭据名称",
+			},
+			"required_for": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "【G3.3 可选】关联的 Goal id / 阶段标签 / 前置名称",
+			},
+			"expires_at": str("【G3.3 可选】凭据过期时间（RFC3339，如 2026-12-31T23:59:59Z 或 YYYY-MM-DD）"),
 			"extra": map[string]any{
 				"type":        "object",
 				"description": "附加结构化信息（可选，如 hash 类型、过期时间）",
@@ -50,14 +62,18 @@ func (t *ToolSet) recordCredential() actool.CoreTool {
 				return actool.Errorf("record_credential 需要任务上下文(当前无 task)"), nil
 			}
 			var a struct {
-				AssetID  int64          `json:"asset_id"`
-				CredType string         `json:"cred_type"`
-				Username string         `json:"username"`
-				Domain   string         `json:"domain"`
-				Secret   string         `json:"secret"`
-				Target   string         `json:"target"`
-				Source   string         `json:"source"`
-				Extra    map[string]any `json:"extra"`
+				AssetID      int64          `json:"asset_id"`
+				CredType     string         `json:"cred_type"`
+				Username     string         `json:"username"`
+				Domain       string         `json:"domain"`
+				Secret       string         `json:"secret"`
+				Target       string         `json:"target"`
+				Source       string         `json:"source"`
+				Extra        map[string]any `json:"extra"`
+				IssuerFactID int64          `json:"issuer_fact_id"`
+				Unlocks      []string       `json:"unlocks"`
+				RequiredFor  []string       `json:"required_for"`
+				ExpiresAt    string         `json:"expires_at"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
@@ -79,12 +95,39 @@ func (t *ToolSet) recordCredential() actool.CoreTool {
 			if len(assets) == 0 {
 				return actool.Errorf(fmt.Sprintf("asset_id=%d 不在当前任务范围内，拒绝登记（请确认资产归属或先用 list_assets 查询）", a.AssetID)), nil
 			}
+			issuerFactID := a.IssuerFactID
+			if issuerFactID == 0 {
+				issuerFactID = credentialExtraInt(a.Extra["issuer_fact_id"])
+			}
+			if issuerFactID == 0 {
+				issuerFactID = credentialExtraInt(a.Extra["source_fact_id"])
+			}
+			unlocks := a.Unlocks
+			if len(unlocks) == 0 {
+				unlocks = credentialExtraStrings(a.Extra["unlocks"])
+			}
+			requiredFor := a.RequiredFor
+			if len(requiredFor) == 0 {
+				requiredFor = credentialExtraStrings(a.Extra["required_for"])
+			}
+			var expiresAtRaw any = strings.TrimSpace(a.ExpiresAt)
+			if strings.TrimSpace(a.ExpiresAt) == "" {
+				expiresAtRaw = a.Extra["expires_at"]
+			}
+			expiresAt, err := parseCredentialExpiresAt(expiresAtRaw)
+			if err != nil {
+				return actool.Errorf("登记凭据失败: " + err.Error()), nil
+			}
 			credentialID, err := t.as.Credentials().UpsertDiscovered(db.AssetCredentialInput{
-				CredType: a.CredType,
-				Username: a.Username,
-				Domain:   a.Domain,
-				Secret:   a.Secret,
-				Extra:    a.Extra,
+				CredType:     a.CredType,
+				Username:     a.Username,
+				Domain:       a.Domain,
+				Secret:       a.Secret,
+				Extra:        a.Extra,
+				IssuerFactID: issuerFactID,
+				Unlocks:      unlocks,
+				RequiredFor:  requiredFor,
+				ExpiresAt:    expiresAt,
 			}, db.AssetCredentialLinkInput{
 				AssetID: a.AssetID,
 				Target:  a.Target,

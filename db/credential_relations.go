@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // 关系类型常量。
@@ -41,6 +42,11 @@ type AssetCredentialInput struct {
 	Domain   string
 	Secret   string // 用于写入与唯一键去重；读取投影会回填，agent 工具输出层负责剥离
 	Extra    map[string]any
+	// G3.3 凭据前置依赖 DAG 元数据，合并进 asset_credentials.extra JSONB。
+	IssuerFactID int64
+	Unlocks      []string
+	RequiredFor  []string
+	ExpiresAt    *time.Time
 }
 
 // AssetCredentialLinkInput 是凭据与资产关系的写入输入。
@@ -119,8 +125,24 @@ func upsertCredentialIdentity(tx *sql.Tx, c AssetCredentialInput) (int64, error)
 		credType = "unknown"
 	}
 	extra := "{}"
-	if len(c.Extra) > 0 {
-		raw, err := json.Marshal(c.Extra)
+	if len(c.Extra) > 0 || c.IssuerFactID > 0 || len(c.Unlocks) > 0 || len(c.RequiredFor) > 0 || c.ExpiresAt != nil {
+		merged := make(map[string]any, len(c.Extra)+4)
+		for k, v := range c.Extra {
+			merged[k] = v
+		}
+		if c.IssuerFactID > 0 {
+			merged["issuer_fact_id"] = c.IssuerFactID
+		}
+		if unlocks := NormalizeCredentialMetaList(c.Unlocks); len(unlocks) > 0 {
+			merged["unlocks"] = unlocks
+		}
+		if required := NormalizeCredentialMetaList(c.RequiredFor); len(required) > 0 {
+			merged["required_for"] = required
+		}
+		if c.ExpiresAt != nil {
+			merged["expires_at"] = c.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		raw, err := json.Marshal(merged)
 		if err != nil {
 			return 0, err
 		}
@@ -210,6 +232,166 @@ func (s *AssetCredentialStore) MarkVerified(credentialID, assetID int64, target,
 			Evidence: evidence,
 		})
 	})
+}
+
+// CredentialDAGEntry is the Planner-safe credential metadata projection: it
+// never carries the secret, only IDs, type, and DAG hints.
+type CredentialDAGEntry struct {
+	CredentialID    int64      `json:"credential_id"`
+	CredentialStore string     `json:"credential_store,omitempty"`
+	CredType        string     `json:"cred_type"`
+	Username        string     `json:"username,omitempty"`
+	Domain          string     `json:"domain,omitempty"`
+	IssuerFactID    int64      `json:"issuer_fact_id,omitempty"`
+	Unlocks         []string   `json:"unlocks,omitempty"`
+	RequiredFor     []string   `json:"required_for,omitempty"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	Source          string     `json:"source,omitempty"`
+}
+
+func credentialMetaStringList(v any) []string {
+	switch v := v.(type) {
+	case []string:
+		return NormalizeCredentialMetaList(v)
+	case []any:
+		raw := make([]string, 0, len(v))
+		for _, item := range v {
+			if item == nil {
+				continue
+			}
+			raw = append(raw, fmt.Sprint(item))
+		}
+		return NormalizeCredentialMetaList(raw)
+	case string:
+		return NormalizeCredentialMetaList([]string{v})
+	default:
+		return nil
+	}
+}
+
+func credentialMetaInt(v any) int64 {
+	switch v := v.(type) {
+	case float64:
+		return int64(v)
+	case json.Number:
+		n, _ := v.Int64()
+		return n
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case string:
+		var n int64
+		_, _ = fmt.Sscan(strings.TrimSpace(v), &n)
+		return n
+	default:
+		return 0
+	}
+}
+
+func credentialMetaTime(v any) *time.Time {
+	switch v := v.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return nil
+		}
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return &t
+			}
+		}
+	case float64:
+		if v > 0 {
+			t := time.Unix(int64(v), 0).UTC()
+			return &t
+		}
+	}
+	return nil
+}
+
+// CredentialDAGForTask returns all credentials visible to a task (current task
+// plus direct source tasks) with their DAG metadata, without secrets. It merges
+// the agent-facing asset_credentials store and the task credentials store;
+// CredentialStore marks which table each row came from.
+func (s *AssetCredentialStore) CredentialDAGForTask(taskID int64) ([]CredentialDAGEntry, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return nil, nil
+	}
+	out := []CredentialDAGEntry{}
+	rows, err := s.querier().Query(`WITH `+scopeTargetCTE+`
+SELECT c.id, c.cred_type, c.username, c.domain, c.extra::text,
+       COALESCE(MAX(NULLIF(l.source,'')), '')
+FROM asset_credentials c
+JOIN asset_credential_links l ON l.credential_id=c.id
+JOIN target t ON t.id=l.asset_id
+GROUP BY c.id, c.cred_type, c.username, c.domain, c.extra
+ORDER BY c.id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var e CredentialDAGEntry
+		var extraRaw string
+		if err := rows.Scan(&e.CredentialID, &e.CredType, &e.Username, &e.Domain, &extraRaw, &e.Source); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		e.CredentialStore = "asset_credentials"
+		if strings.TrimSpace(extraRaw) != "" {
+			var extra map[string]any
+			if json.Unmarshal([]byte(extraRaw), &extra) == nil {
+				e.IssuerFactID = credentialMetaInt(extra["issuer_fact_id"])
+				if e.IssuerFactID == 0 {
+					e.IssuerFactID = credentialMetaInt(extra["source_fact_id"])
+				}
+				e.Unlocks = credentialMetaStringList(extra["unlocks"])
+				e.RequiredFor = credentialMetaStringList(extra["required_for"])
+				e.ExpiresAt = credentialMetaTime(extra["expires_at"])
+			}
+		}
+		out = append(out, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Task credentials store (encrypted secret remains untouched; only metadata
+	// columns are selected).
+	crows, err := s.querier().Query(`WITH `+directTaskContextCTE+`
+SELECT id, cred_type, username, domain, COALESCE(issuer_fact_id,0),
+       unlocks::text, required_for::text, expires_at
+FROM credentials
+WHERE task_id IN (SELECT task_id FROM context_tasks)
+ORDER BY id`, taskID)
+	if err != nil {
+		return out, nil // metadata projection is advisory; keep asset rows
+	}
+	for crows.Next() {
+		var e CredentialDAGEntry
+		var unlocksRaw, requiredRaw string
+		var expires sql.NullTime
+		if err := crows.Scan(&e.CredentialID, &e.CredType, &e.Username, &e.Domain,
+			&e.IssuerFactID, &unlocksRaw, &requiredRaw, &expires); err != nil {
+			crows.Close()
+			return out, nil
+		}
+		e.CredentialStore = "credentials"
+		if strings.TrimSpace(unlocksRaw) != "" {
+			_ = json.Unmarshal([]byte(unlocksRaw), &e.Unlocks)
+		}
+		if strings.TrimSpace(requiredRaw) != "" {
+			_ = json.Unmarshal([]byte(requiredRaw), &e.RequiredFor)
+		}
+		if expires.Valid {
+			t := expires.Time
+			e.ExpiresAt = &t
+		}
+		out = append(out, e)
+	}
+	crows.Close()
+	return out, nil
 }
 
 // AggregateAuth 一次查询 asset_credential_links JOIN asset_credentials，同时取回
@@ -322,15 +504,15 @@ type AssetCredentialFullView struct {
 // IntranetAssetRow 是任务内网资产视图的一行：资产投影（含 C 段、extra KV 与
 // 端口）+ 该资产全部凭据关系（含 secret）。
 type IntranetAssetRow struct {
-	AssetID       int64                `json:"asset_id"`
-	AssetType     string               `json:"asset_type"`
-	AssetIP       string               `json:"asset_ip"`
-	AssetCSegment string               `json:"asset_c_segment,omitempty"`
-	AssetDomain   string               `json:"asset_domain,omitempty"`
-	OpenPorts     []PortService        `json:"open_ports,omitempty"`
-	Extra         map[string]any       `json:"extra,omitempty"`
-	CompanyID     int64                `json:"company_id,omitempty"`
-	CompanyName   string               `json:"company_name,omitempty"`
+	AssetID       int64                     `json:"asset_id"`
+	AssetType     string                    `json:"asset_type"`
+	AssetIP       string                    `json:"asset_ip"`
+	AssetCSegment string                    `json:"asset_c_segment,omitempty"`
+	AssetDomain   string                    `json:"asset_domain,omitempty"`
+	OpenPorts     []PortService             `json:"open_ports,omitempty"`
+	Extra         map[string]any            `json:"extra,omitempty"`
+	CompanyID     int64                     `json:"company_id,omitempty"`
+	CompanyName   string                    `json:"company_name,omitempty"`
 	Credentials   []AssetCredentialFullView `json:"credentials"`
 }
 

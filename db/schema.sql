@@ -2020,9 +2020,17 @@ CREATE TABLE IF NOT EXISTS credentials (
     domain        TEXT NOT NULL DEFAULT '', -- 域(如 CORP / corp.local)，空=本地账号
     source        TEXT NOT NULL DEFAULT '',
     verified      BOOLEAN NOT NULL DEFAULT false,
+    issuer_fact_id BIGINT,
+    unlocks       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    required_for  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    expires_at    TIMESTAMPTZ,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_credentials_task ON credentials(task_id);
+ALTER TABLE credentials ADD COLUMN IF NOT EXISTS issuer_fact_id BIGINT;
+ALTER TABLE credentials ADD COLUMN IF NOT EXISTS unlocks JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE credentials ADD COLUMN IF NOT EXISTS required_for JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE credentials ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 
 -- =====================================================================
 -- L. 多层代理隧道台账（内网渗透期 3a）
