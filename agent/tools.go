@@ -588,6 +588,13 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
 	out["related_tasks"] = t.relatedTaskOverviews()
+	// G3.2：Goal 模式下把“目标达成 ≠ 覆盖完整”的未测前沿摘要附在态势尾部。
+	// 仅在 EXPLORATION_FRONTIER_GOAL 开启且覆盖矩阵可用时注入；只读，不增删节点。
+	if ExplorationFrontierGoalEnabled() {
+		if summary := t.goalUntestedFrontierSummary(factNodes); summary != nil {
+			out["untested_frontier_summary"] = summary
+		}
+	}
 	// coverage：粗略的资产测试覆盖度参考——范围(task_scope)内的资产里，被 fact 碰过的
 	// 占比 + by_type(按类型的 总数/已测)。要看未测的具体资产由 agent 按需调 list_untested_assets 自行判断。仅任务上下文有。
 	// 资产覆盖度功能关闭时(coverageDisabled)：只保留 host_count(目标主机数的感知信息)，
@@ -979,6 +986,11 @@ func compactNode(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
 	m := map[string]any{"id": n.ID, "state": n.State, "summary": p["summary"]}
+	if n.Kind == db.KindFact {
+		// G3.1：条件化 Fact 的结构字段随摘要一起透出，供 Planner 区分身份/条件；
+		// 旧 Fact payload 没有这些字段时不会新增任何键。
+		factStructuredPayloadFields(m, p)
+	}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}
@@ -1523,6 +1535,14 @@ type factItem struct {
 	AssetIDs   []json.RawMessage `json:"asset_ids"`
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）：内网拓扑关系；nil=纯事实不建边。
 	Topology *factTopology `json:"topology"`
+	// G3.1 条件化 Fact 结构字段（仅 EXPLORATION_HYPOTHESIS_V2 开启时生效）。
+	ClaimType      string            `json:"claim_type"`
+	Actor          *factActor        `json:"actor"`
+	Conditions     *factConditions   `json:"conditions"`
+	ClaimScope     string            `json:"claim_scope"`
+	EvidenceRefs   []factEvidenceRef `json:"evidence_refs"`
+	Validity       *factValidity     `json:"validity"`
+	ParameterClass string            `json:"parameter_class"`
 }
 
 // Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）
@@ -1553,6 +1573,17 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if it.Topology != nil {
 		payload["topology"] = it.Topology
 	}
+	// G3.1：开关关闭时不触碰 payload/摘要，保持旧行为逐字节一致。
+	if ExplorationHypothesisV2Enabled() {
+		if err := applyFactConditioning(payload, it, it.Summary); err != nil {
+			return 0, err
+		}
+	}
+	// G3.2：state_key 是确定性索引/去重提示，不删除或合并文本结论。
+	// 开关全关时不写入，保持旧 payload 逐字节一致。
+	if ExplorationHypothesisV2Enabled() || ExplorationFrontierGoalEnabled() {
+		applyFactStateKey(payload, it)
+	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
 		intent = defaultIntent
@@ -1581,6 +1612,60 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 }
 
 func (t *ToolSet) recordFact() actool.CoreTool {
+	factProps := map[string]any{
+		"facts":      map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+		"summary":    str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
+		"intent_id":  idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
+		"detail":     str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
+		"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
+		"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
+		"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+		// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）：内网拓扑关系
+		"topology": map[string]any{"type": "object", "description": "【可选，仅记录内网拓扑关系时给】{discovery, src_ip, dst_ips, kind}：discovery=如何发现的（≤20字写手段不写结论）、src_ip=父节点/立足点内网 IP、dst_ips=目标内网 IP 数组（同方式同父同 kind 的一批）、kind=solid（已突破）| reachable（仅可达，缺省）。给了此字段则拓扑边自动生成。"},
+	}
+	if ExplorationHypothesisV2Enabled() {
+		factProps["claim_type"] = str("【可选，条件化 Fact】positive（已观察成立）| negative（否定观察）。否定结论只对该 actor/条件成立。")
+		factProps["actor"] = map[string]any{
+			"type":        "object",
+			"description": "【可选，条件化 Fact】作出结论时的身份：{role, credential_ref, auth_state}。缺省记为 actor=unspecified 并在展示层标注。",
+			"properties": map[string]any{
+				"role":           str("身份角色，如 anonymous/guest/user/admin"),
+				"credential_ref": str("使用的凭据引用（可选）"),
+				"auth_state":     str("认证状态，如 no_cookie/authenticated/invalid_session"),
+			},
+		}
+		factProps["conditions"] = map[string]any{
+			"type":        "object",
+			"description": "【可选，条件化 Fact】结论成立的条件：{endpoint, method, prerequisites, filter_state}。",
+			"properties": map[string]any{
+				"endpoint":        str("请求端点/路径"),
+				"method":          str("HTTP 方法"),
+				"prerequisites":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "前置条件列表"},
+				"filter_state":    str("过滤/状态机等前提状态"),
+				"parameter_class": str("参数类别（可选，用于 state_key 索引）"),
+			},
+		}
+		factProps["parameter_class"] = str("【可选，state_key 索引】参数类别（也可写在 conditions.parameter_class）；同一 endpoint/method/actor/auth/preconditions/parameter_class 得到相同 state_key。")
+		factProps["claim_scope"] = str("【可选，条件化 Fact】single_probe | actor_limited | vector_tested | counterexample_confirmed。negative 且为 vector_tested/counterexample_confirmed 时必须给 evidence_refs。")
+		factProps["evidence_refs"] = map[string]any{
+			"type":        "array",
+			"description": "【否定结论门禁】证据引用数组，每项至少给 transcript_uuid / traffic_id / artifact_id / node_id 之一。",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"transcript_uuid": str("原始 transcript UUID"),
+					"traffic_id":      str("流量记录 id"),
+					"artifact_id":     str("证据附件/文件 id"),
+					"node_id":         str("探索图节点 id"),
+				},
+			},
+		}
+		factProps["validity"] = map[string]any{
+			"type":        "object",
+			"description": "【可选，条件化 Fact】结论有效期：{target_version_hash}。",
+			"properties":  map[string]any{"target_version_hash": str("目标版本/指纹哈希")},
+		}
+	}
 	return t.writeExpTool("record_fact", "把探索【事实/结论】写入探索图，连到产生它的意图（intent_id）。用于记录探索结果——包括指纹/枚举等【正向结论】，和'端口关闭'/'参数不可注入'/'未发现登录入口'等【否定结论】。\n"+
 		"⚠️一次探索的多个观察要【汇总成一条事实】，不要拆成多条，可以合并成一条事实的就尽量用一条事实表示：summary=对本次结论的总结性一句话，detail=相关细节（可含多个具体项）。例：指纹意图→一条事实 {summary:'识别了 X 站点的技术栈与响应特征', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}，而不是状态码、指纹、标题各记一条。一条意图通常只产出一条事实，拆太碎会让图谱无限膨胀。\n"+
 		"★facts 数组用于一次写多条【彼此不同】的结论（每条可省略 intent_id，默认用顶层 intent_id）。返回 ids 数组，与 facts 等长同序。\n"+
@@ -1588,17 +1673,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · evidence=支撑本结论的【一行】关键证据（命令+最能证明的那一两行输出），**务必简洁**——细节已在 detail，这里不要再粘大段输出。\n"+
 		"  · confidence=observed（输出里直接看到）| inferred（据现象推断）。\n"+
 		"  · **否定类结论**（不可注入/端口关闭/未发现入口等）只写\"观察 + 试探性读法\"——陈述你实际看到什么，方向是否放弃由规划者综合全局定；务必给 evidence，手段没穷尽或证据弱（含只探一次、看起来像）标 inferred，确已穷尽且直接看到才标 observed。",
-		obj(map[string]any{
-			"facts":      map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"summary":    str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
-			"intent_id":  idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
-			"detail":     str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
-			"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
-			"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
-			// Ported from IcebergN2026/artex-ld@f89a374 agent/tools.go（B5）：内网拓扑关系
-			"topology": map[string]any{"type": "object", "description": "【可选，仅记录内网拓扑关系时给】{discovery, src_ip, dst_ips, kind}：discovery=如何发现的（≤20字写手段不写结论）、src_ip=父节点/立足点内网 IP、dst_ips=目标内网 IP 数组（同方式同父同 kind 的一批）、kind=solid（已突破）| reachable（仅可达，缺省）。给了此字段则拓扑边自动生成。"},
-		}),
+		obj(factProps),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Facts    []factItem `json:"facts"`

@@ -2,7 +2,11 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -14,7 +18,241 @@ const (
 	plannerFrontierTopUncovered = 10
 	plannerFrontierGatePreview  = 5
 	workerFrontierTopUncovered  = 25
+
+	untestedFrontierTopCells = 10
+	untestedFrontierNote     = "目标达成仅表示找到一条通路，不代表覆盖完整"
 )
+
+// factStateKey 计算确定性探索状态键：
+// sha256(endpoint|method|actor_role|auth_state|preconditions_hash|parameter_class)。
+// 只用于索引/去重提示，不用于自动删除或合并不同文本结论。
+func factStateKey(endpoint, method, actorRole, authState string, prerequisites []string, filterState, parameterClass string) string {
+	endpoint = strings.TrimSpace(endpoint)
+	method = strings.ToUpper(strings.TrimSpace(method))
+	actorRole = strings.ToLower(strings.TrimSpace(actorRole))
+	authState = strings.ToLower(strings.TrimSpace(authState))
+	parameterClass = strings.TrimSpace(parameterClass)
+	filterState = strings.TrimSpace(filterState)
+
+	preconditionsHash := ""
+	pre := make([]string, 0, len(prerequisites))
+	for _, p := range prerequisites {
+		if v := strings.TrimSpace(p); v != "" {
+			pre = append(pre, v)
+		}
+	}
+	if len(pre) > 0 || filterState != "" {
+		sort.Strings(pre)
+		sum := sha256.Sum256([]byte(strings.Join(pre, "\n") + "|" + filterState))
+		preconditionsHash = hex.EncodeToString(sum[:])
+	}
+	key := sha256.Sum256([]byte(strings.Join([]string{
+		endpoint, method, actorRole, authState, preconditionsHash, parameterClass,
+	}, "|")))
+	return hex.EncodeToString(key[:])
+}
+
+func factMapValue(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return nil
+}
+
+func factStringSliceValue(v any) []string {
+	switch v := v.(type) {
+	case []string:
+		return append([]string(nil), v...)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" && s != "<nil>" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// applyFactStateKey 为 Fact payload 写入 state_key（G3.2）。payload 已经过
+// G3.1 条件化时复用其中的 actor/conditions；否则从输入重新归一化。
+func applyFactStateKey(payload map[string]any, it factItem) {
+	actor := factMapValue(payload["actor"])
+	if actor == nil {
+		actor = normalizeFactActor(it.Actor)
+	}
+	cond := factMapValue(payload["conditions"])
+	if cond == nil {
+		cond = normalizeFactConditions(it.Conditions)
+	}
+	parameterClass := strings.TrimSpace(it.ParameterClass)
+	if parameterClass == "" {
+		parameterClass = factMapString(cond, "parameter_class")
+	}
+	payload["state_key"] = factStateKey(
+		factMapString(cond, "endpoint"),
+		factMapString(cond, "method"),
+		factMapString(actor, "role"),
+		factMapString(actor, "auth_state"),
+		factStringSliceValue(cond["prerequisites"]),
+		factMapString(cond, "filter_state"),
+		parameterClass,
+	)
+}
+
+func factActorRolesFromNodes(nodes []*db.Node) []string {
+	seen := map[string]bool{}
+	var roles []string
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		var p map[string]any
+		if json.Unmarshal(n.Payload, &p) != nil {
+			continue
+		}
+		actor := factMapValue(p["actor"])
+		role := strings.TrimSpace(factMapString(actor, "role"))
+		if role == "" {
+			continue
+		}
+		if !seen[role] {
+			seen[role] = true
+			roles = append(roles, role)
+		}
+	}
+	sort.Strings(roles)
+	return roles
+}
+
+// buildUntestedFrontierSummary 从只读 CoverageMatrix 生成 Goal 模式的未测前沿
+// 精简视图。它不写入 DB、不修改矩阵计数，也不因目标达成而把分支标为已覆盖。
+func buildUntestedFrontierSummary(matrix *CoverageMatrix, actors []string, topN int) map[string]any {
+	if matrix == nil {
+		return nil
+	}
+	if topN <= 0 {
+		topN = untestedFrontierTopCells
+	}
+	if len(actors) == 0 {
+		actors = []string{"unspecified"}
+	}
+	dimCounts := map[string]int{}
+	dims := make([]map[string]any, 0, len(matrix.ByDimension))
+	for _, d := range matrix.ByDimension {
+		if d.Total == 0 {
+			continue
+		}
+		dimCounts[d.Dimension] = d.Untested
+		dims = append(dims, map[string]any{
+			"dimension": d.Dimension,
+			"label":     d.Label,
+			"total":     d.Total,
+			"untested":  d.Untested,
+			"open":      d.Open,
+			"running":   d.Running,
+			"done":      d.Done,
+		})
+	}
+	type gapView struct {
+		assetType string
+		dimension string
+		label     string
+		untested  int
+		samples   []string
+	}
+	gaps := make([]gapView, 0, len(matrix.TopGaps))
+	for _, g := range matrix.TopGaps {
+		if g.Untested <= 0 {
+			continue
+		}
+		gaps = append(gaps, gapView{
+			assetType: g.AssetType, dimension: g.Dimension, label: g.Label,
+			untested: g.Untested, samples: g.Samples,
+		})
+	}
+	if len(gaps) == 0 && len(matrix.Cells) > 0 {
+		cells := append([]CoverageCell(nil), matrix.Cells...)
+		sort.SliceStable(cells, func(i, j int) bool {
+			if cells[i].Untested != cells[j].Untested {
+				return cells[i].Untested > cells[j].Untested
+			}
+			if cells[i].Dimension != cells[j].Dimension {
+				return cells[i].Dimension < cells[j].Dimension
+			}
+			return cells[i].AssetType < cells[j].AssetType
+		})
+		for _, c := range cells {
+			if c.Untested <= 0 {
+				continue
+			}
+			gaps = append(gaps, gapView{
+				assetType: c.AssetType, dimension: c.Dimension,
+				label: DimensionLabel(c.Dimension), untested: c.Untested,
+			})
+		}
+	}
+
+	totalCandidates := len(gaps) * len(actors)
+	top := make([]map[string]any, 0, topN)
+	for _, actor := range actors {
+		for _, g := range gaps {
+			if len(top) >= topN {
+				break
+			}
+			cell := map[string]any{
+				"asset_type": g.assetType,
+				"dimension":  g.dimension,
+				"label":      g.label,
+				"untested":   g.untested,
+				"actor":      actor,
+			}
+			if len(g.samples) > 0 {
+				cell["samples"] = g.samples
+			}
+			top = append(top, cell)
+		}
+		if len(top) >= topN {
+			break
+		}
+	}
+	summary := map[string]any{
+		"note":                      untestedFrontierNote,
+		"task_mode":                 db.TaskModeGoal,
+		"source":                    "coverage_matrix",
+		"assets":                    matrix.Assets,
+		"tested_assets":             matrix.Tested,
+		"untested_assets":           matrix.UntestedAssets,
+		"untested_dimension_counts": dimCounts,
+		"dimensions":                dims,
+		"actors":                    actors,
+		"top_limit":                 topN,
+		"top_cells":                 top,
+		"truncated":                 totalCandidates > len(top),
+		"untested_candidate_cells":  totalCandidates,
+	}
+	return summary
+}
+
+// goalUntestedFrontierSummary 在 Goal 模式、EXPLORATION_FRONTIER_GOAL 开启且
+// 覆盖矩阵可用时返回未测前沿摘要；其他情况返回 nil（不增加上下文开销）。
+func (t *ToolSet) goalUntestedFrontierSummary(factNodes []*db.Node) map[string]any {
+	if t == nil || t.as == nil || t.ts == nil || t.taskID <= 0 || t.coverageDisabled {
+		return nil
+	}
+	mode, _, _, err := t.as.TaskCoverageConfig(t.taskID)
+	if err != nil || mode != db.TaskModeGoal {
+		return nil
+	}
+	matrix := t.coverageMatrix()
+	if matrix == nil || matrix.Assets == 0 {
+		return nil
+	}
+	actors := factActorRolesFromNodes(factNodes)
+	return buildUntestedFrontierSummary(matrix, actors, untestedFrontierTopCells)
+}
 
 func (t *ToolSet) loadCoverageFrontier(topN int) (*db.CoverageFrontierReport, error) {
 	if t.frontierSummaryFn != nil {
