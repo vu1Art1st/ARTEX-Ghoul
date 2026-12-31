@@ -36,6 +36,7 @@ type Planner struct {
 	window            int                                    // context window in tokens (for compaction)
 	windowFn          func() int                             // optional dynamic task-chain minimum
 	maxTurns          int                                    // max agent turns per run (0 = unlimited)
+	workerSlotsFn     func() int                             // G3.4: optional active worker slot resolver
 	killWork          func(intentID int64) error             // engine callback to terminate a running work (nil = off)
 	steerWork         func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
 	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
@@ -441,6 +442,9 @@ func plannerSystemSegments(goal, dataDir, workDir, taskOverride, now string) []p
 		segments = append(segments, promptSegment{Name: "completion_guidance", Text: completionGuidance})
 	}
 	segments = append(segments, promptSegment{Name: "noise_profile", Text: noiseProfileBlock()})
+	if ExplorationBudgetViewEnabled() {
+		segments = append(segments, promptSegment{Name: "portfolio_discipline", Text: plannerPortfolioDiscipline})
+	}
 	if UntrustedBoundaryEnabled() {
 		segments = append(segments,
 			promptSegment{Name: "untrusted_data_rules", Text: untrustedDataRules},
@@ -486,6 +490,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	tsx.SetTaskID(taskID)
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
+	if ExplorationBudgetViewEnabled() {
+		slots := 0
+		if p.workerSlotsFn != nil {
+			slots = p.workerSlotsFn()
+		}
+		tsx.applyPortfolioRuntime(ctx, slots)
+	}
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
 	// Ported from IcebergN2026/artex-ld@f89a374 agent/planner.go（B1 审核闸门）：

@@ -78,6 +78,10 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
+	// G3.4 预算/槽位快照的每轮运行态（由 Planner 从 ctx 注入；nil/0 = 未配置）。
+	portfolioBudget       *BudgetState
+	portfolioDeadlineUnix int64
+	portfolioSlotsTotal   int
 	// P4.2/BaaRai B4：record_coverage 引用的流量必须属于当前任务。
 	taskTrafficChecker func(ctx context.Context, taskID int64, trafficID string) (bool, error)
 	// frontierSummaryFn 仅用于测试覆盖前沿加载。
@@ -597,6 +601,12 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	if ExplorationFrontierGoalEnabled() {
 		if summary := t.goalUntestedFrontierSummary(factNodes); summary != nil {
 			out["untested_frontier_summary"] = summary
+		}
+	}
+	// G3.4：质量多样性分桶与预算压力视图（纯确定性，无额外 LLM 调用）。
+	if ExplorationBudgetViewEnabled() {
+		if snap := t.explorationPortfolioSnapshotCurrent(); snap != nil {
+			out["portfolio_snapshot"] = snap
 		}
 	}
 	// coverage：粗略的资产测试覆盖度参考——范围(task_scope)内的资产里，被 fact 碰过的
