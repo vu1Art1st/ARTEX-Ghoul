@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -125,16 +126,51 @@ func TestCompletionRejectsEveryUnfinishedState(t *testing.T) {
 	for _, state := range []string{"open", "running", "paused", "blocked", "exhausted", "stopped", "deleted"} {
 		t.Run(state, func(t *testing.T) {
 			d, task, es := completionFixture(t)
-			_, err := es.AddNode(KindIntent, map[string]any{"summary": "required"}, 0, state, "planner", nil)
+			id, err := es.AddNode(KindIntent, map[string]any{"summary": "required stopped work"}, 0, state, "planner", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err = d.BeginTaskCompletion(context.Background(), task.ID, "goals done", nil, time.Now().Add(time.Minute), false); err == nil {
 				t.Fatal("unfinished required work accepted")
+			} else {
+				var rejected *CompletionRejectedError
+				if !errors.As(err, &rejected) {
+					t.Fatalf("rejection is not structured: %T %v", err, err)
+				}
+				if len(rejected.Work) != 1 || rejected.Work[0].IntentID != id {
+					t.Fatalf("rejection work=%+v want pending intent %d", rejected.Work, id)
+				}
+				detail := rejected.ReplanDetail()
+				if !strings.Contains(detail, fmt.Sprintf("intent #%d [%s]", id, state)) ||
+					!strings.Contains(detail, "list_remaining_work") ||
+					!strings.Contains(detail, "remaining_work") {
+					t.Fatalf("replan detail is not Planner-actionable: %s", detail)
+				}
 			}
 			if c, _ := d.TaskCompletion(context.Background(), task.ID); c != nil {
 				t.Fatalf("rejected request installed barrier: %+v", c)
 			}
 		})
+	}
+}
+
+func TestCompletionInvalidDecisionIsStructuredRejection(t *testing.T) {
+	d, task, es := completionFixture(t)
+	id, err := es.AddNode(KindIntent, map[string]any{"summary": "required"}, 0, "stopped", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.BeginTaskCompletion(context.Background(), task.ID, "goals done",
+		[]CompletionDisposition{{IntentID: id, Kind: "duplicate", Reason: "duplicate of nothing", ReferenceID: 999999}},
+		time.Now().Add(time.Minute), false)
+	if err == nil {
+		t.Fatal("invalid duplicate reference accepted")
+	}
+	var rejected *CompletionRejectedError
+	if !errors.As(err, &rejected) {
+		t.Fatalf("decision validation is not structured rejection: %T %v", err, err)
+	}
+	if !strings.Contains(rejected.Error(), "requires a fact, finding or completed work reference") {
+		t.Fatalf("decision validation detail lost: %v", rejected)
 	}
 }

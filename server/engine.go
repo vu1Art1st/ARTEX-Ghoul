@@ -1157,6 +1157,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					if errors.As(err, &limited) {
 						return
 					}
+					// 完成前置校验被拒（例如存在无显式停决策的 stopped 意图）时，
+					// 不能反复用 nil decisions 重试；把删拒理由交给本轮 Planner。
+					if detail, queued := e.recordCompletionRejection(t, err); queued {
+						e.completionReplan.CompareAndDelete(t.ID, detail)
+						replanDetail = detail
+					}
 				}
 			} else if goals, err := t.Store.ListByKind(db.KindGoal, 1); !needsReplan && err == nil && len(goals) == 0 {
 				// 人工可以不经目标直投工作：先让它跑，再由 planner 评估已落库的结果。
@@ -1173,8 +1179,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
 		// 还有 open/running 意图 → 保持 running、静默等待；意图已全部跑干 → 落 done。
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
-		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
-			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
+		if open, err := t.Store.HasOpenGoal(); err == nil && !open && replanDetail == "" {
 			// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：开启收官
 			// 终验时，"意图全部跑干"只是收官候选——同样要过终验（否则无目标任务可以
 			// 绕过终验直接落 done）。关闭开关时保留原直接落 done 的语义。
@@ -1182,25 +1187,44 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 					if err := e.requestCompletion(ctx, t, "所有工作已退出，申请终验", nil, false); err != nil {
 						var limited *db.CompletionRetryError
-						if !errors.As(err, &limited) {
+						if errors.As(err, &limited) {
+							return
+						}
+						if detail, queued := e.recordCompletionRejection(t, err); queued {
+							// 无 open 目标但存在未处置的残留意图：进入本轮 Planner，
+							// 让模型通过 list_remaining_work / remaining_work 收敛。
+							e.completionReplan.CompareAndDelete(t.ID, detail)
+							replanDetail = detail
+						} else {
+							t.drainTriggers()
 							e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 								Summary: "任务收尾未通过终验，仍需完成或说明剩余工作", Detail: err.Error()})
+							return
 						}
+					} else {
+						t.drainTriggers()
+						return
+					}
+				} else {
+					t.drainTriggers()
+					return
+				}
+				// queued 的 rejection 不返回：继续走下方 Planner.Plan，携带
+				// completion_rejected 触发词。
+			} else {
+				t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
+				if active, err := t.Store.HasActiveIntent(); err == nil && !active {
+					// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
+					// pause/delete/超时收尾的状态转换。
+					if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
+						log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
+					} else if won {
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: "目标已全部达成，直投意图已执行完毕，任务结束"})
 					}
 				}
-				return
+				return // goalless 分支永不进入 planner.Plan
 			}
-			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
-				// pause/delete/超时收尾的状态转换。
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
-					log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
-				} else if won {
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: "目标已全部达成，直投意图已执行完毕，任务结束"})
-				}
-			}
-			return // goalless 分支永不进入 planner.Plan
 		}
 		// Ported from sharenjun/ARTEX-main@cf084b8 server/engine.go（B3）：执行准入走
 		// 单一分派器——开启收官终验时用严格准入（同时挡住收官 drain 期间的新执行）。
@@ -1264,6 +1288,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					log.Printf("[completion] task %s 未满足收官条件: %v", t.ID, err)
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 						Summary: "目标已达成，但必要工作仍需完成或明确停止理由", Detail: err.Error()})
+					// G3.5/A2：结构化的完成拒绝必须进入下一轮 Planner，让模型
+					// 用 list_remaining_work + remaining_work 补齐停决策；否则
+					// 后续 heartbeat 会反复以 nil decisions 申请完成而永久卡住。
+					if _, queued := e.recordCompletionRejection(t, err); queued {
+						t.Notify()
+					}
 				}
 				break
 			}

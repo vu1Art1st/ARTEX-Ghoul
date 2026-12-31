@@ -93,6 +93,31 @@ func (e *Engine) requestCompletion(ctx context.Context, t *Task, reason string, 
 	return nil
 }
 
+// recordCompletionRejection classifies a completion request failure. A
+// deterministic rejection (unfinished work without a stop decision / invalid
+// disposition) is stored as the next planner round's completion_rejected
+// trigger so the Planner can call list_remaining_work and supply remaining_work.
+// Retryable completion attempts and lifecycle races are not replanned here.
+func (e *Engine) recordCompletionRejection(t *Task, err error) (string, bool) {
+	if e == nil || t == nil || err == nil {
+		return "", false
+	}
+	var limited *db.CompletionRetryError
+	if errors.As(err, &limited) {
+		return "", false
+	}
+	if errors.Is(err, db.ErrCompletionChanged) {
+		return "", false
+	}
+	var rejected *db.CompletionRejectedError
+	if !errors.As(err, &rejected) {
+		return "", false
+	}
+	detail := rejected.ReplanDetail()
+	e.completionReplan.Store(t.ID, detail)
+	return detail, true
+}
+
 func (e *Engine) completeTask(ctx context.Context, t *Task, run *completionRun) {
 	committed, forced, joined := false, false, false
 	reason := "收官被取消，保留证据并重新复核"

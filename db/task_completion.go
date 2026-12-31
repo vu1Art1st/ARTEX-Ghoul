@@ -17,6 +17,66 @@ import (
 
 var ErrCompletionChanged = errors.New("task completion input or lifecycle changed")
 
+// CompletionRejectedError is the structured form of a deterministic completion
+// rejection (unfinished work without an explicit stop decision, or an invalid
+// stop decision). The engine must hand this back to the Planner so it can call
+// list_remaining_work and supply remaining_work, instead of retrying completion
+// with an empty decision list.
+type CompletionRejectedError struct {
+	GoalsMet bool
+	Work     []CompletionWork
+	Detail   string
+}
+
+func (e *CompletionRejectedError) Error() string {
+	if e == nil {
+		return "completion rejected"
+	}
+	if strings.TrimSpace(e.Detail) != "" {
+		return e.Detail
+	}
+	return fmt.Sprintf("completion rejected: goals_met=%t; %d unfinished intents require explicit stop decisions", e.GoalsMet, len(e.Work))
+}
+
+// ReplanDetail renders a bounded, Planner-actionable rejection message with
+// the pending intent IDs/states that still need duplicate/irrelevant decisions.
+func (e *CompletionRejectedError) ReplanDetail() string {
+	if e == nil {
+		return "completion rejected"
+	}
+	var b strings.Builder
+	b.WriteString(e.Error())
+	if !e.GoalsMet {
+		b.WriteString("；仍有目标未 met，需要继续完成或补足证据")
+	}
+	var pending []string
+	for _, w := range e.Work {
+		if strings.TrimSpace(w.Kind) != "" {
+			continue
+		}
+		label := fmt.Sprintf("intent #%d [%s]", w.IntentID, w.State)
+		if s := strings.TrimSpace(w.Summary); s != "" {
+			runes := []rune(s)
+			if len(runes) > 120 {
+				s = string(runes[:120]) + "…"
+			}
+			label += " " + s
+		}
+		pending = append(pending, label)
+	}
+	if len(pending) > 0 {
+		b.WriteString("；待处置意图：" + strings.Join(pending, "; "))
+		b.WriteString("。请调用 list_remaining_work 逐页核查，并在 prove_goal/goal_met 的 remaining_work 中为每项填写 duplicate/irrelevant 及理由；仍必要的工作继续完成或重新派生意图")
+	} else if strings.TrimSpace(e.Detail) != "" {
+		b.WriteString("；请检查 remaining_work 的 intent_id、kind、reason 与 reference_id（duplicate 必须引用已完成事实/漏洞/意图）后重新提交")
+	}
+	return b.String()
+}
+
+type completionDecisionValidationError struct{ msg string }
+
+func (e *completionDecisionValidationError) Error() string { return e.msg }
+
 // CompletionDisposition is an explicit decision to stop work, never evidence
 // that the work succeeded. Duplicate work must reference an existing result.
 type CompletionDisposition struct {
@@ -181,16 +241,16 @@ func completionInput(ctx context.Context, tx *sql.Tx, taskID int64, dispositions
 	for _, disposition := range dispositions {
 		n, exists := byID[disposition.IntentID]
 		if !exists || n.Kind != KindIntent || n.ExplorationID != expID {
-			return input, "", fmt.Errorf("completion decision refers to a non-local intent %d", disposition.IntentID)
+			return input, "", &completionDecisionValidationError{msg: fmt.Sprintf("completion decision refers to a non-local intent %d", disposition.IntentID)}
 		}
 		disposition.Reason = strings.TrimSpace(disposition.Reason)
 		if disposition.Reason == "" || (disposition.Kind != "duplicate" && disposition.Kind != "irrelevant") {
-			return input, "", fmt.Errorf("intent %d requires duplicate/irrelevant and a stop reason", disposition.IntentID)
+			return input, "", &completionDecisionValidationError{msg: fmt.Sprintf("intent %d requires duplicate/irrelevant and a stop reason", disposition.IntentID)}
 		}
 		if disposition.Kind == "duplicate" {
 			ref, exists := byID[disposition.ReferenceID]
 			if !exists || ref.ID == n.ID || !(ref.Kind == KindFact || ref.Kind == KindFinding || ref.Kind == KindIntent && ref.State == "done") {
-				return input, "", fmt.Errorf("duplicate intent %d requires a fact, finding or completed work reference", n.ID)
+				return input, "", &completionDecisionValidationError{msg: fmt.Sprintf("duplicate intent %d requires a fact, finding or completed work reference", n.ID)}
 			}
 		}
 		decisions[n.ID] = disposition
@@ -321,10 +381,14 @@ func (d *DB) BeginTaskCompletion(ctx context.Context, taskID int64, reason strin
 		}
 		input, digest, err := completionInput(ctx, tx, taskID, dispositions)
 		if err != nil {
+			var validation *completionDecisionValidationError
+			if errors.As(err, &validation) {
+				return &CompletionRejectedError{Detail: err.Error()}
+			}
 			return err
 		}
 		if !timedOut && !input.Eligible {
-			return fmt.Errorf("completion rejected: goals_met=%t; %d unfinished intents require explicit stop decisions", input.GoalsMet, len(input.Work))
+			return &CompletionRejectedError{GoalsMet: input.GoalsMet, Work: input.Work}
 		}
 		input.TimedOut = timedOut
 		if previous != nil {
