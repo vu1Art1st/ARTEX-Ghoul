@@ -156,9 +156,10 @@ type Server struct {
 	// limiter. applyLLM also resolves the persisted global-active profile through this
 	// cache, so global fallback and task chains do not accidentally double the
 	// configured request rate. Cleared on profile edits, then repopulated by active reapply.
-	provCacheMu   sync.Mutex
-	provByProfile map[int64]*provEntry
-	provCacheGen  uint64
+	provCacheMu     sync.Mutex
+	provByProfile   map[int64]*provEntry
+	provByRoleModel map[profileModelKey]*provEntry
+	provCacheGen    uint64
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (轮询).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
@@ -224,6 +225,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.wireResourceReleasers()
 	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B3）：执行器 agent 的 LLM 装配回调。
 	s.engine.providerFn = s.providerForProfile
+	s.engine.roleProviderFn = func(id int64, role string) (llm.Provider, bool) {
+		prov, _, ok := s.providerForRole(id, role)
+		return prov, ok
+	}
 	s.initSideQuestions()
 	// Ported from IcebergN2026/artex-ld@f89a374 server/server.go（B1 审核闸门）：
 	// 幂等补齐审核写工具的 ask 拦截规则，并启动审核轮（周期扫描待审意图）。
@@ -584,6 +589,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 	var sessionHeaderKey string
 	var retry db.RetryOverride
 	var vision string
+	var roleModelOverrides map[string]string
 	if profs, _ := s.m.pg.ListProfiles(); profs != nil {
 		for _, p := range profs {
 			if p.Name == "default" {
@@ -592,6 +598,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 				sessionHeaderKey = p.SessionHeaderKey
 				retry = p.Retry
 				vision = p.Vision
+				roleModelOverrides = p.RoleModelOverrides
 				break
 			}
 		}
@@ -603,6 +610,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey,
 		Retry: retry, Vision: vision,
+		RoleModelOverrides: roleModelOverrides,
 	})
 	if err != nil {
 		return err
@@ -896,6 +904,7 @@ func (s *Server) invalidateProfileAgents() {
 	s.provCacheMu.Lock()
 	s.provCacheGen++
 	s.provByProfile = map[int64]*provEntry{}
+	s.provByRoleModel = map[profileModelKey]*provEntry{}
 	s.provCacheMu.Unlock()
 	s.invalidateTaskAgents()
 }

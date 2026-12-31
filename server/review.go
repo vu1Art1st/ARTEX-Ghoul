@@ -509,7 +509,7 @@ func (rr *ReviewRunner) reviewProvider(t *Task) llm.Provider {
 		return nil
 	}
 	for _, pid := range t.LLMProfileIDs {
-		if prov, _, ok := rr.s.providerForProfile(pid); ok {
+		if prov, _, ok := rr.s.providerForRole(pid, "reviewer"); ok {
 			return prov
 		}
 	}
@@ -521,7 +521,7 @@ func (rr *ReviewRunner) reviewProvider(t *Task) llm.Provider {
 		// is_default 档的 id，否则未绑链的任务预审永远 nil（task 206 实测踩中）。
 		profileID = dp.ID
 	}
-	prov, _, ok := rr.s.providerForProfile(profileID)
+	prov, _, ok := rr.s.providerForRole(profileID, "reviewer")
 	if !ok {
 		return nil
 	}

@@ -2904,6 +2904,8 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_read_per_m DOUBLE 
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_write_per_m DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_currency TEXT NOT NULL DEFAULT '';
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_version TEXT NOT NULL DEFAULT '';
+-- G4.5：按 agentKey/role 覆盖模型（JSON 对象：role -> model）；默认空对象=沿用 profile.model。
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS role_model_overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT FALSE;
 

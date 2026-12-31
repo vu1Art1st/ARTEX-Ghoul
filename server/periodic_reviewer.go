@@ -39,7 +39,7 @@ func (e *Engine) periodicReviewProvider(t *Task) llm.Provider {
 		return nil
 	}
 	for _, pid := range t.LLMProfileIDs {
-		if prov, _, ok := e.providerFn(pid); ok {
+		if prov, ok := e.profileProviderForRole(pid, "reviewer"); ok {
 			return prov
 		}
 	}
@@ -49,10 +49,27 @@ func (e *Engine) periodicReviewProvider(t *Task) llm.Provider {
 	} else if dp, err := e.m.pg.ActiveProfile(); err == nil && dp != nil {
 		profileID = dp.ID
 	}
-	if prov, _, ok := e.providerFn(profileID); ok {
+	if prov, ok := e.profileProviderForRole(profileID, "reviewer"); ok {
 		return prov
 	}
 	return nil
+}
+
+func (e *Engine) profileProviderForRole(profileID int64, role string) (llm.Provider, bool) {
+	if e == nil || profileID <= 0 {
+		return nil, false
+	}
+	if e.roleProviderFn != nil {
+		if prov, ok := e.roleProviderFn(profileID, role); ok {
+			return prov, true
+		}
+	}
+	if e.providerFn != nil {
+		if prov, _, ok := e.providerFn(profileID); ok {
+			return prov, true
+		}
+	}
+	return nil, false
 }
 
 func (e *Engine) periodicReviewSlots(t *Task) (active, total int) {

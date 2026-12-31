@@ -182,9 +182,12 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		sel.provider, sel.retry = prov, cfg.Retry
-		return sel, nil
+	if id := r.s.effectiveProfileForAgent(r.agentKey, nil); id != nil {
+		if prov, cfg, ok := r.s.providerForRole(*id, r.agentKey); ok {
+			prov = r.s.poolForBinding(*id, prov, cfg)
+			sel.provider, sel.retry = prov, cfg.Retry
+			return sel, nil
+		}
 	}
 	if len(pt.LLMProfileIDs) > 0 {
 		if pt.ActiveLLMProfileID == nil {
@@ -199,7 +202,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 				}
 			}
 		}
-		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
+		prov, cfg, ok := r.s.providerForRole(sel.profileID, r.agentKey)
 		if !ok {
 			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
 		}
@@ -214,6 +217,12 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 			if err != nil {
 				return sel, err
 			}
+			sel.provider, sel.retry = prov, cfg.Retry
+			return sel, nil
+		}
+	}
+	if active, err := r.s.m.pg.ActiveProfile(); err == nil && active != nil && roleModelOverrideFor(active.RoleModelOverrides, r.agentKey) != "" {
+		if prov, cfg, ok := r.s.providerForRole(active.ID, r.agentKey); ok {
 			sel.provider, sel.retry = prov, cfg.Retry
 			return sel, nil
 		}
@@ -240,7 +249,7 @@ func (r *taskLLMRuntime) workerPoolProvider() (llm.Provider, agent.Config, bool,
 	if !selected {
 		return nil, agent.Config{}, false, nil
 	}
-	prov, cfg, ok := r.s.providerForProfile(id)
+	prov, cfg, ok := r.s.providerForRole(id, r.agentKey)
 	if !ok {
 		return nil, agent.Config{}, true, fmt.Errorf("Worker slot %s profile #%d is missing or invalid", r.workerSlot, id)
 	}
@@ -277,15 +286,17 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
-	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		return cfg, true
+	if id := r.s.effectiveProfileForAgent(r.agentKey, nil); id != nil {
+		if _, cfg, ok := r.s.providerForRole(*id, r.agentKey); ok {
+			return cfg, true
+		}
 	}
 	// Ported from sharenjun/ARTEX-main@cf084b8 server/task_llm.go（B6）：配了模型链但
 	// 当前无激活 profile（全链配额耗尽）时，不再回落到全局——否则档位签名/预算会与
 	// 实际调用不一致。未配链的 worker 再按槽位取池。
 	if len(pt.LLMProfileIDs) > 0 {
 		if pt.ActiveLLMProfileID != nil {
-			if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
+			if _, cfg, ok := r.s.providerForRole(*pt.ActiveLLMProfileID, r.agentKey); ok {
 				return cfg, true
 			}
 		}
@@ -295,6 +306,11 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 		_, cfg, selected, err := r.workerPoolProvider()
 		if selected {
 			return cfg, err == nil
+		}
+	}
+	if active, err := r.s.m.pg.ActiveProfile(); err == nil && active != nil && roleModelOverrideFor(active.RoleModelOverrides, r.agentKey) != "" {
+		if _, cfg, ok := r.s.providerForRole(active.ID, r.agentKey); ok {
+			return cfg, true
 		}
 	}
 	if _, cfg, ok := r.s.globalProvider(); ok {

@@ -463,13 +463,19 @@ func (t *ToolSet) graphOverviewDataFiltered(assetFilter int64) map[string]any {
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
 	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
+	goalProofStatuses, goalVerification := t.goalProofProjection(goals)
 	gsum := make([]map[string]any, 0, len(goals))
 	for _, g := range goals {
 		var p map[string]any
 		_ = json.Unmarshal(g.Payload, &p)
-		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": p["text"]})
+		item := map[string]any{"id": g.ID, "state": g.State, "text": p["text"]}
+		if status := goalProofStatuses[g.ID]; status != "" {
+			item["proof_status"] = status
+		}
+		gsum = append(gsum, item)
 	}
 	out["goals"] = gsum
+	out["goal_verification"] = goalVerification
 	// G3.3：凭据与前置依赖 DAG（只读元数据，不含 secret）。
 	if dag := t.credentialDAGData(goals); dag != nil {
 		out["credential_dag"] = dag
@@ -563,6 +569,8 @@ func (t *ToolSet) graphOverviewDataFiltered(assetFilter int64) map[string]any {
 	// evidence/assets/vulnclass/severity/state 等仍可用 list_findings / node_detail(id) 取。
 	const findingListCap = 10
 	findingList := make([]map[string]any, 0, findingListCap)
+	findingProofInfos, findingVerification := t.findingProofProjection(vulnNodes)
+	out["finding_verification"] = findingVerification
 	for _, n := range vulnNodes {
 		if len(findingList) >= findingListCap {
 			break
@@ -570,6 +578,13 @@ func (t *ToolSet) graphOverviewDataFiltered(assetFilter int64) map[string]any {
 		var fp map[string]any
 		_ = json.Unmarshal(n.Payload, &fp)
 		m := map[string]any{"id": n.ID, "summary": fp["summary"]}
+		info, hasInfo := findingProofInfos[n.ID]
+		m["report_status"] = findingProofStatus(info, hasInfo)
+		m["verification_status"] = info.VerificationStatus
+		if !hasInfo {
+			m["verification_status"] = "unverified"
+		}
+		m["traffic_count"] = info.TrafficCount
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本漏洞由哪个意图产生
 		}

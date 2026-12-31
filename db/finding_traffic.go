@@ -383,6 +383,7 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			ORDER BY id LIMIT 1 FOR UPDATE`, in.TaskID, fingerprint).Scan(&dupeID, &dupeNode, &dupeSeverity)
 		if err == nil {
 			severity := MaxSeverity(dupeSeverity, in.Severity)
+			evidenceDigest := sha256.Sum256([]byte(in.Evidence))
 			if _, err := tx.Exec(`UPDATE findings
 				SET evidence=evidence || $2,
 				    severity=$3,
@@ -390,10 +391,15 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 				    evidence_version=evidence_version+1,
 				    evidence_audit=evidence_audit || jsonb_build_array(jsonb_build_object(
 				      'at',now(),'event','duplicate_merge','actor',$5::text,
-				      'intent_id',$6::bigint,'grade',$4::text))
+				      'intent_id',$6::bigint,'grade',$4::text,'evidence_sha256',$7::text))
 				WHERE id=$1`,
-				dupeID, "\n\n--- 二次确认 ---\n"+in.Evidence, severity, in.EvidenceGrade, in.Worker, in.IntentID); err != nil {
+				dupeID, "\n\n--- 二次确认 ---\n"+in.Evidence, severity, in.EvidenceGrade, in.Worker, in.IntentID, hex.EncodeToString(evidenceDigest[:])); err != nil {
 				return nil, err
+			}
+			if dupeNode > 0 {
+				if err := appendFindingSourceWorkerTx(tx, dupeNode, in.Worker); err != nil {
+					return nil, err
+				}
 			}
 			if in.IntentID > 0 && dupeNode > 0 {
 				if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
@@ -416,6 +422,9 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 		}
 	}
 	payloadMap := map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}}
+	if strings.TrimSpace(in.Worker) != "" {
+		payloadMap["source_workers"] = []string{in.Worker}
+	}
 	if in.NoisePolicy != "" {
 		payloadMap["noise_policy"] = in.NoisePolicy
 	}

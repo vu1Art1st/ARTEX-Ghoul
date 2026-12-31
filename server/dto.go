@@ -733,31 +733,34 @@ type LLMProfileDTO struct {
 	Retry db.RetryOverride `json:"retry"`
 	// 原生视觉三态：''=自动（跟随全局 vision_enabled）| 'on'=强制支持 | 'off'=强制不支持。
 	Vision string `json:"vision"`
+	// G4.5：按角色/agentKey 覆盖模型（role -> model）；空=所有角色沿用 model。
+	RoleModelOverrides map[string]string `json:"role_model_overrides,omitempty"`
 }
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 	return LLMProfileDTO{
-		ID:               i64s(p.ID),
-		Name:             p.Name,
-		Format:           p.Format,
-		BaseURL:          p.BaseURL,
-		Proxy:            p.Proxy,
-		Model:            p.Model,
-		APIKeyHint:       p.APIKeyHint,
-		RatePerSecond:    p.RatePerSecond,
-		RatePerMinute:    p.RatePerMinute,
-		ContextWindowK:   p.ContextWindowK,
-		ThinkingType:     p.ThinkingType,
-		ReasoningEffort:  p.ReasoningEffort,
-		IsDefault:        p.IsDefault,
-		Priority:         p.Priority,
-		PoolExclude:      p.PoolExclude,
-		Streaming:        p.Streaming,
-		MaxTokens:        p.MaxTokens,
-		MaxTokensField:   p.MaxTokensField,
-		SessionHeaderKey: p.SessionHeaderKey,
-		Retry:            p.Retry,
-		Vision:           p.Vision,
+		ID:                 i64s(p.ID),
+		Name:               p.Name,
+		Format:             p.Format,
+		BaseURL:            p.BaseURL,
+		Proxy:              p.Proxy,
+		Model:              p.Model,
+		APIKeyHint:         p.APIKeyHint,
+		RatePerSecond:      p.RatePerSecond,
+		RatePerMinute:      p.RatePerMinute,
+		ContextWindowK:     p.ContextWindowK,
+		ThinkingType:       p.ThinkingType,
+		ReasoningEffort:    p.ReasoningEffort,
+		IsDefault:          p.IsDefault,
+		Priority:           p.Priority,
+		PoolExclude:        p.PoolExclude,
+		Streaming:          p.Streaming,
+		MaxTokens:          p.MaxTokens,
+		MaxTokensField:     p.MaxTokensField,
+		SessionHeaderKey:   p.SessionHeaderKey,
+		Retry:              p.Retry,
+		Vision:             p.Vision,
+		RoleModelOverrides: p.RoleModelOverrides,
 	}
 }
 

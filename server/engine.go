@@ -136,6 +136,8 @@ type Engine struct {
 	// Ported from IcebergN2026/artex-ld@f89a374 server/engine.go（B3）：
 	// providerFn 是执行器 agent 的 LLM 装配回调（server 层 providerForProfile 注入）。
 	providerFn func(profileID int64) (llm.Provider, agent.Config, bool)
+	// roleProviderFn 是带角色模型覆盖的 provider 解析回调（G4.5）。
+	roleProviderFn func(profileID int64, role string) (llm.Provider, bool)
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
