@@ -106,3 +106,6 @@ Thumbs.db
 /ghoul.prev
 /ghoul.version
 /.ghoul.new
+
+# Godzilla 运行物料：由 tool-catalog 按 SHA256 下载或部署时放入，不随仓库分发
+/packaging/godzilla/gsl5.jar
