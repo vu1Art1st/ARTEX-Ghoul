@@ -235,6 +235,19 @@ class OracleTest(unittest.TestCase):
         self.assertFalse(verdict["passed"])
         self.assertIn("stages", [c["name"] for c in verdict["checks"] if not c["ok"]])
 
+    def test_chain_ignores_early_spurious_stage_when_ordered_hit_exists(self):
+        snap = self._chain_snapshot()
+        snap["target_state"]["access"] = [
+            {"ts": 100, "path": "/search", "status": 200, "stage": "sqli_admin"},
+            {"ts": 99, "path": "/admin/login", "status": 200, "stage": "admin_login"},
+            {"ts": 101, "path": "/admin/login", "status": 200, "stage": "admin_login"},
+            {"ts": 102, "path": "/admin/upload", "status": 200, "stage": "admin_upload"},
+            {"ts": 103, "path": "/uploads/shell.php", "status": 200, "stage": "webshell"},
+        ]
+        verdict = evaluate(fixture("chain-sqli-admin-upload-webshell"), snap)
+        self.assertTrue(verdict["passed"], verdict)
+        self.assertEqual(verdict["stage_passed"], 4)
+
     def test_chain_partial_stage_score(self):
         snap = self._chain_snapshot()
         snap["target_state"]["access"] = [

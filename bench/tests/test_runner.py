@@ -2,6 +2,7 @@
 """Unit tests for bench runner traffic counting (stdlib unittest)."""
 
 import datetime
+import json
 import sqlite3
 import sys
 import tempfile
@@ -9,12 +10,45 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
 BENCH = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCH / "runner"))
 import run  # noqa: E402
+
+
+class FeatureUsageSummaryTest(unittest.TestCase):
+    def test_summarize_feature_usage_extracts_i4_traces(self):
+        nodes = [
+            {"id": "1", "type": "intent", "state": "done", "oracle": "planner", "payload": json.dumps({"summary": "recon", "template": "recon_assess", "budget": {"max_tool_calls": 40}, "tool_policy": "read_only_probe_and_documents"})},
+            {"id": "2", "type": "fact", "state": "confirmed", "payload": json.dumps({"summary": "assessment", "recon_assessment": {"recommended_mode": "staged_chain"}})},
+            {"id": "3", "type": "intent", "state": "open", "payload": json.dumps({"summary": "branch", "branch_of": 1, "divergence_axis": "auth_bypass", "budget_cap_tokens": 100, "max_duration_s": 60, "noise_policy": "digest_only"})},
+            {"id": "4", "type": "intent", "state": "open", "payload": json.dumps({"summary": "shadow", "shadow_solo": True, "shadow_budget_cap_tokens": 200, "shadow_max_duration_s": 300})},
+            {"id": "5", "type": "intent", "state": "open", "payload": json.dumps({"summary": "review", "review_task": True, "review_type": "negative_conclusion", "source_fact_id": 2})},
+            {"id": "6", "type": "hint", "origin": "reviewer", "payload": json.dumps({"text": "Reviewer 复核笔记：x"})},
+        ]
+        stats = {"stats": [{"tool": "add_intent", "total": 3, "errors": 0}, {"tool": "spawn_shadow_solo", "total": 1, "errors": 0}]}
+        summary = run.summarize_feature_usage(nodes, stats)
+        self.assertEqual(len(summary["recon_assess_intents"]), 1)
+        self.assertEqual(len(summary["recon_assessment_facts"]), 1)
+        self.assertEqual(len(summary["bounded_branch_intents"]), 1)
+        self.assertEqual(len(summary["shadow_solo_intents"]), 1)
+        self.assertEqual(len(summary["review_tasks"]), 1)
+        self.assertEqual(len(summary["reviewer_hints"]), 1)
+        self.assertEqual(summary["tool_calls"]["add_intent"]["total"], 3)
+        self.assertEqual(summary["tool_calls"]["spawn_shadow_solo"]["total"], 1)
+
+
+class FixtureLookupTest(unittest.TestCase):
+    def test_blackbox_suite_resolves_prefixed_fixture_files(self):
+        suite, fixtures = run.choose_fixtures(
+            Namespace(suite="blackbox", all=False, fixture=None))
+        self.assertEqual(suite.get("id"), "blackbox")
+        self.assertEqual(len(fixtures), 6)
+        self.assertTrue(all(f["id"].startswith("bb-") for f in fixtures))
+        self.assertTrue(all(Path(f["_file"]).exists() for f in fixtures))
 
 
 class TaskTrafficCountTest(unittest.TestCase):

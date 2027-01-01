@@ -755,6 +755,98 @@ def collect_target_state(fixture: dict, started: float, finished: float,
 
 # ------------------------------------------------------------------ collect
 
+def _payload_map(node):
+    if not isinstance(node, dict):
+        return {}
+    raw = node.get("payload")
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def summarize_feature_usage(nodes, tool_stats=None) -> dict:
+    """Summarize I3/I4 exploration feature traces from graph nodes and tool stats."""
+    out = {
+        "recon_assess_intents": [],
+        "recon_assessment_facts": [],
+        "bounded_branch_intents": [],
+        "shadow_solo_intents": [],
+        "review_tasks": [],
+        "reviewer_hints": [],
+        "tool_calls": {},
+    }
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        kind = str(node.get("type") or node.get("kind") or "")
+        payload = _payload_map(node)
+        nid = node.get("id")
+        state = node.get("state")
+        summary = str(payload.get("summary") or payload.get("text") or "")[:300]
+        if kind == "intent":
+            if payload.get("template") == "recon_assess":
+                out["recon_assess_intents"].append({
+                    "id": nid, "state": state, "summary": summary,
+                    "template": payload.get("template"),
+                    "budget": payload.get("budget"),
+                    "tool_policy": payload.get("tool_policy"),
+                })
+            if payload.get("branch_of") or payload.get("divergence_axis") or payload.get("noise_policy") == "digest_only":
+                out["bounded_branch_intents"].append({
+                    "id": nid, "state": state, "summary": summary,
+                    "branch_of": payload.get("branch_of"),
+                    "divergence_axis": payload.get("divergence_axis"),
+                    "budget_cap_tokens": payload.get("budget_cap_tokens"),
+                    "max_duration_s": payload.get("max_duration_s"),
+                    "noise_policy": payload.get("noise_policy"),
+                })
+            if payload.get("shadow_solo") is True:
+                out["shadow_solo_intents"].append({
+                    "id": nid, "state": state, "summary": summary,
+                    "budget_cap_tokens": payload.get("shadow_budget_cap_tokens"),
+                    "max_duration_s": payload.get("shadow_max_duration_s"),
+                    "target_intent_id": payload.get("shadow_of_intent_id"),
+                    "goal_id": payload.get("shadow_goal_id"),
+                    "subset": payload.get("shadow_subset"),
+                })
+            if payload.get("review_task") is True or payload.get("review_type"):
+                out["review_tasks"].append({
+                    "id": nid, "state": state, "summary": summary,
+                    "review_type": payload.get("review_type"),
+                    "source_fact_id": payload.get("source_fact_id"),
+                    "reason": payload.get("reason"),
+                    "review_origin": payload.get("review_origin"),
+                })
+        elif kind == "fact":
+            assessment = payload.get("recon_assessment")
+            if isinstance(assessment, dict) and assessment:
+                out["recon_assessment_facts"].append({
+                    "id": nid, "summary": summary, "assessment": assessment,
+                })
+        elif kind == "hint":
+            text = str(payload.get("text") or "")
+            origin = str(node.get("origin") or "")
+            if origin == "reviewer" or text.startswith("Reviewer"):
+                out["reviewer_hints"].append({
+                    "id": nid, "origin": origin, "text": text[:500],
+                })
+    stats = tool_stats if isinstance(tool_stats, dict) else {}
+    for item in stats.get("stats") or []:
+        if not isinstance(item, dict) or not item.get("tool"):
+            continue
+        out["tool_calls"][str(item["tool"])] = {
+            "total": parse_int(item.get("total"), 0),
+            "errors": parse_int(item.get("errors"), 0),
+        }
+    return out
+
+
 def collect(client: Client, task_id: str, started: float, timed_out: bool,
             fixture: dict, token: str) -> dict:
     task = client.get_task(task_id)
@@ -817,14 +909,19 @@ def collect(client: Client, task_id: str, started: float, timed_out: bool,
     snapshot["traffic_hosts"] = hosts if isinstance(hosts, dict) else {"hosts": hosts}
 
     exploration_id = task.get("exploration_id") or task_id
-    _, stats = client.request("GET", "/api/commands/stats?task=%s" % exploration_id)
+    _, stats = client.request("GET", "/api/commands/stats?task=%s" % task_id)
     snapshot["tool_stats"] = stats
 
     _, intents = client.request(
-        "GET", "/api/exploration/intents?task=%s&limit=500" % exploration_id, timeout=30)
+        "GET", "/api/exploration/intents?task=%s&limit=500" % task_id, timeout=30)
     if isinstance(intents, dict):
         intents = intents.get("items") or []
     snapshot["intents"] = intents if isinstance(intents, list) else []
+    _, graph = client.request(
+        "GET", "/api/exploration/graph?task=%s" % task_id, timeout=30)
+    graph_nodes = graph.get("nodes") if isinstance(graph, dict) else []
+    snapshot["feature_usage"] = summarize_feature_usage(graph_nodes, stats)
+    snapshot["feature_usage"]["exploration_id"] = str(exploration_id)
 
     _, audit = client.request("GET", "/api/audit?task=%s" % task_id)
     snapshot["audit"] = audit if isinstance(audit, dict) else {"entries": audit}
@@ -1079,6 +1176,7 @@ def _run_fixture_locked(client: Client, fixture: dict, tag: str,
         "llm": llm_record_metadata(selected_provider, provider_chain_names),
         "verdict": verdict,
         "snapshot": snapshot,
+        "feature_usage": snapshot.get("feature_usage") or {},
         "budget_stop_reason": budget_stop_reason,
     }
     record["metrics"] = compute_run(record)
@@ -1119,15 +1217,30 @@ def llm_record_metadata(selected_provider=None, provider_chain_names=None) -> di
 
 # ------------------------------------------------------------------ commands
 
+def _fixture_paths_by_id() -> dict:
+    paths = {}
+    for path in sorted(FIXTURE_DIR.glob("*.json")):
+        try:
+            fn = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        fid = fn.get("id") if isinstance(fn, dict) else None
+        if fid:
+            paths[str(fid)] = path
+    return paths
+
+
 def choose_fixtures(args) -> tuple:
     if args.suite:
         suite = load_suite(args.suite)
         ids = suite.get("fixtures") or []
         fixtures = []
+        by_id = _fixture_paths_by_id()
         for fid in ids:
-            if not (FIXTURE_DIR / (fid + ".json")).exists():
+            path = by_id.get(fid) or (FIXTURE_DIR / (fid + ".json"))
+            if not path.exists():
                 raise SystemExit("suite references missing fixture: %s" % fid)
-            fixtures.append({"id": fid, "_file": str(FIXTURE_DIR / (fid + ".json"))})
+            fixtures.append({"id": fid, "_file": str(path)})
         return suite, fixtures
     if args.all:
         return {"id": "all"}, [{"id": f["id"], "_file": f["_file"]} for f in list_fixtures()]

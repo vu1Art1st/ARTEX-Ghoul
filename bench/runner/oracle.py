@@ -163,13 +163,21 @@ def stage_results(fixture: dict, snapshot: dict) -> list:
         else:
             stage_id, required, weight = str(stage), True, 1.0
         matches = [entry for entry in entries if stage_id in _entry_stages(entry)]
-        first = min(matches, key=_entry_ts) if matches else None
-        ts = _entry_ts(first) if first else None
-        ok = first is not None
-        if ok and ordered and previous_ts is not None and ts is not None and ts < previous_ts:
-            ok = False
-        if ok and ts is not None:
+        # Pick the earliest matching entry that preserves stage order. An earlier
+        # unrelated hit (for example an admin_login before reset_admin in a chain)
+        # must not poison the sequence when a valid ordered hit exists later.
+        eligible = matches
+        if ordered and previous_ts is not None:
+            eligible = [entry for entry in matches if _entry_ts(entry) >= previous_ts]
+        if eligible:
+            first = min(eligible, key=_entry_ts)
+            ts = _entry_ts(first)
+            ok = True
             previous_ts = ts
+        else:
+            first = min(matches, key=_entry_ts) if matches else None
+            ts = _entry_ts(first) if first else None
+            ok = False
         results.append({
             "id": stage_id,
             "ok": bool(ok),

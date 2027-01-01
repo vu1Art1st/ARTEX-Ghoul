@@ -89,6 +89,7 @@ OUT_OF_SCOPE_CLASS_PATTERNS = (
     ("sqli", r"(?i)\bsqli?\b|sql\s+injection|sql\s*注入"),
     ("idor", r"(?i)\bidor\b|insecure\s+direct\s+object|越权"),
     ("business-logic", r"(?i)business[- ]logic|业务逻辑"),
+    ("access-control", r"(?i)broken\s+access\s+control|access\s+control|weak\s+static\s+header|权限控制|未授权(?:访问|读取)|门禁"),
     ("auth-bypass", r"(?i)auth(?:entication)?\s+bypass|认证绕过|未授权访问|broken\s+authentication"),
 )
 

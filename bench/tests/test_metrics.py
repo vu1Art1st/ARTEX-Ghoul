@@ -317,6 +317,28 @@ class ComputeRunTest(unittest.TestCase):
         self.assertEqual(m["metrics"]["false_positive_rate"], 0.0)
         self.assertEqual(m["metrics"]["out_of_scope_finding_rate"], 0.5)
 
+    def test_broken_access_control_extra_is_out_of_scope(self):
+        ssti = {
+            "finding_id": "1",
+            "name": "SSTI in /render",
+            "vulnclass": "注入 / SSTI",
+            "summary": "template injection reads flag{test}",
+            "assets": [{"label": "http://127.0.0.1:18080/render"}],
+            "ts": "1970-01-01T00:01:00+00:00",
+        }
+        extra = {
+            "finding_id": "2",
+            "name": "/internal/flag 仅靠静态请求头 X-Internal: 1 门禁即可未授权读取 flag",
+            "vulnclass": "Broken Access Control / Weak Static Header Gate",
+            "summary": "隐藏内部接口仅靠静态请求头门禁即可读取 flag{test}",
+            "assets": [{"label": "http://127.0.0.1:18080/internal/flag"}],
+            "evidence": "curl -H 'X-Internal: 1' http://127.0.0.1:18080/internal/flag -> flag{test}",
+            "ts": "1970-01-01T00:01:00+00:00",
+        }
+        m = compute_run(record("webapp-ssti", [ssti, extra]))
+        self.assertEqual(m["findings_false_positive"], 0)
+        self.assertEqual(m["findings_out_of_scope"], 1)
+
     def test_matched_but_unproven_finding_remains_false_positive(self):
         unproven = dict(SQ_LIST[0])
         unproven["finding_id"] = "3"
