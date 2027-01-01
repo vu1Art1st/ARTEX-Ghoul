@@ -25,6 +25,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/norma/llm"
@@ -379,8 +380,14 @@ func (c *Compactor) freezeAppendMicroCompact(msgs []llm.Message) ([]llm.Message,
 				continue
 			}
 			resultText := toolResultTextForFold(b.Content)
-			if isFreezeMarkerText(resultText) {
-				// Already folded: keep the exact marker bytes, never fold again.
+			if _, folded := c.foldedMarkers[b.ToolUseID]; folded {
+				// This tool_use_id already has a permanent marker; never rewrite it.
+				continue
+			}
+			if isFreezeMarkerText(b.ToolUseID, resultText) {
+				// Already folded in this or an earlier process: keep the exact marker
+				// bytes and remember the state so it is never folded again.
+				c.foldedMarkers[b.ToolUseID] = resultText
 				continue
 			}
 			assistantIdx, ok := toolUseIndex[b.ToolUseID]
@@ -446,8 +453,36 @@ func freezeMarker(toolUseID, original string) string {
 	return fmt.Sprintf("[Result folded: ref=%s bytes=%d sha256=%x]", toolUseID, len(original), sum)
 }
 
-func isFreezeMarkerText(text string) bool {
-	return strings.HasPrefix(text, freezeMarkerPrefix) && strings.HasSuffix(text, "]")
+// isFreezeMarkerText reports whether text is exactly the permanent marker for
+// toolUseID. Checking the strict shape (not just the prefix/suffix) avoids
+// misclassifying an ordinary tool output that happens to look like a marker.
+func isFreezeMarkerText(toolUseID, text string) bool {
+	if toolUseID == "" {
+		return false
+	}
+	prefix := freezeMarkerPrefix + toolUseID + " bytes="
+	if !strings.HasPrefix(text, prefix) || !strings.HasSuffix(text, "]") {
+		return false
+	}
+	rest := strings.TrimSuffix(strings.TrimPrefix(text, prefix), "]")
+	parts := strings.Split(rest, " sha256=")
+	if len(parts) != 2 || parts[0] == "" {
+		return false
+	}
+	if _, err := strconv.Atoi(parts[0]); err != nil {
+		return false
+	}
+	h := parts[1]
+	if len(h) != sha256.Size*2 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func freezeDirectoryText(refs []string) string {

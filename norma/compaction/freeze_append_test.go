@@ -1,6 +1,7 @@
 package compaction
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 )
 
 func freezePayload(turn, size int) string {
@@ -272,6 +274,139 @@ func TestFreezeAppendLegacyControlChangesMiddleBlocks(t *testing.T) {
 		}
 		if common >= len(base) {
 			t.Fatalf("legacy turn %d did not rewrite an earlier block (prefix stayed intact)", turn+1)
+		}
+	}
+}
+
+// TestFreezeAppendLegacyOffByteEqual verifies that leaving MicroMode unset (the
+// default when CTX_APPEND_MICRO is off) produces byte-identical output to the
+// explicit legacy mode, and neither emits freeze markers.
+func TestFreezeAppendLegacyOffByteEqual(t *testing.T) {
+	history := buildFreezeHistory(8, 12000)
+	for turn := 1; turn <= 7; turn++ {
+		history = appendFreezeTurn(history, turn, 12000)
+	}
+	run := func(cfg Config) []byte {
+		c := New(cfg, nil)
+		out := c.Pre(context.Background(), history, 0)
+		if containsMarkerPrefix(out) {
+			t.Fatal("legacy-equivalent mode emitted a freeze marker")
+		}
+		return canonicalMessages(t, out)
+	}
+	off := run(Config{ContextWindow: 60000, MaxOutputTokens: 8000})
+	legacy := run(Config{ContextWindow: 60000, MaxOutputTokens: 8000, MicroMode: MicroModeLegacy, MicroMinAgeTurns: 2})
+	if !bytes.Equal(off, legacy) {
+		t.Fatal("flag-off default Config differs from explicit legacy Config")
+	}
+}
+
+// TestFreezeAppendRespectsAgeAndCompactableTools exercises the eligibility
+// rules: only compactableTools results older than MicroMinAgeTurns fold, and an
+// ordinary result that resembles a marker prefix is not mistaken for one.
+func TestFreezeAppendRespectsAgeAndCompactableTools(t *testing.T) {
+	use := func(id, name string) llm.Message {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: id, Name: name, Input: json.RawMessage(`{"path":"synthetic"}`)}}}
+	}
+	result := func(id, body string) llm.Message {
+		return llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.ToolResultText(id, body, false)}}
+	}
+	markerLike := "[Result folded: ref=older-read bytes=1 sha256=deadbeef]"
+	history := []llm.Message{
+		llm.UserText("synthetic task"),
+		use("old-ls", "LS"), result("old-ls", "non-compactable old result"),
+		use("old-read", "Read"), result("old-read", markerLike),
+		use("recent-read", "Read"), result("recent-read", "recent result"),
+		use("newest-read", "Read"), result("newest-read", "newest result"),
+	}
+	c := New(Config{ContextWindow: 60000, MaxOutputTokens: 8000, MicroMode: MicroModeFreezeAppend, MicroMinAgeTurns: 2}, nil)
+	out, changed := c.microCompact(history)
+	if !changed {
+		t.Fatal("expected at least one eligible old compactable result to fold")
+	}
+	if got := markerFor(t, out, "old-ls"); got != "non-compactable old result" {
+		t.Fatalf("non-compactable LS result was folded/changed: %q", got)
+	}
+	for _, id := range []string{"recent-read", "newest-read"} {
+		if got := markerFor(t, out, id); !strings.HasPrefix(got, "recent") && !strings.HasPrefix(got, "newest") {
+			t.Fatalf("%s younger than MicroMinAgeTurns was folded: %q", id, got)
+		}
+	}
+	want := fmt.Sprintf("[Result folded: ref=old-read bytes=%d sha256=%x]", len(markerLike), sha256.Sum256([]byte(markerLike)))
+	if got := markerFor(t, out, "old-read"); got != want {
+		t.Fatalf("marker-like original text should be hashed and folded: got %q want %q", got, want)
+	}
+	if refs := directoryRefs(out); strings.Join(refs, ",") != "old-read" {
+		t.Fatalf("archive directory refs = %v, want [old-read]", refs)
+	}
+	// Re-running must keep the marker and not nest a second marker.
+	again, changed := c.microCompact(out)
+	if changed || !bytes.Equal(canonicalMessages(t, again), canonicalMessages(t, out)) {
+		t.Fatal("repeat microCompact changed frozen output")
+	}
+	if strings.Count(canonicalMessagesString(t, out), freezeMarkerPrefix) != 1 {
+		t.Fatalf("expected exactly one folded marker, got %s", canonicalMessagesString(t, out))
+	}
+}
+
+func canonicalMessagesString(t *testing.T, msgs []llm.Message) string {
+	t.Helper()
+	b, err := json.Marshal(msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestFreezeAppendOriginalReadableFromTranscript verifies that folding never
+// destroys the raw history persisted before the fold: the transcript store still
+// reconstructs every original tool result in full after 20 turns.
+func TestFreezeAppendOriginalReadableFromTranscript(t *testing.T) {
+	const payloadSize = 12000
+	store := transcript.NewStore(t.TempDir())
+	sessionID := transcript.NewSessionID()
+	writer := store.NewWriter(sessionID, "")
+	c := New(Config{ContextWindow: 60000, MaxOutputTokens: 8000, MicroMode: MicroModeFreezeAppend, MicroMinAgeTurns: 2}, nil)
+	history := buildFreezeHistory(8, payloadSize)
+	for _, m := range history {
+		writer.RecordMessage(m, llm.Usage{})
+	}
+	for turn := 1; turn <= 20; turn++ {
+		history = c.Pre(context.Background(), history, 0)
+		if turn < 20 {
+			before := len(history)
+			history = appendFreezeTurn(history, turn, payloadSize)
+			for _, m := range history[before:] {
+				writer.RecordMessage(m, llm.Usage{})
+			}
+		}
+	}
+	if !containsMarkerPrefix(history) {
+		t.Fatal("expected folded markers in the model-facing history")
+	}
+	if err := writer.Err(); err != nil {
+		t.Fatalf("transcript writer error: %v", err)
+	}
+	recs, err := store.Load(store.MainPath(sessionID))
+	if err != nil {
+		t.Fatalf("load transcript: %v", err)
+	}
+	msgs, _ := transcript.Messages(recs)
+	if containsMarkerPrefix(msgs) {
+		t.Fatal("raw transcript must not contain folded markers")
+	}
+	seen := make(map[string]string)
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			if b.Type == llm.BlockToolResult {
+				seen[b.ToolUseID] = resultText(b)
+			}
+		}
+	}
+	for turn := 0; turn < 20; turn++ {
+		id := fmt.Sprintf("tool-%d", turn)
+		if seen[id] != freezePayload(turn, payloadSize) {
+			t.Fatalf("transcript original for %s missing or altered (len=%d)", id, len(seen[id]))
 		}
 	}
 }
