@@ -101,7 +101,10 @@ COPY --from=gobuild /out/hostproxy /app/hostproxy
 # 它同时负责把 SIGTERM 转发给 ghoul —— docker stop 只把信号发给 PID 1，
 # 不转发的话 ghoul 收不到、做不了优雅关闭，10 秒后被 SIGKILL 硬杀。
 COPY start.sh /app/start.sh
-RUN chmod +x /app/ghoul /app/hostproxy /app/start.sh
+# start.sh 的配置迁移子命令（export-config / import-config / upgrade-prompts）
+# 依赖 scripts/ghoul-config.sh；漏拷会让 ENTRYPOINT 在 source 时直接失败。
+COPY scripts/ghoul-config.sh /app/scripts/ghoul-config.sh
+RUN chmod +x /app/ghoul /app/hostproxy /app/start.sh /app/scripts/ghoul-config.sh
 COPY skills/ /app/skills/
 # data/（SQLite + jwt.key）持久化点
 VOLUME ["/app/data"]

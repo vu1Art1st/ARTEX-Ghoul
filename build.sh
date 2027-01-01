@@ -190,6 +190,11 @@ package_binary() {
     cp start.sh "$package_root/"
     chmod +x "$package_root/start.sh"
   fi
+  # start.sh / start.bat 的配置迁移子命令依赖该库（POSIX sh；Windows 需 Git Bash 或 WSL）。
+  if [ -f scripts/ghoul-config.sh ]; then
+    mkdir -p "$package_root/scripts"
+    cp scripts/ghoul-config.sh "$package_root/scripts/"
+  fi
   if [ "$goos" = "linux" ]; then
     info "编译 Linux 宿主工具安装助手 ${goos}/${goarch}"
     GOSUMDB="$GHOUL_GOSUMDB" CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" \

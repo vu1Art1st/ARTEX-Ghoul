@@ -3,6 +3,13 @@ rem 控制台切 UTF-8，否则本文件里的中文在 GBK 终端下是乱码�
 chcp 65001 >nul 2>&1
 rem Ghoul 守护启动脚本（Windows）
 rem
+rem
+rem 配置迁移子命令（与 start.sh 对齐，复用 scripts/ghoul-config.sh）：
+rem   start.bat export-config [导出目录]
+rem   start.bat import-config <导出目录>
+rem   start.bat upgrade-prompts
+rem 这些子命令需要 sh（Git Bash 或 WSL）。
+rem
 rem 用法：
 rem   start.bat                  前台运行（Ctrl-C 停止）
 rem   start.bat -addr :9000      额外参数原样透传给 ghoul
@@ -18,6 +25,25 @@ rem （selfupdate 包）。脚本保持傻瓜化，详见 start.sh 顶部的说�
 
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
+rem 配置迁移子命令：复用 POSIX 实现 scripts/ghoul-config.sh。
+set "CFG_FN="
+if /I "%~1"=="export-config" set "CFG_FN=cmd_export_config"
+if /I "%~1"=="import-config" set "CFG_FN=cmd_import_config"
+if /I "%~1"=="upgrade-prompts" set "CFG_FN=cmd_upgrade_prompts"
+if not defined CFG_FN goto :cfg_done
+if not exist "scripts\ghoul-config.sh" (
+	echo [ghoul] 找不到 scripts\ghoul-config.sh 1>&2
+	exit /b 1
+)
+where sh >nul 2>&1
+if errorlevel 1 (
+	echo [ghoul] 需要 sh（Git Bash 或 WSL）才能使用配置迁移子命令 1>&2
+	exit /b 1
+)
+sh -c '. ./scripts/ghoul-config.sh || exit 1; shift; %CFG_FN% "$@"' sh %*
+exit /b %ERRORLEVEL%
+:cfg_done
+
 
 set "BIN=ghoul.exe"
 if not exist "%BIN%" (

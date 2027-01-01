@@ -21,6 +21,11 @@
   "_comment_skill_dir": "skill 根目录（每个子目录一个 skill，含 SKILL.md）。优先级：环境变量 GHOUL_SKILL_DIR（兼容 ARTEX_SKILL_DIR） > 本字段 > 默认（可执行文件同级的 skills/）。留空或删除本字段即用默认。相对路径相对当前工作目录解析。",
   "skill_dir": "/opt/ghoul/skills",
 
+  "_comment_runtime": "可选运行参数。callback_addr 为反连地址（回连/隧道）；tunnel_port_range 为隧道端口池，默认 20000-21000；task_proxy_port_range 为按任务 MITM 端口池，默认 21100-21199。均可被同名 GHOUL_* 环境变量覆盖。",
+  "callback_addr": "",
+  "tunnel_port_range": "20000-21000",
+  "task_proxy_port_range": "21100-21199",
+
   "_comment_c2": "Toshell C2 集成默认关闭。provider 只支持 toshell；api_key_ref 必须是 secret reference（例如 env:TOSHELL_API_KEY），禁止填写 API Key 明文。Phase 0 仅冻结配置，不发起 C2 调用。",
   "c2": {
     "enabled": false,
@@ -29,6 +34,15 @@
     "console_url": "http://127.0.0.1:18081",
     "api_key_ref": "env:TOSHELL_API_KEY",
     "allow_confirm": false,
-    "allow_danger": false
+    "allow_danger": false,
+    "allow_tunnel": false,
+    "allow_unscoped_tasks": false,
+    "danger_approvals": 2,
+    "approval_ttl_seconds": 300,
+    "max_operations_per_minute": 30,
+    "output_max_bytes": 262144,
+    "allowed_hosts": ["127.0.0.1", "localhost"],
+    "allow_insecure_http": false,
+    "tls_ca_file": ""
   }
 }
