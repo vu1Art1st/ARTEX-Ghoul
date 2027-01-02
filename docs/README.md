@@ -41,6 +41,8 @@
 | [`plans/chu0119-pojun-absorption.md`](plans/chu0119-pojun-absorption.md) | Pojun B1–B6 吸收台账（移动端下载按决策不做） | **已完成**；参考树已归档 |
 | [`plans/wpsec-artex-pro-absorption.md`](plans/wpsec-artex-pro-absorption.md) | ARTEX-Pro B1–B5 吸收台账与 ReportStatus 修正 | **已完成**；参考树已归档 |
 | [`plans/sophon-absorption.md`](plans/sophon-absorption.md) | Sophon B0–B7 原生吸收台账（B8–B17 不纳入） | **已完成**；参考树已归档 |
+| [`plans/ui-ux-and-docs-optimization.md`](plans/ui-ux-and-docs-optimization.md) | README 信息架构与截图标准、控制台六维 UI 优化（UI-01～UI-12）、资产与网络拓扑信息架构专项方案（附交互原型） | **设计评审已确认 · 暂缓实施**（未实施；按要求暂不登记进统一迭代计划） |
+| [`plans/topology-react-flow-migration.md`](plans/topology-react-flow-migration.md) | 拓扑画布 React Flow 统一迁移详细设计：视图模型、布局/坐标契约、组件拆分、后端接口与四个 PR 批次 | **设计方向已确认 · 暂缓实施**（未实施；按要求暂不登记进统一迭代计划） |
 | `decisions/0001-c2-toshell-sidecar.md` | C2 使用 Toshell sidecar，不原生重写 | 已实施 |
 | `decisions/0002-docs-governance.md` | 文档纳入版本管理与单一计划入口 | 已生效 |
 | `decisions/0003-native-deployment-topology.md` | Ghoul 原生 + PostgreSQL 容器 + Toshell 原生 | 已实施 |
