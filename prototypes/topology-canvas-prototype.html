@@ -1,0 +1,2417 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ghoul · 拓扑画布交互原型</title>
+<style>
+  :root {
+    --bg: #f4f6fa;
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --surface-3: #eef2f7;
+    --elevated: #ffffff;
+    --ink: #152033;
+    --ink-2: #334155;
+    --muted: #64748b;
+    --muted-2: #94a3b8;
+    --line: #dfe5ee;
+    --line-strong: #cbd5e1;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --sidebar-bg: #f9fafc;
+    --canvas-bg: #f3f5f9;
+    --grid-color: #d7dfeb;
+    --frame-bg: rgba(255, 255, 255, 0.52);
+    --frame-border: #d5dde9;
+    --card: #ffffff;
+    --card-hover: #fbfdff;
+    --edge: #b5c1d1;
+    --edge-label-bg: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.09), 0 1px 3px rgba(15, 23, 42, 0.06);
+    --ok: #059669;
+    --ok-soft: #ecfdf5;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --critical: #be123c;
+    --critical-soft: #fff1f2;
+    --violet: #7c3aed;
+    --violet-soft: #f5f3ff;
+    --font-sans: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", "Microsoft YaHei", monospace;
+  }
+  [data-theme="dark"] {
+    --bg: #0b111c;
+    --surface: #121a28;
+    --surface-2: #172132;
+    --surface-3: #1d2a3f;
+    --elevated: #162030;
+    --ink: #e5edf8;
+    --ink-2: #c3cede;
+    --muted: #8e9db3;
+    --muted-2: #65758e;
+    --line: #243147;
+    --line-strong: #33425c;
+    --accent: #60a5fa;
+    --accent-hover: #93c5fd;
+    --accent-soft: #16294a;
+    --accent-border: #2a4b82;
+    --sidebar-bg: #0e1623;
+    --canvas-bg: #0c1320;
+    --grid-color: #1d2a40;
+    --frame-bg: rgba(22, 33, 50, 0.58);
+    --frame-border: #2b3a54;
+    --card: #152032;
+    --card-hover: #1a273b;
+    --edge: #465772;
+    --edge-label-bg: #162032;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.38);
+    --ok: #34d399;
+    --ok-soft: #0e2e27;
+    --warn: #fbbf24;
+    --warn-soft: #34270c;
+    --danger: #f87171;
+    --danger-soft: #39191d;
+    --critical: #fb7185;
+    --critical-soft: #3b1726;
+    --violet: #a78bfa;
+    --violet-soft: #271d47;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font-family: var(--font-sans); font-size: 13px; -webkit-font-smoothing: antialiased; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  .ic { width: 15px; height: 15px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
+  .mono { font-family: var(--font-mono); }
+
+  .app { display: flex; height: 100vh; width: 100vw; }
+
+  /* Sidebar */
+  .sidebar { width: 192px; flex-shrink: 0; background: var(--sidebar-bg); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 14px 16px 12px; border-bottom: 1px solid transparent; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 8px; background: #172554; color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 15px; letter-spacing: -0.5px; position: relative; overflow: hidden; }
+  .brand-mark::after { content: ""; position: absolute; right: -4px; bottom: -6px; width: 16px; height: 16px; background: var(--accent); transform: rotate(35deg); opacity: .85; }
+  .brand-name { font-weight: 700; font-size: 15px; letter-spacing: -0.2px; }
+  .brand-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .nav-scroll { flex: 1; overflow-y: auto; padding: 4px 10px 12px; }
+  .nav-group-title { font-size: 11px; color: var(--muted); font-weight: 600; padding: 11px 8px 5px; letter-spacing: 0.4px; }
+  .nav-item { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: transparent; color: var(--ink-2); padding: 7px 9px; border-radius: 7px; font-size: 12.5px; text-align: left; margin-bottom: 1px; transition: background .12s, color .12s; }
+  .nav-item:hover { background: var(--surface-3); color: var(--ink); }
+  .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .nav-item .badge-mini { margin-left: auto; font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+  .nav-item .chev { margin-left: auto; color: var(--muted); }
+  .sidebar-foot { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .avatar { width: 24px; height: 24px; border-radius: 50%; background: var(--surface-3); display: inline-grid; place-items: center; font-weight: 600; color: var(--ink-2); font-size: 11px; margin-right: 6px; }
+
+  /* Workspace */
+  .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .topbar { height: 44px; flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; padding: 0 16px; }
+  .crumb { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .crumb strong { color: var(--ink); font-weight: 600; }
+  .top-actions { display: flex; align-items: center; gap: 8px; }
+  .sync-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent); }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; transition: background .12s, border-color .12s, color .12s; box-shadow: var(--shadow-sm); }
+  .btn:hover { background: var(--surface-2); border-color: var(--line-strong); color: var(--ink); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: var(--accent-hover); color: #fff; }
+  .btn.soft-accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+  .btn.ghost { border-color: transparent; background: transparent; box-shadow: none; }
+  .btn.ghost:hover { background: var(--surface-3); }
+  .btn.icon-only { width: 30px; padding: 0; }
+  .btn.sm { height: 26px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }
+  .btn.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+
+  .task-bar { min-height: 46px; flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line); padding: 6px 16px; display: flex; align-items: center; gap: 10px; }
+  .task-title { font-size: 14px; font-weight: 650; letter-spacing: -0.1px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 21px; padding: 0 7px; border-radius: 5px; font-size: 11px; font-weight: 500; white-space: nowrap; background: var(--surface-3); color: var(--ink-2); }
+  .chip.blue { background: var(--accent-soft); color: var(--accent); }
+  .chip.ok { background: var(--ok-soft); color: var(--ok); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.danger { background: var(--danger-soft); color: var(--danger); }
+  .chip.critical { background: var(--critical-soft); color: var(--critical); }
+  .chip.outline { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .spacer { flex: 1; }
+
+  .group-tabs { height: 38px; flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line); padding: 0 16px; display: flex; align-items: flex-end; gap: 4px; overflow-x: auto; }
+  .gtab { height: 38px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+  .gtab:hover { color: var(--ink); }
+  .gtab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+
+  /* Topology bars */
+  .view-bar { min-height: 48px; flex-shrink: 0; padding: 8px 16px 4px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .seg { display: inline-flex; align-items: center; background: var(--surface-3); padding: 3px; border-radius: 8px; gap: 2px; border: 1px solid var(--line); }
+  .seg button { border: 0; background: transparent; height: 27px; padding: 0 11px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+  .seg button:hover { color: var(--ink); }
+  .seg button.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .seg button.active.accent { color: var(--accent); }
+  .vdiv { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
+
+  .toolbar { min-height: 44px; flex-shrink: 0; padding: 4px 16px 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+  .search-wrap { position: relative; width: 224px; }
+  .search-wrap .ic { position: absolute; left: 9px; top: 8px; color: var(--muted); width: 14px; height: 14px; }
+  .search-input { width: 100%; height: 30px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); padding: 0 48px 0 29px; font-size: 12px; box-shadow: var(--shadow-sm); }
+  .search-input::placeholder { color: var(--muted); }
+  .search-clear { position: absolute; right: 5px; top: 5px; height: 20px; border: 0; background: var(--surface-3); color: var(--muted); border-radius: 4px; font-size: 11px; padding: 0 5px; display: none; }
+  .search-match { position: absolute; right: 7px; top: 7px; font-size: 11px; color: var(--accent); font-weight: 600; pointer-events: none; }
+  .select-wrap { display: inline-flex; align-items: center; height: 30px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow-sm); padding-left: 8px; gap: 4px; color: var(--muted); font-size: 11.5px; }
+  .select-wrap select { border: 0; background: transparent; height: 28px; padding: 0 22px 0 2px; font-size: 12px; color: var(--ink-2); outline: none; cursor: pointer; }
+  .select-wrap select option { background: var(--surface); color: var(--ink); }
+  .filter-pill { height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); font-size: 12px; color: var(--muted); box-shadow: var(--shadow-sm); user-select: none; }
+  .filter-pill input { margin: 0; accent-color: var(--accent); width: 13px; height: 13px; cursor: pointer; }
+  .filter-pill:has(input:checked) { color: var(--ink); border-color: var(--accent-border); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
+  .layer-toggles { display: inline-flex; align-items: center; gap: 4px; padding: 3px; background: var(--surface-3); border-radius: 7px; border: 1px solid var(--line); }
+  .layer-btn { height: 23px; padding: 0 8px; border: 0; border-radius: 5px; font-size: 11.5px; background: transparent; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+  .layer-btn.on { background: var(--surface); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-sm); }
+  .layer-dot { width: 7px; height: 7px; border-radius: 50%; }
+
+  /* Stage & Canvas */
+  .stage-wrap { flex: 1; min-height: 0; display: flex; position: relative; }
+  .stage { flex: 1; min-width: 0; position: relative; background: var(--canvas-bg); overflow: hidden; }
+  #canvas { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
+  #canvas.panning { cursor: grabbing; }
+  #canvas .node-card { cursor: pointer; }
+  #canvas .node-card:hover .node-bg { stroke: var(--accent); }
+  #canvas .node-bg { transition: stroke .12s, fill .12s; }
+  .expand-btn { cursor: pointer; }
+  .expand-btn:hover rect { fill: var(--accent); }
+  .expand-btn:hover text { fill: #fff !important; }
+  .frame-header { cursor: pointer; }
+
+  .float-card { background: color-mix(in srgb, var(--elevated) 95%, transparent); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-md); backdrop-filter: blur(8px); }
+  .rail { width: 248px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; z-index: 6; }
+  .rail-legend { border-bottom: 1px solid var(--line); flex-shrink: 0; }
+  .rail-groups-wrap { flex: 1; min-height: 80px; display: flex; flex-direction: column; border-bottom: 1px solid var(--line); }
+  .rail-sec-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px 4px; font-size: 11px; font-weight: 600; color: var(--muted); }
+  .rail-sec-head button { border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; padding: 2px 3px; }
+  .rail-groups { flex: 1; overflow-y: auto; padding: 4px 8px 8px; }
+  .rail-group-row { display: flex; align-items: center; gap: 6px; padding: 6px 6px; border-radius: 6px; cursor: pointer; transition: background .12s; }
+  .rail-group-row:hover { background: var(--surface-3); }
+  .rail-group-dot { width: 8px; height: 8px; border-radius: 2.5px; flex-shrink: 0; }
+  .rail-group-name { font-size: 11.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; font-weight: 500; }
+  .rail-group-count { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .rail-group-btn { border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 10px; border-radius: 4px; height: 20px; padding: 0 5px; cursor: pointer; }
+  .rail-group-btn:hover { color: var(--accent); border-color: var(--accent-border); }
+  .rail-minimap { flex-shrink: 0; }
+  .legend-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px 8px; cursor: pointer; }
+  .legend-head strong { font-size: 12px; font-weight: 600; }
+  .legend-body { padding: 0 11px 10px; }
+  .legend-stats { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11.5px; color: var(--muted); margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+  .legend-stats b { color: var(--ink); font-weight: 650; }
+  .legend-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 11px; padding-top: 7px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--ink-2); }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .swatch-icon { width: 15px; height: 15px; border-radius: 4px; display: inline-grid; place-items: center; color: #fff; font-size: 9px; font-weight: 700; }
+  .line-sample { width: 20px; height: 0; border-top: 2px solid var(--edge); display: inline-block; position: relative; }
+  .line-sample.dashed { border-top-style: dashed; }
+  .line-sample.dotted { border-top-style: dotted; }
+  .line-sample.tunnel { border-color: #10b981; }
+  .line-sample.pivot { border-color: #e11d48; }
+  .legend-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .mini-switch { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; color: var(--ink-2); font-size: 11px; }
+  .mini-switch input { accent-color: var(--accent); margin: 0; }
+
+  .banner-info { position: absolute; top: 12px; left: 14px; right: 56px; z-index: 4; display: none; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent); font-size: 12px; box-shadow: var(--shadow-sm); }
+  .banner-info.visible { display: flex; }
+
+  .path-bar { position: absolute; top: 12px; left: 14px; z-index: 6; display: none; align-items: center; gap: 6px; padding: 5px 8px 5px 11px; max-width: calc(100% - 70px); }
+  .path-bar.visible { display: flex; }
+  .path-label { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 4px; }
+  .path-actions { display: inline-flex; gap: 2px; background: var(--surface-3); border-radius: 6px; padding: 2px; }
+  .path-actions button { border: 0; background: transparent; height: 22px; padding: 0 7px; border-radius: 4px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .path-actions button.active { background: var(--surface); color: var(--accent); font-weight: 600; }
+
+  .canvas-bottom-bar { position: absolute; left: 12px; bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 6px; }
+  .hint-pill { padding: 6px 10px; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .kbd { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2); }
+
+  .zoom-controls { position: absolute; right: 12px; bottom: 12px; z-index: 5; display: flex; flex-direction: column; overflow: hidden; }
+  #canvas .edge-label { transition: opacity .12s; }
+  #canvas .edge-label.always { opacity: 1; }
+  #canvas .edge-label.hover-only { opacity: 0; pointer-events: none; }
+  #canvas .edge:hover .edge-label.hover-only { opacity: 1; pointer-events: auto; }
+  .zoom-controls button { width: 32px; height: 30px; border: 0; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--ink-2); display: grid; place-items: center; font-size: 15px; }
+  .zoom-controls button:last-child { border-bottom: 0; }
+  .zoom-controls button:hover { background: var(--surface-3); }
+  .zoom-pct { font-size: 10.5px !important; font-variant-numeric: tabular-nums; }
+
+  .minimap { width: 100%; background: transparent; overflow: hidden; }
+  .minimap-body { height: 104px !important; }
+  .rail-minimap { padding: 0; }
+  .minimap-head { height: 25px; display: flex; align-items: center; justify-content: space-between; padding: 0 9px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  .minimap-body { height: 102px; background: var(--canvas-bg); position: relative; }
+  .minimap svg { width: 100%; height: 100%; display: block; cursor: pointer; }
+  .minimap.collapsed .minimap-body { display: none; }
+  .minimap.collapsed .minimap-head { border-bottom: 0; }
+  .minimap.collapsed + .zoom-controls { bottom: 50px; }
+
+  /* Drawer */
+  .drawer { width: 356px; flex-shrink: 0; background: var(--surface); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; box-shadow: -8px 0 24px rgba(15, 23, 42, 0.04); z-index: 8; }
+  .drawer[hidden] { display: none; }
+  .drawer-head { padding: 14px 16px 12px; border-bottom: 1px solid var(--line); }
+  .drawer-kind-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+  .kind-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-2); }
+  .kind-dot { width: 9px; height: 9px; border-radius: 3px; }
+  .drawer-title { font-size: 16px; font-weight: 650; line-height: 1.35; word-break: break-all; margin: 0; font-family: var(--font-mono); }
+  .drawer-subtitle { margin-top: 4px; font-size: 12px; color: var(--muted); word-break: break-all; }
+  .drawer-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+  .drawer-quick-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
+  .drawer-tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 16px; gap: 16px; flex-shrink: 0; }
+  .drawer-tabs button { height: 35px; border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 500; border-bottom: 2px solid transparent; padding: 0 1px; }
+  .drawer-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 14px 16px 20px; }
+  .sec-title { font-size: 11.5px; font-weight: 600; color: var(--muted); margin: 16px 0 8px; display: flex; align-items: center; justify-content: space-between; }
+  .sec-title:first-child { margin-top: 0; }
+  .prop-list { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .prop-row { display: flex; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 12px; gap: 10px; }
+  .prop-row:last-child { border-bottom: 0; }
+  .prop-k { width: 70px; flex-shrink: 0; color: var(--muted); }
+  .prop-v { flex: 1; min-width: 0; word-break: break-all; font-family: var(--font-mono); font-size: 11.5px; }
+  .ref-card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; font-size: 12px; background: var(--surface); }
+  .ref-card.clickable { cursor: pointer; transition: border-color .12s, background .12s; }
+  .ref-card.clickable:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .ref-top { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11px; color: var(--muted); }
+  .svc-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; font-size: 11.5px; font-family: var(--font-mono); margin: 0 5px 5px 0; }
+  .note-item { background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 18%, transparent); border-radius: 7px; padding: 7px 9px; margin-bottom: 6px; font-size: 12px; line-height: 1.5; }
+  .note-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .note-form { display: flex; gap: 6px; margin-top: 6px; }
+  .note-input { flex: 1; height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 0 8px; font-size: 12px; }
+  pre.raw-json { margin: 0; padding: 10px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: var(--ink-2); }
+  details.raw-block summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 0; }
+  .coverage-box { padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); margin-bottom: 10px; }
+  .progress-track { height: 6px; border-radius: 4px; background: var(--surface-3); overflow: hidden; margin: 7px 0 5px; }
+  .progress-bar { height: 100%; background: var(--ok); border-radius: 4px; }
+
+  /* Status bar */
+  .statusbar { height: 28px; flex-shrink: 0; background: var(--surface); border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  /* Modal */
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); padding: 0; width: min(580px, calc(100vw - 40px)); box-shadow: var(--shadow-md); }
+  dialog::backdrop { background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(2px); }
+  .modal-head { padding: 15px 18px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .modal-title { font-size: 15px; font-weight: 650; margin: 6px 0 0; }
+  .modal-body { padding: 14px 18px; font-size: 12.5px; line-height: 1.6; }
+  .modal-foot { padding: 11px 18px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+
+  /* Toast */
+  .toast-box { position: fixed; top: 52px; right: 16px; z-index: 100; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  .toast { background: var(--elevated); border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); color: var(--ink); border-radius: 8px; padding: 9px 13px; font-size: 12px; box-shadow: var(--shadow-md); max-width: 380px; animation: slideIn .2s ease-out; pointer-events: auto; display: flex; align-items: center; gap: 8px; }
+  .toast.ok { border-left-color: var(--ok); }
+  .toast.warn { border-left-color: var(--warn); }
+  @keyframes slideIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+
+  @keyframes nodeFlash { 0%, 100% { stroke-width: 1.4; } 30%, 70% { stroke: var(--danger); stroke-width: 3.5; } }
+  .node-card.flash .node-bg { animation: nodeFlash 1.4s ease-in-out 2; }
+  .node-card.flash-new { filter: drop-shadow(0 0 8px rgba(225, 29, 72, 0.28)); }
+
+  @media (max-width: 1180px) {
+    .sidebar { width: 164px; }
+    .drawer { width: 320px; }
+    .path-bar { max-width: calc(100% - 40px); }
+  }
+
+  /* 嵌入宿主页面（如 UI 优化原型 / 内网作战页）时隐藏外层产品壳，只保留拓扑工作台 */
+  html.embed .sidebar,
+  html.embed .topbar,
+  html.embed .task-bar,
+  html.embed .group-tabs,
+  html.embed .statusbar,
+  html.embed .canvas-bottom-bar { display: none !important; }
+  html.embed .rail { width: 196px; }
+  html.embed .view-bar { padding: 5px 10px 2px; }
+  html.embed .toolbar { padding: 3px 10px 6px; min-height: 38px; }
+  html.embed #mode-desc-chip { display: none; }
+</style>
+<script>
+  if (new URLSearchParams(location.search).get("embed") === "1") {
+    document.documentElement.classList.add("embed");
+  }
+</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">G</div>
+      <div>
+        <div class="brand-name">Ghoul</div>
+        <div class="brand-sub">自主渗透测试控制台</div>
+      </div>
+    </div>
+    <div class="nav-scroll">
+      <div class="nav-group-title">工作台</div>
+      <button class="nav-item" data-nav="总览"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>总览</button>
+      <button class="nav-item" data-nav="对话"><svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>对话</button>
+      <button class="nav-item" data-nav="任务"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>任务</button>
+      <button class="nav-item" data-nav="内网作战" id="nav-intranet"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg>内网作战</button>
+
+      <div class="nav-group-title">测试与交付</div>
+      <button class="nav-item" data-nav="发现">发现<span class="badge-mini">6</span></button>
+      <button class="nav-item" data-nav="漏洞归并">漏洞归并</button>
+      <button class="nav-item" data-nav="流量">流量</button>
+      <button class="nav-item" data-nav="请求重发">请求重发</button>
+
+      <div class="nav-group-title">资产与资源</div>
+      <button class="nav-item" data-nav="资产">资产</button>
+      <button class="nav-item" data-nav="资产同步">资产同步</button>
+      <button class="nav-item" data-nav="共享空间">共享空间</button>
+
+      <div class="nav-group-title">系统管理</div>
+      <button class="nav-item" data-nav="模型与 Agent">模型与 Agent<svg class="ic chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+      <button class="nav-item" data-nav="安全边界">安全边界<span class="badge-mini">2</span></button>
+      <button class="nav-item" data-nav="平台运维">平台运维<svg class="ic chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+    </div>
+    <div class="sidebar-foot"><span><span class="avatar">A</span>admin</span><span>原型</span></div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="crumb">
+        <span>任务</span><span>/</span><strong id="crumb-title">Acme 官网与后台外部渗透</strong>
+        <span class="chip outline mono" style="margin-left:4px;">t-acme-web</span>
+      </div>
+      <div class="top-actions">
+        <span class="sync-status"><span class="pulse-dot"></span><span id="sync-text">模拟数据 · 刚刚同步</span></span>
+        <button class="btn" id="btn-theme" title="切换浅色/深色主题"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg><span id="theme-label">深色</span></button>
+        <button class="btn" id="btn-reset" title="清空筛选、展开与自定义坐标并重新适应画布">重置演示</button>
+      </div>
+    </header>
+
+    <div class="task-bar">
+      <button class="btn ghost icon-only sm" title="返回任务列表" onclick="toast('原型聚焦拓扑画布，返回列表未展开')">←</button>
+      <span class="task-title" id="task-title">Acme 官网与后台外部渗透</span>
+      <span class="chip blue" id="engine-badge"><span class="pulse-dot" style="width:5px;height:5px;box-shadow:none;"></span><span id="engine-text">探索中</span></span>
+      <span class="chip ok" id="scope-chip">范围内 18</span>
+      <div class="spacer"></div>
+      <button class="btn sm" onclick="toast('运行参数（模型配置链 / Worker 并发）在正式方案中收纳于此 Popover')">运行参数 ▾</button>
+      <button class="btn sm" id="btn-pause">暂停任务</button>
+    </div>
+
+    <nav class="group-tabs" aria-label="任务分组页签">
+      <button class="gtab" data-gtab="会话与轨迹">会话与轨迹</button>
+      <button class="gtab active" data-gtab="态势与资产">态势与资产</button>
+      <button class="gtab" data-gtab="发现与验证">发现与验证 <span class="chip danger" style="height:17px;font-size:10.5px;padding:0 5px;">6</span></button>
+      <button class="gtab" data-gtab="范围与审批">范围与审批 <span class="chip warn" style="height:17px;font-size:10.5px;padding:0 5px;">2</span></button>
+      <button class="gtab" data-gtab="交付">交付</button>
+    </nav>
+
+    <div class="view-bar">
+      <div class="seg" role="tablist" aria-label="拓扑模式">
+        <button id="mode-asset" class="active accent" onclick="switchMode('asset')">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M3 21h18M5 21V5l7-3 7 3v16M9 9h1M14 9h1M9 13h1M14 13h1"/></svg>资产归属拓扑
+        </button>
+        <button id="mode-intranet" onclick="switchMode('intranet')">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="m7.3 10.8 9.4-4.6M7.3 13.2l9.4 4.6"/></svg>内网穿透拓扑
+        </button>
+      </div>
+      <div class="vdiv"></div>
+      <div class="seg" title="默认只读防止误拖动；编排模式可拖拽节点并持久化坐标">
+        <button id="mode-readonly" class="active" onclick="setEditMode(false)">只读态势</button>
+        <button id="mode-edit" onclick="setEditMode(true)">编排模式</button>
+      </div>
+      <span class="chip outline" id="mode-desc-chip">替代原力导向覆盖图 · 归属分层</span>
+      <div class="spacer"></div>
+      <button class="btn sm" id="btn-layout-reset" style="display:none;" onclick="clearManualPos()">恢复自动布局</button>
+      <button class="btn sm" onclick="fitView(true)" title="快捷键 F">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>适应视图
+      </button>
+      <button class="btn sm" onclick="exportSVG()">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>导出 SVG
+      </button>
+    </div>
+
+    <div class="toolbar" id="toolbar"></div>
+
+    <div class="stage-wrap">
+      <aside class="rail" aria-label="拓扑导航与图例">
+        <div class="rail-legend" id="legend"></div>
+        <div class="rail-groups-wrap">
+          <div class="rail-sec-head"><span>分组导航（点击定位）</span><button id="btn-expand-all-groups">全部展开</button></div>
+          <div class="rail-groups" id="rail-groups"></div>
+        </div>
+        <div class="rail-minimap">
+          <div class="minimap" id="minimap">
+            <div class="minimap-head"><span>全局缩略图</span><button class="btn ghost sm" style="height:20px;width:22px;padding:0;border:0;" id="btn-minimap">—</button></div>
+            <div class="minimap-body"><svg id="minimap-svg" viewBox="0 0 182 102"></svg></div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="stage" id="stage">
+        <svg id="canvas" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="grid-dots" width="22" height="22" patternUnits="userSpaceOnUse">
+              <circle cx="1" cy="1" r="1" fill="var(--grid-color)" />
+            </pattern>
+            <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5 9 5 0 8.5z" fill="#94a3b8" /></marker>
+            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1.5 9 5 0 8.5z" fill="#2563eb" /></marker>
+            <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1.5 9 5 0 8.5z" fill="#10b981" /></marker>
+            <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1.5 9 5 0 8.5z" fill="#e11d48" /></marker>
+          </defs>
+          <rect id="grid-bg" width="100%" height="100%" fill="url(#grid-dots)" />
+          <g id="viewport">
+            <g id="layer-frames"></g>
+            <g id="layer-edges"></g>
+            <g id="layer-nodes"></g>
+          </g>
+        </svg>
+
+        <div class="banner-info" id="banner-info">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <span>覆盖统计未启用：节点保留资产类型与归属层级，已测高亮暂时停用。</span>
+        </div>
+
+        <div class="float-card path-bar" id="path-bar"></div>
+
+        <div class="canvas-bottom-bar">
+          <div class="float-card hint-pill" id="hint-pill"></div>
+          <button class="btn sm float-card" id="btn-shortcuts" title="查看快捷键">⌨ 快捷键</button>
+        </div>
+
+        <div class="float-card zoom-controls">
+          <button onclick="zoomBy(1.2)" title="放大">＋</button>
+          <button onclick="zoomBy(1/1.2)" title="缩小">－</button>
+          <button class="zoom-pct" id="zoom-pct" onclick="fitView(true)" title="点击适应视图">100%</button>
+        </div>
+      </div>
+
+      <aside class="drawer" id="drawer" hidden></aside>
+    </div>
+
+    <div class="statusbar">
+      <span id="status-left">—</span>
+      <span id="status-right">滚轮缩放 · 拖拽平移 · 双击折叠/展开 · 单击节点打开详情</span>
+    </div>
+  </div>
+</div>
+
+<dialog id="detail-dialog"></dialog>
+<div class="toast-box" id="toast-box"></div>
+
+<script>
+/* ========================= 基础工具与图标 ========================= */
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const trunc = (s, n) => {
+  s = String(s || "");
+  if (s.length <= n) return s;
+  return s.slice(0, Math.max(1, n - 1)) + "…";
+};
+const midTrunc = (s, n) => {
+  s = String(s || "");
+  if (s.length <= n) return s;
+  const a = Math.ceil((n - 1) * 0.42), b = n - 1 - a;
+  return s.slice(0, a) + "…" + s.slice(-b);
+};
+
+const ICON_PATHS = {
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  net: '<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="m10.5 7-4 9.5M13.5 7l4 9.5M7.5 19h9"/>',
+  server: '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>',
+  radio: '<path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  app: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M7 6.5h.01"/>',
+  monitor: '<rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  bolt: '<path d="M13 2 3 14h8l-1 8 11-13h-8z"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
+  chevron: '<path d="m9 18 6-6-6-6"/>',
+  chevDown: '<path d="m6 9 6 6 6-6"/>',
+  terminal: '<path d="m4 17 6-6-6-6M12 19h8"/>',
+  refresh: '<path d="M21 12a9 9 0 0 0-15.5-6.4L3 8M3 3v5h5M3 12a9 9 0 0 0 15.5 6.4L21 16M21 21v-5h-5"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>',
+  check: '<path d="m5 12 4 4L19 6"/>'
+};
+const icon = (name, size = 15) => `<svg class="ic" style="width:${size}px;height:${size}px;" viewBox="0 0 24 24">${ICON_PATHS[name] || ICON_PATHS.globe}</svg>`;
+
+function storageGet(key, fallback) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+}
+function storageSet(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+}
+
+/* ========================= 元数据 ========================= */
+const KIND_META = {
+  root_domain: { label: "根域名", color: "#4f46e5", soft: "#eef2ff", icon: "globe" },
+  subdomain:   { label: "子域名", color: "#2563eb", soft: "#eff6ff", icon: "net" },
+  ip:          { label: "IP 资产", color: "#0891b2", soft: "#ecfeff", icon: "server" },
+  service:     { label: "服务",   color: "#d97706", soft: "#fffbeb", icon: "radio" },
+  app:         { label: "应用",   color: "#7c3aed", soft: "#f5f3ff", icon: "app" },
+  endpoint:    { label: "端点",   color: "#e11d48", soft: "#fff1f2", icon: "link" },
+  platform:    { label: "平台回连端", color: "#334155", soft: "#f1f5f9", icon: "star" },
+  host:        { label: "主机",   color: "#2563eb", soft: "#eff6ff", icon: "monitor" },
+  target:      { label: "转发目标", color: "#64748b", soft: "#f1f5f9", icon: "radio" },
+  aggregate:   { label: "聚合分组", color: "#475569", soft: "#f1f5f9", icon: "folder" }
+};
+const SEGMENT_COLORS = { office: "#2563eb", dmz: "#0891b2", prod: "#d97706", control: "#475569" };
+
+const GROUP_META = {
+  "dom:acme.com":      { label: "acme.com · 主域资产簇", sub: "企业：Acme Corp" },
+  "dom:acme-cdn.net": { label: "acme-cdn.net · 静态资源簇", sub: "企业：Acme Corp" },
+  "cidr:203.0.113.0/24": { label: "203.0.113.0/24", sub: "公网接入网段" },
+  "cidr:198.51.100.0/24": { label: "198.51.100.0/24", sub: "电商与 CDN 网段" },
+  "cidr:ungrouped": { label: "根域与组织锚点", sub: "逻辑归属节点" },
+  "zone:control": { label: "控制端 · 平台回连", sub: "隧道汇聚边界" },
+  "zone:dmz":     { label: "DMZ / 边界区", sub: "直接对外暴露的入口网段" },
+  "zone:office":  { label: "办公网 · 10.10.20.0/24", sub: "横向移动与跳板区域" },
+  "zone:prod":    { label: "生产网 · 10.10.99.0/24", sub: "核心业务与数据库区域" },
+  "icidr:10.10.1.0/24": { label: "10.10.1.0/24 · DMZ", sub: "按 CIDR 聚合" },
+  "icidr:10.10.20.0/24": { label: "10.10.20.0/24 · 办公网", sub: "按 CIDR 聚合" },
+  "icidr:10.10.99.0/24": { label: "10.10.99.0/24 · 生产网", sub: "按 CIDR 聚合" }
+};
+
+const SEV_LABEL = { critical: "严重", high: "高危", medium: "中危", low: "低危" };
+
+const FINDINGS = {
+  101: { id: 101, title: "后台默认口令 admin/admin123", severity: "critical", target: "https://admin.acme.com/login", state: "待处理", evidence: "POST /login 返回 302 并下发 admin_session；随后访问 /dashboard 返回 200（含管理员菜单）。", req: "POST /login HTTP/1.1\nHost: admin.acme.com\nContent-Type: application/x-www-form-urlencoded\n\nusername=admin&password=admin123" },
+  102: { id: 102, title: "Weak JWT · 弱密钥可离线伪造", severity: "high", target: "api.acme.com /api/v1/orders", state: "已确认", evidence: "HS256 密钥命中弱口令字典，伪造 role=admin 后 /api/v1/users 返回全量用户列表。", req: "GET /api/v1/users HTTP/1.1\nHost: api.acme.com\nAuthorization: Bearer <forged_jwt>" },
+  103: { id: 103, title: "IDOR · 越权读取他人订单", severity: "high", target: "api.acme.com /api/v1/orders?id=", state: "待处理", evidence: "普通用户 Token 遍历 id=1001..1005 均返回 200 与收货人信息，缺少属主校验。", req: "GET /api/v1/orders?id=1002 HTTP/1.1\nHost: api.acme.com\nAuthorization: Bearer <user_a_token>" },
+  104: { id: 104, title: "Spring Actuator 端点未授权暴露", severity: "medium", target: "http://api.acme.com:8080/actuator/env", state: "待处理", evidence: "/actuator/env 返回 200，包含数据库连接地址与脱敏配置键名。", req: "GET /actuator/env HTTP/1.1\nHost: api.acme.com:8080" },
+  105: { id: 105, title: "反射型 XSS（q 参数未转义）", severity: "medium", target: "https://www.acme.com/search?q=", state: "已确认", evidence: "payload <svg/onload=alert(1)> 原样回显在结果标题节点中。", req: "GET /search?q=%3Csvg%2Fonload%3Dalert(1)%3E HTTP/1.1\nHost: www.acme.com" },
+  108: { id: 108, title: "边界 Web 弱口令横向复用至办公网跳板机", severity: "high", target: "web-01 → jump-01 (10.10.20.5:445)", state: "已确认", evidence: "从 web-01 配置目录读取的运维密码可直接通过 SMB 登录 jump-01，建立管理员会话。", req: "smbclient //10.10.20.5/C$ -U 'CORP\\opsadmin%<from_web01_config>'\n# NT_STATUS_OK · ADMIN$ write success" },
+  118: { id: 118, title: "MSSQL 低权限账号启用 xp_cmdshell", severity: "critical", target: "db-core-01 (10.10.99.23:1433)", state: "已确认", evidence: "通过跳板隧道连接 MSSQL，开启 xp_cmdshell 并回读系统用户上下文，写入证据包 E-118。", req: "sqlcmd -S 127.0.0.1,13389 -U report_ro -Q \"EXEC xp_cmdshell 'whoami'\"\nnt authority\\system" },
+  121: { id: 121, title: "Kubelet API 未授权访问导致集群凭据泄露", severity: "critical", target: "k8s-master (10.10.99.8:10250)", state: "待处理", evidence: "匿名访问 /pods 成功，通过 /exec 在业务 Pod 内读取挂载的 ServiceAccount Token。", req: "curl -sk https://10.10.99.8:10250/pods | jq '.items | length'\n42" },
+  109: { id: 109, title: "VPN 门户存在已知组件指纹暴露", severity: "high", target: "https://203.0.113.1:443", state: "待验证", evidence: "响应头与登录页静态资源版本指纹指向受影响组件版本区间，尚未利用验证。", req: "GET /remote/login HTTP/1.1\nHost: 203.0.113.1\n\nHTTP/1.1 200 OK" }
+};
+
+/* ========================= 演示数据 ========================= */
+const ASSET_NODES = [
+  { id: "r1", kind: "root_domain", label: "acme.com", sub: "企业主域 · Acme Corp", domain: "acme.com", inScope: true, tested: true, findings: 0, rank: 0, groupDomain: "dom:acme.com", groupCidr: null },
+  { id: "r2", kind: "root_domain", label: "acme-cdn.net", sub: "CDN / 静态资源根域", domain: "acme-cdn.net", inScope: true, tested: true, findings: 0, rank: 0, groupDomain: "dom:acme-cdn.net", groupCidr: null },
+
+  { id: "s-www", parent: "r1", kind: "subdomain", label: "www.acme.com", sub: "203.0.113.10", domain: "www.acme.com", ip: "203.0.113.10", inScope: true, tested: true, findings: 1, risk: "medium", rank: 1, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "s-api", parent: "r1", kind: "subdomain", label: "api.acme.com", sub: "203.0.113.21", domain: "api.acme.com", ip: "203.0.113.21", inScope: true, tested: true, findings: 2, risk: "high", rank: 1, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "s-admin", parent: "r1", kind: "subdomain", label: "admin.acme.com", sub: "203.0.113.22", domain: "admin.acme.com", ip: "203.0.113.22", inScope: true, tested: true, findings: 1, risk: "critical", rank: 1, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "s-shop", parent: "r1", kind: "subdomain", label: "shop.acme.com", sub: "198.51.100.20", domain: "shop.acme.com", ip: "198.51.100.20", inScope: true, tested: true, findings: 1, risk: "medium", rank: 1, groupDomain: "dom:acme.com", groupCidr: "cidr:198.51.100.0/24" },
+  { id: "s-vpn", parent: "r1", kind: "subdomain", label: "vpn.acme.com", sub: "203.0.113.30 · 未测试", domain: "vpn.acme.com", ip: "203.0.113.30", inScope: true, tested: false, findings: 0, rank: 1, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "app-1", parent: "r1", kind: "app", label: "Acme Android App", sub: "com.acme.app · v5.2", appName: "Acme 移动端", inScope: true, tested: true, findings: 1, risk: "medium", rank: 1, groupDomain: "dom:acme.com", groupCidr: null },
+  { id: "s-test", parent: "r1", kind: "subdomain", label: "legacy-test.acme.com", sub: "范围外连接节点", domain: "legacy-test.acme.com", ip: "198.51.100.99", inScope: false, tested: false, findings: 0, rank: 1, groupDomain: "dom:acme.com", groupCidr: "cidr:198.51.100.0/24" },
+
+  { id: "s-static", parent: "r2", kind: "subdomain", label: "static.acme-cdn.net", sub: "198.51.100.40", domain: "static.acme-cdn.net", ip: "198.51.100.40", inScope: true, tested: true, findings: 0, rank: 1, groupDomain: "dom:acme-cdn.net", groupCidr: "cidr:198.51.100.0/24" },
+  { id: "s-img", parent: "r2", kind: "subdomain", label: "img.acme-cdn.net", sub: "198.51.100.41 · 未测试", domain: "img.acme-cdn.net", ip: "198.51.100.41", inScope: true, tested: false, findings: 0, rank: 1, groupDomain: "dom:acme-cdn.net", groupCidr: "cidr:198.51.100.0/24" },
+
+  { id: "svc-www-443", parent: "s-www", kind: "service", label: ":443 · HTTPS", sub: "200 · Acme 首页", port: 443, serviceType: "HTTPS", statusCode: 200, pageTitle: "Acme 首页", url: "https://www.acme.com", ip: "203.0.113.10", inScope: true, tested: true, findings: 0, rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "svc-www-80", parent: "s-www", kind: "service", label: ":80 · HTTP", sub: "301 · 跳转 HTTPS", port: 80, serviceType: "HTTP", statusCode: 301, pageTitle: "Redirect", url: "http://www.acme.com", ip: "203.0.113.10", inScope: true, tested: true, findings: 0, rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "svc-api-443", parent: "s-api", kind: "service", label: ":443 · API 网关", sub: "401/200 · OpenResty", port: 443, serviceType: "HTTPS", statusCode: 401, pageTitle: "API Gateway", url: "https://api.acme.com", ip: "203.0.113.21", inScope: true, tested: true, findings: 1, risk: "high", rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "svc-api-8080", parent: "s-api", kind: "service", label: ":8080 · HTTP", sub: "200 · Spring Actuator", port: 8080, serviceType: "HTTP", statusCode: 200, pageTitle: "Whitelabel", url: "http://api.acme.com:8080", ip: "203.0.113.21", inScope: true, tested: true, findings: 1, risk: "medium", rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "svc-admin-443", parent: "s-admin", kind: "service", label: ":443 · 后台登录", sub: "200 · 后台管理", port: 443, serviceType: "HTTPS", statusCode: 200, pageTitle: "后台登录", url: "https://admin.acme.com", ip: "203.0.113.22", inScope: true, tested: true, findings: 1, risk: "critical", rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "svc-shop-443", parent: "s-shop", kind: "service", label: ":443 · 商城", sub: "200 · Acme Shop", port: 443, serviceType: "HTTPS", statusCode: 200, pageTitle: "Acme Shop", url: "https://shop.acme.com", ip: "198.51.100.20", inScope: true, tested: true, findings: 0, rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:198.51.100.0/24" },
+  { id: "svc-vpn-443", parent: "s-vpn", kind: "service", label: ":443 · SSL VPN", sub: "200 · 门户首页", port: 443, serviceType: "HTTPS", statusCode: 200, pageTitle: "VPN Portal", url: "https://vpn.acme.com", ip: "203.0.113.30", inScope: true, tested: false, findings: 0, rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "svc-test-8080", parent: "s-test", kind: "service", label: ":8080 · 旧测试站", sub: "200 · 范围外", port: 8080, serviceType: "HTTP", statusCode: 200, url: "http://legacy-test.acme.com:8080", ip: "198.51.100.99", inScope: false, tested: false, findings: 0, rank: 2, groupDomain: "dom:acme.com", groupCidr: "cidr:198.51.100.0/24" },
+  { id: "svc-static-443", parent: "s-static", kind: "service", label: ":443 · CDN", sub: "200 · Static CDN", port: 443, serviceType: "HTTPS", statusCode: 200, url: "https://static.acme-cdn.net", ip: "198.51.100.40", inScope: true, tested: true, findings: 0, rank: 2, groupDomain: "dom:acme-cdn.net", groupCidr: "cidr:198.51.100.0/24" },
+  { id: "svc-img-443", parent: "s-img", kind: "service", label: ":443 · Image CDN", sub: "403 · 待验证", port: 443, serviceType: "HTTPS", statusCode: 403, url: "https://img.acme-cdn.net", ip: "198.51.100.41", inScope: true, tested: false, findings: 0, rank: 2, groupDomain: "dom:acme-cdn.net", groupCidr: "cidr:198.51.100.0/24" },
+
+  { id: "ep-1", parent: "svc-api-443", kind: "endpoint", label: "GET /v1/orders", sub: "401/200 · 越权参数 id", url: "https://api.acme.com/api/v1/orders", port: 443, inScope: true, tested: true, findings: 1, risk: "high", rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-2", parent: "svc-api-443", kind: "endpoint", label: "POST /v1/login", sub: "200 · Token 签发", url: "https://api.acme.com/api/v1/login", port: 443, inScope: true, tested: true, findings: 0, rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-3", parent: "svc-api-443", kind: "endpoint", label: "GET /v1/users", sub: "200 · 用户列表", url: "https://api.acme.com/api/v1/users", port: 443, inScope: true, tested: true, findings: 0, rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-4", parent: "svc-api-443", kind: "endpoint", label: "GET /v1/health", sub: "未测试", url: "https://api.acme.com/api/v1/health", port: 443, inScope: true, tested: false, findings: 0, rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-5", parent: "svc-api-443", kind: "endpoint", label: "GET /internal/metrics", sub: "未测试 · 新发现", url: "https://api.acme.com/internal/metrics", port: 443, inScope: true, tested: false, findings: 0, rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-6", parent: "svc-api-443", kind: "endpoint", label: "POST /v1/refund", sub: "未测试 · 新发现", url: "https://api.acme.com/api/v1/refund", port: 443, inScope: true, tested: false, findings: 0, rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-www-1", parent: "svc-www-443", kind: "endpoint", label: "GET /search", sub: "200 · q 参数", url: "https://www.acme.com/search", port: 443, inScope: true, tested: true, findings: 1, risk: "medium", rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-www-2", parent: "svc-www-443", kind: "endpoint", label: "GET /", sub: "200 · 首页", url: "https://www.acme.com/", port: 443, inScope: true, tested: true, findings: 0, rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-adm-1", parent: "svc-admin-443", kind: "endpoint", label: "POST /login", sub: "302 · 默认口令", url: "https://admin.acme.com/login", port: 443, inScope: true, tested: true, findings: 1, risk: "critical", rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" },
+  { id: "ep-adm-2", parent: "svc-admin-443", kind: "endpoint", label: "GET /dashboard", sub: "200 · 控制台", url: "https://admin.acme.com/dashboard", port: 443, inScope: true, tested: true, findings: 0, rank: 3, groupDomain: "dom:acme.com", groupCidr: "cidr:203.0.113.0/24" }
+];
+
+const INTRANET_NODES = [
+  { id: "platform", kind: "platform", label: "平台回连端", sub: "198.51.100.2 · Tunnel Hub", ip: "198.51.100.2", segment: "控制端", zone: "control", cidr: null, layer: 0, entryStatus: "", hasSession: false, aliveSessions: 0, services: [{ port: "20000-21000", service: "tunnel-pool" }], findings: 0, notes: [] },
+  { id: "web-01", kind: "host", label: "web-01", sub: "203.0.113.10 · 10.10.1.11", hostname: "web-01", ip: "203.0.113.10", innerIp: "10.10.1.11", segment: "DMZ", zone: "dmz", cidr: "icidr:10.10.1.0/24", layer: 1, entryStatus: "confirmed", hasSession: true, aliveSessions: 1, tested: true, risk: "critical", findings: 2, services: [{ port: 443, service: "https" }, { port: 80, service: "http" }, { port: 22, service: "ssh" }], notes: [{ body: "双网卡边界机：eth0 对外 203.0.113.10，eth1 内网 10.10.1.11。首个立足点。", author: "mainagent", time: "22:14" }] },
+  { id: "vpn-gw", kind: "host", label: "vpn-gw", sub: "203.0.113.1 · 疑似入口", hostname: "vpn-gw", ip: "203.0.113.1", segment: "DMZ", zone: "dmz", cidr: "icidr:10.10.1.0/24", layer: 1, entryStatus: "suspected", hasSession: false, aliveSessions: 0, tested: true, risk: "high", findings: 1, services: [{ port: 443, service: "SSL VPN" }], notes: [] },
+  { id: "dmz-jump-proxy", kind: "target", label: "10.10.1.20:8080", sub: "端口转发目标 · 未建档", ip: "10.10.1.20:8080", segment: "DMZ", zone: "dmz", cidr: "icidr:10.10.1.0/24", layer: 1, entryStatus: "", hasSession: false, aliveSessions: 0, services: [{ port: 8080, service: "http-proxy" }], findings: 0, notes: [] },
+
+  { id: "jump-01", kind: "host", label: "jump-01", sub: "10.10.20.5 · Windows", hostname: "jump-01", ip: "10.10.20.5", segment: "办公网", zone: "office", cidr: "icidr:10.10.20.0/24", layer: 2, entryStatus: "", hasSession: true, aliveSessions: 2, tested: true, risk: "high", findings: 2, services: [{ port: 445, service: "smb" }, { port: 3389, service: "rdp" }, { port: 135, service: "rpc" }], notes: [{ body: "域成员跳板机，运维密码复用自 web-01。", author: "worker#3", time: "22:31" }] },
+  { id: "oa-web", kind: "host", label: "oa-web", sub: "10.10.20.18 · Linux", hostname: "oa-web", ip: "10.10.20.18", segment: "办公网", zone: "office", cidr: "icidr:10.10.20.0/24", layer: 2, entryStatus: "", hasSession: false, aliveSessions: 0, tested: true, risk: "medium", findings: 1, services: [{ port: 80, service: "http" }, { port: 8080, service: "oa-tomcat" }], notes: [] },
+  { id: "dev-mac", kind: "host", label: "dev-mac", sub: "10.10.20.63 · macOS", hostname: "dev-mac", ip: "10.10.20.63", segment: "办公网", zone: "office", cidr: "icidr:10.10.20.0/24", layer: 2, entryStatus: "", hasSession: false, aliveSessions: 0, tested: false, findings: 0, services: [{ port: 22, service: "ssh" }, { port: 5900, service: "vnc" }], notes: [] },
+  { id: "printer", kind: "host", label: "printer-01", sub: "10.10.20.44 · 仅可达", hostname: "printer-01", ip: "10.10.20.44", segment: "办公网", zone: "office", cidr: "icidr:10.10.20.0/24", layer: 2, entryStatus: "", hasSession: false, aliveSessions: 0, tested: false, findings: 0, services: [{ port: 9100, service: "jetdirect" }], notes: [] },
+  { id: "hr-web", kind: "host", label: "hr-web", sub: "10.10.20.29 · 未测", hostname: "hr-web", ip: "10.10.20.29", segment: "办公网", zone: "office", cidr: "icidr:10.10.20.0/24", layer: 2, entryStatus: "", hasSession: false, aliveSessions: 0, tested: false, findings: 0, services: [{ port: 80, service: "http" }], notes: [] },
+
+  { id: "app-prod-01", kind: "host", label: "app-prod-01", sub: "10.10.99.12 · 存活会话", hostname: "app-prod-01", ip: "10.10.99.12", segment: "生产网", zone: "prod", cidr: "icidr:10.10.99.0/24", layer: 3, entryStatus: "", hasSession: true, aliveSessions: 1, tested: true, risk: "high", findings: 1, services: [{ port: 8080, service: "java-app" }, { port: 8443, service: "https" }], notes: [] },
+  { id: "db-core-01", kind: "host", label: "db-core-01", sub: "10.10.99.23 · MSSQL", hostname: "db-core-01", ip: "10.10.99.23", segment: "生产网", zone: "prod", cidr: "icidr:10.10.99.0/24", layer: 3, entryStatus: "", hasSession: true, aliveSessions: 1, tested: true, risk: "critical", findings: 3, services: [{ port: 1433, service: "mssql" }, { port: 445, service: "smb" }], notes: [{ body: "核心订单库。仅允许经 jump-01 / app-prod-01 中继访问。", author: "planner", time: "22:48" }] },
+  { id: "k8s-master", kind: "host", label: "k8s-master", sub: "10.10.99.8 · 集群控制面", hostname: "k8s-master", ip: "10.10.99.8", segment: "生产网", zone: "prod", cidr: "icidr:10.10.99.0/24", layer: 3, entryStatus: "", hasSession: true, aliveSessions: 1, tested: true, risk: "critical", findings: 2, services: [{ port: 6443, service: "kube-apiserver" }, { port: 10250, service: "kubelet" }], notes: [] },
+  { id: "nas-01", kind: "host", label: "nas-01", sub: "10.10.99.31 · 仅可达", hostname: "nas-01", ip: "10.10.99.31", segment: "生产网", zone: "prod", cidr: "icidr:10.10.99.0/24", layer: 3, entryStatus: "", hasSession: false, aliveSessions: 0, tested: false, findings: 0, services: [{ port: 445, service: "smb" }, { port: 5000, service: "dsm" }], notes: [] },
+  { id: "ci-runner", kind: "host", label: "ci-runner", sub: "10.10.99.15 · 构建机", hostname: "ci-runner", ip: "10.10.99.15", segment: "生产网", zone: "prod", cidr: "icidr:10.10.99.0/24", layer: 3, entryStatus: "", hasSession: false, aliveSessions: 0, tested: false, findings: 0, services: [{ port: 22, service: "ssh" }], notes: [] }
+];
+
+const INTRANET_EDGES = [
+  { id: "it-1", from: "platform", to: "web-01", type: "tunnel", label: "SOCKS5", state: "alive", kindLabel: "回连 SOCKS5 隧道" },
+  { id: "it-2", from: "web-01", to: "jump-01", type: "tunnel", label: "SOCKS5 · 存活", state: "alive", kindLabel: "中继 SOCKS5 隧道" },
+  { id: "it-3", from: "jump-01", to: "app-prod-01", type: "tunnel", label: "转发 18080", state: "alive", kindLabel: "本地端口转发" },
+  { id: "it-4", from: "jump-01", to: "dev-mac", type: "tunnel", label: "转发 15900→5900", state: "alive", kindLabel: "本地端口转发" },
+  { id: "it-5", from: "web-01", to: "vpn-gw", type: "tunnel", label: "已停止", state: "stopped", kindLabel: "备用隧道（已停止）" },
+  { id: "it-6", from: "web-01", to: "dmz-jump-proxy", type: "tunnel", label: "转发 8080", state: "alive", kindLabel: "HTTP 代理转发" },
+
+  { id: "ic-1", from: "web-01", to: "jump-01", type: "compromised", label: "凭据复用", evidenceRef: "finding:108", findingId: 108 },
+  { id: "ic-2", from: "jump-01", to: "db-core-01", type: "compromised", label: "MSSQL 命令执行", evidenceRef: "finding:118", findingId: 118 },
+  { id: "ic-3", from: "app-prod-01", to: "k8s-master", type: "compromised", label: "Kubelet 未授权", evidenceRef: "finding:121", findingId: 121 },
+
+  { id: "ir-1", from: "jump-01", to: "oa-web", type: "reachable", label: "80/8080" },
+  { id: "ir-2", from: "jump-01", to: "printer", type: "reachable", label: "9100" },
+  { id: "ir-3", from: "jump-01", to: "app-prod-01", type: "reachable", label: "8080 可达" },
+  { id: "ir-4", from: "app-prod-01", to: "db-core-01", type: "reachable", label: "1433" },
+  { id: "ir-5", from: "oa-web", to: "ci-runner", type: "reachable", label: "SSH/22" },
+  { id: "ir-6", from: "jump-01", to: "hr-web", type: "reachable", label: "80" }
+];
+
+const ASSET_EXTRA_EDGES = [
+  { id: "ar-1", from: "s-vpn", to: "s-shop", type: "resolves", label: "解析至同 C 段" },
+  { id: "ar-2", from: "s-www", to: "s-static", type: "resolves", label: "CDN 回源关联" }
+];
+
+const REF_POOL = {
+  default: {
+    intents: [
+      { id: 412, state: "已完成", summary: "枚举子域指纹与开放端口，识别服务标题" },
+      { id: 419, state: "执行中", summary: "针对登录与鉴权边界做弱口令/令牌检查", inherited: true, source: "t-recon" }
+    ],
+    facts: [
+      { id: 901, summary: "确认存活 Web 服务，返回指纹与页面标题" },
+      { id: 918, summary: "发现受保护的 API 路由与鉴权响应特征" }
+    ],
+    findings: []
+  }
+};
+
+/* ========================= 全局状态 ========================= */
+const persistedPos = storageGet("ghoul-proto-manual-pos", { asset: {}, intranet: {} });
+const persistedNotes = storageGet("ghoul-proto-notes", {});
+
+const state = {
+  mode: "asset",
+  editMode: false,
+  direction: "LR",
+  groupByAsset: "domain",
+  groupByIntranet: "zone",
+  depthPreset: "sub",
+  nodeExpanded: {},
+  foldLimit: 4,
+  extraFold: {},
+  nodeCollapsed: new Set(),
+  collapsedGroups: new Set(),
+  manualPos: persistedPos,
+  hideOutOfScope: true,
+  onlyRisky: false,
+  showResolves: false,
+  coverageEnabled: true,
+  layers: { compromised: true, tunnel: true, reachable: true },
+  search: "",
+  selectedId: null,
+  pathMode: "both",
+  pathFocus: false,
+  drawerOpen: false,
+  drawerTab: "overview",
+  legendCollapsed: false,
+  minimapCollapsed: false,
+  view: { x: 80, y: 60, k: 1 },
+  lastSync: Date.now(),
+  simIndex: 0,
+  flashNode: null,
+  paused: false
+};
+
+let sceneCache = null;
+let sceneVersion = 0;
+const NODE_W = 216, NODE_H = 72;
+
+/* ========================= 图构建与布局 ========================= */
+function getGroupOf(n) {
+  if (n.isFold || n.isAggregate) return null;
+  if (state.mode === "asset") return state.groupByAsset === "domain" ? n.groupDomain : n.groupCidr;
+  return state.groupByIntranet === "zone" ? `zone:${n.zone}` : n.cidr;
+}
+
+function sortChildrenAsset(list) {
+  return [...list].sort((a, b) => {
+    if (!!a.tested !== !!b.tested) return a.tested ? -1 : 1;
+    if ((b.findings || 0) !== (a.findings || 0)) return (b.findings || 0) - (a.findings || 0);
+    return a.label.localeCompare(b.label, "zh-CN");
+  });
+}
+
+function isAssetExpanded(n) {
+  if (Object.prototype.hasOwnProperty.call(state.nodeExpanded, n.id)) return state.nodeExpanded[n.id];
+  const preset = state.depthPreset;
+  if (preset === "all") return true;
+  if (preset === "service") return n.kind !== "service" && n.kind !== "endpoint" && n.kind !== "app";
+  return n.kind === "root_domain"; // sub
+}
+
+function buildScene() {
+  const ver = ++sceneVersion;
+  const isAsset = state.mode === "asset";
+  const allNodes = isAsset ? ASSET_NODES : INTRANET_NODES;
+  const byId = Object.fromEntries(allNodes.map((n) => [n.id, n]));
+  let baseEdges = isAsset
+    ? [
+        ...allNodes.filter((n) => n.parent).map((n) => ({ id: "c-" + n.id, from: n.parent, to: n.id, type: "contains" })),
+        ...(state.showResolves ? ASSET_EXTRA_EDGES : [])
+      ]
+    : INTRANET_EDGES.filter((e) => state.layers[e.type]);
+
+  // 1. 基础筛选（资产范围外 / 风险过滤 / 搜索不影响拓扑存在，仅高亮弱化）
+  let allowedIds = new Set(allNodes.map((n) => n.id));
+  if (isAsset && state.hideOutOfScope) {
+    allNodes.forEach((n) => { if (!n.inScope && n.kind !== "root_domain") allowedIds.delete(n.id); });
+  }
+  if (state.onlyRisky) {
+    const keep = new Set();
+    allNodes.forEach((n) => {
+      const qualifies = isAsset ? (n.findings || 0) > 0 : (n.aliveSessions > 0 || n.entryStatus);
+      if (!qualifies) return;
+      let cur = n;
+      while (cur && allowedIds.has(cur.id)) {
+        keep.add(cur.id);
+        cur = cur.parent ? byId[cur.parent] : null;
+      }
+      // 内网额外向上追溯入边，保留路径上下文
+      if (!isAsset) {
+        const q = [n.id];
+        const seen = new Set([n.id]);
+        while (q.length) {
+          const id = q.shift();
+          baseEdges.filter((e) => e.to === id && e.type !== "reachable").forEach((e) => {
+            if (!seen.has(e.from)) { seen.add(e.from); keep.add(e.from); q.push(e.from); }
+          });
+        }
+      }
+    });
+    allowedIds = new Set([...allowedIds].filter((id) => keep.has(id)));
+  }
+
+  // 断开父节点被隐藏后的悬空引用：资产节点向上找最近可见祖先
+  const visibleParentOf = (n) => {
+    let p = n.parent;
+    while (p && !allowedIds.has(p)) p = byId[p]?.parent;
+    return p || null;
+  };
+
+  let renderNodes = [];
+  let renderEdges = [];
+  const childrenMap = {};
+
+  if (isAsset) {
+    allNodes.filter((n) => allowedIds.has(n.id)).forEach((n) => { n._vp = visibleParentOf(n); });
+    allowedIds.forEach((id) => {
+      const n = byId[id];
+      if (n._vp) (childrenMap[n._vp] ||= []).push(n);
+    });
+    Object.keys(childrenMap).forEach((k) => { childrenMap[k] = sortChildrenAsset(childrenMap[k]); });
+
+    const visited = new Set();
+    const queue = [...allowedIds].filter((id) => !byId[id]._vp);
+    queue.forEach((id) => visited.add(id));
+
+    // 按层级 BFS 保证父先子后，并产出折叠节点
+    for (let qi = 0; qi < queue.length; qi++) {
+      const pid = queue[qi];
+      const p = byId[pid];
+      renderNodes.push(p);
+      if (!isAssetExpanded(p)) continue;
+      const kids = childrenMap[pid] || [];
+      const limit = state.foldLimit >= 999 ? kids.length : state.foldLimit + (state.extraFold[pid] || 0);
+      kids.slice(0, limit).forEach((c) => {
+        if (!visited.has(c.id)) { visited.add(c.id); queue.push(c.id); }
+        renderEdges.push({ id: "ce-" + pid + "-" + c.id, from: pid, to: c.id, type: "contains" });
+      });
+      const hidden = kids.slice(limit);
+      if (hidden.length > 0) {
+        const fid = "fold:" + pid;
+        renderNodes.push({ id: fid, isFold: true, parentId: pid, kind: hidden[0].kind, label: `+${hidden.length} 个${KIND_META[hidden[0].kind]?.label || "同类节点"}`, sub: "点击就地展开 · 已测优先", rank: (p.rank || 0) + 1, hiddenItems: hidden });
+        renderEdges.push({ id: "ce-fold-" + pid, from: pid, to: fid, type: "contains", fold: true });
+      }
+    }
+
+    // 补充跨层解析边（端点均可见时）
+    if (state.showResolves) {
+      const present = new Set(renderNodes.map((n) => n.id));
+      ASSET_EXTRA_EDGES.forEach((e) => { if (present.has(e.from) && present.has(e.to)) renderEdges.push(e); });
+    }
+  } else {
+    // 内网：按有向结构边做根可达遍历，折叠的节点保留但阻断下游遍历
+    const activeEdges = baseEdges.filter((e) => allowedIds.has(e.from) && allowedIds.has(e.to));
+    const structural = activeEdges.filter((e) => e.type !== "reachable");
+    const hasIncoming = new Set(structural.map((e) => e.to));
+    const roots = [...allowedIds].filter((id) => !hasIncoming.has(id));
+    if (!roots.includes("platform") && allowedIds.has("platform")) roots.unshift("platform");
+    const adj = {};
+    activeEdges.forEach((e) => { (adj[e.from] ||= []).push(e.to); });
+    const visited = new Set(roots);
+    const queue = [...roots];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const cur = queue[qi];
+      if (state.nodeCollapsed.has(cur)) continue;
+      (adj[cur] || []).forEach((next) => {
+        if (!visited.has(next)) { visited.add(next); queue.push(next); }
+      });
+    }
+    allowedIds.forEach((id) => { if (visited.has(id)) renderNodes.push(byId[id]); });
+    const present = new Set(renderNodes.map((n) => n.id));
+    renderEdges = activeEdges.filter((e) => present.has(e.from) && present.has(e.to)).map((e) => ({ ...e }));
+  }
+
+  // 2. 折叠分组 → 聚合节点
+  const groupMembers = {};
+  renderNodes.forEach((n) => {
+    if (n.isFold) {
+      const p = byId[n.parentId];
+      n._group = p ? (state.groupByAsset === "domain" ? p.groupDomain : p.groupCidr) : null;
+      return;
+    }
+    const g = getGroupOf(n);
+    n._group = g;
+    if (g) (groupMembers[g] ||= []).push(n);
+  });
+
+  const aggMap = {};
+  state.collapsedGroups.forEach((gid) => {
+    const members = groupMembers[gid] || [];
+    if (!members.length) { state.collapsedGroups.delete(gid); return; }
+    const aggId = "agg:" + gid;
+    const minRank = Math.min(...members.map((n) => n.rank ?? n.layer ?? 0));
+    const maxRank = Math.max(...members.map((n) => n.rank ?? n.layer ?? 0));
+    const aggNode = {
+      id: aggId,
+      isAggregate: true,
+      kind: "aggregate",
+      label: (GROUP_META[gid]?.label || gid) + `（${members.length}）`,
+      sub: "已折叠分组 · 双击展开",
+      rank: Math.round((minRank + maxRank) / 2),
+      layer: Math.round((minRank + maxRank) / 2),
+      _group: null,
+      members,
+      testedCount: members.filter((m) => m.tested).length
+    };
+    renderNodes = renderNodes.filter((n) => n._group !== gid);
+    renderNodes.push(aggNode);
+    members.forEach((m) => { aggMap[m.id] = aggId; });
+  });
+
+  const rerouted = new Map();
+  renderEdges.forEach((e) => {
+    const f = aggMap[e.from] || e.from;
+    const t = aggMap[e.to] || e.to;
+    if (f === t) return;
+    const key = `${f}|${t}|${e.type}`;
+    if (!rerouted.has(key)) rerouted.set(key, { ...e, from: f, to: t });
+  });
+  renderEdges = [...rerouted.values()];
+
+  // 3. 分组排序与坐标
+  const gOrderKeys = Object.keys(GROUP_META);
+  const groupOrderIdx = (g) => {
+    const i = gOrderKeys.indexOf(g);
+    return i === -1 ? 999 : i;
+  };
+
+  const rankOf = (n) => (isAsset ? n.rank : n.layer) ?? 0;
+  const columns = {};
+  renderNodes.forEach((n) => { (columns[rankOf(n)] ||= []).push(n); });
+  Object.values(columns).forEach((col) => {
+    col.sort((a, b) => {
+      const ga = groupOrderIdx(a._group), gb = groupOrderIdx(b._group);
+      if (ga !== gb) return ga - gb;
+      const fa = state.findings || 0;
+      if (isAsset) {
+        if (a.isFold !== b.isFold) return a.isFold ? 1 : -1;
+        if (!!a.tested !== !!b.tested) return a.tested ? -1 : 1;
+      }
+      return a.label.localeCompare(b.label, "zh-CN");
+    });
+  });
+
+  const posMap = {};
+  if (!isAsset) {
+    // 内网：网段/分区与网络层级列一一对应，采用固定层级列 + 重心排序减少交叉线，外框按列隔离永不重叠
+    const colRanks = Object.keys(columns).map(Number).sort((a, b) => a - b);
+    Object.values(columns).forEach((col) => {
+      col.sort((a, b) => {
+        const ea = a.entryStatus === "confirmed" ? 0 : a.entryStatus === "suspected" ? 1 : 2;
+        const eb = b.entryStatus === "confirmed" ? 0 : b.entryStatus === "suspected" ? 1 : 2;
+        if (ea !== eb) return ea - eb;
+        if ((b.aliveSessions || 0) !== (a.aliveSessions || 0)) return (b.aliveSessions || 0) - (a.aliveSessions || 0);
+        return a.label.localeCompare(b.label, "zh-CN");
+      });
+    });
+    const crossSize = state.direction === "LR" ? NODE_H : NODE_W;
+    const crossStep = crossSize + 16;
+    const primStep = (state.direction === "LR" ? NODE_W : NODE_H) + (state.direction === "LR" ? 96 : 66);
+    const maxRows = Math.max(1, ...colRanks.map((r) => columns[r].length));
+    const maxCrossLen = (maxRows - 1) * crossStep + crossSize;
+    const coord = {};
+    colRanks.forEach((r, ri) => {
+      const col = columns[r];
+      const colLen = (col.length - 1) * crossStep + crossSize;
+      const startV = (maxCrossLen - colLen) / 2 + 44;
+      col.forEach((n, i) => { coord[n.id] = { u: r * primStep + 44, v: startV + i * crossStep }; });
+    });
+    // 两轮重心排序微调层内顺序（单分组独占列，不产生外框交叠）
+    for (let pass = 0; pass < 2; pass++) {
+      colRanks.forEach((r, ri) => {
+        if (ri === 0) return;
+        const col = columns[r];
+        const scored = col.map((n) => {
+          const ins = renderEdges.filter((e) => e.to === n.id && coord[e.from]).map((e) => coord[e.from].v);
+          return { n, b: ins.length ? ins.reduce((a, b) => a + b, 0) / ins.length : coord[n.id].v };
+        }).sort((a, b) => a.b - b.b);
+        const colLen = (col.length - 1) * crossStep + crossSize;
+        const startV = (maxCrossLen - colLen) / 2 + 44;
+        scored.forEach((s, i) => { coord[s.n.id].v = startV + i * crossStep; });
+      });
+    }
+    renderNodes.forEach((n) => {
+      const c = coord[n.id] || { u: 44, v: 44 };
+      posMap[n.id] = state.direction === "LR" ? { x: c.u, y: c.v, w: NODE_W, h: NODE_H } : { x: c.v, y: c.u, w: NODE_W, h: NODE_H };
+    });
+  } else {
+    // 资产：单父归属树，用后序整齐树让父节点居中于子树，子树区间互不相交
+    const cmpSiblings = (a, b) => {
+      const ga = groupOrderIdx(a._group), gb = groupOrderIdx(b._group);
+      if (ga !== gb) return ga - gb;
+      if (a.isFold !== b.isFold) return a.isFold ? 1 : -1;
+      if (!!a.tested !== !!b.tested) return a.tested ? -1 : 1;
+      if ((b.findings || 0) !== (a.findings || 0)) return (b.findings || 0) - (a.findings || 0);
+      return a.label.localeCompare(b.label, "zh-CN");
+    };
+    const nodeByIdTemp = Object.fromEntries(renderNodes.map((n) => [n.id, n]));
+    const fChildren = {};
+    const hasForestIn = new Set();
+    renderEdges.filter((e) => e.type === "contains").forEach((e) => {
+      if (!nodeByIdTemp[e.from] || !nodeByIdTemp[e.to] || e.from === e.to || hasForestIn.has(e.to)) return;
+      (fChildren[e.from] ||= []).push(nodeByIdTemp[e.to]);
+      hasForestIn.add(e.to);
+    });
+    Object.keys(fChildren).forEach((k) => fChildren[k].sort(cmpSiblings));
+    const roots = renderNodes.filter((n) => !hasForestIn.has(n.id)).sort(cmpSiblings);
+    const crossStep = (state.direction === "LR" ? NODE_H : NODE_W) + 12;
+    const primStep = (state.direction === "LR" ? NODE_W : NODE_H) + (state.direction === "LR" ? 96 : 64);
+    const vMap = {};
+    let cursor = 44, prevLeafGroup = undefined;
+    const visitedDFS = new Set();
+    function assignV(n) {
+      if (visitedDFS.has(n.id)) return;
+      visitedDFS.add(n.id);
+      const kids = fChildren[n.id] || [];
+      if (!kids.length) {
+        const lg = n._group ?? "__ungrouped__";
+        if (prevLeafGroup !== undefined && lg !== prevLeafGroup) cursor += 30;
+        prevLeafGroup = lg;
+        vMap[n.id] = cursor;
+        cursor += crossStep;
+        return;
+      }
+      kids.forEach(assignV);
+      vMap[n.id] = (vMap[kids[0].id] + vMap[kids[kids.length - 1].id]) / 2;
+    }
+    roots.forEach(assignV);
+    renderNodes.forEach((n) => { if (!visitedDFS.has(n.id)) assignV(n); });
+    renderNodes.forEach((n) => {
+      const u = rankOf(n) * primStep + 44, v = vMap[n.id] ?? 44;
+      posMap[n.id] = state.direction === "LR" ? { x: u, y: v, w: NODE_W, h: NODE_H } : { x: v, y: u, w: NODE_W, h: NODE_H };
+    });
+  }
+
+  // 手动拖拽覆盖坐标
+  const mp = state.manualPos[state.mode] || {};
+  renderNodes.forEach((n) => {
+    if (mp[n.id]) posMap[n.id] = { ...posMap[n.id], x: mp[n.id].x, y: mp[n.id].y };
+    n._pos = posMap[n.id];
+  });
+
+  // 4. 分组外框（按同列连续块保证不相交）
+  const frames = [];
+  const framedGroups = {};
+  renderNodes.forEach((n) => { if (n._group) (framedGroups[n._group] ||= []).push(n); });
+  Object.entries(framedGroups).forEach(([gid, list]) => {
+    if (!list.length) return;
+    const minX = Math.min(...list.map((n) => n._pos.x)) - 18;
+    const minY = Math.min(...list.map((n) => n._pos.y)) - 42;
+    const maxX = Math.max(...list.map((n) => n._pos.x + n._pos.w)) + 18;
+    const maxY = Math.max(...list.map((n) => n._pos.y + n._pos.h)) + 14;
+    const allInGroupTotal = (isAsset ? ASSET_NODES : INTRANET_NODES).filter((n) => getGroupOf(n) === gid).length;
+    const tested = list.filter((n) => n.tested).length;
+    frames.push({ id: gid, x: minX, y: minY, w: maxX - minX, h: maxY - minY, meta: GROUP_META[gid] || { label: gid, sub: "" }, count: list.length, totalCount: allInGroupTotal, tested });
+  });
+
+  // 5. 边平行偏移与路径
+  const pairGroups = {};
+  renderEdges.forEach((e) => { (pairGroups[`${e.from}->${e.to}`] ||= []).push(e); });
+  Object.values(pairGroups).forEach((list) => {
+    list.forEach((e, idx) => { e._parallelOffset = (idx - (list.length - 1) / 2) * 30; });
+  });
+  renderEdges.forEach((e) => { e._path = edgePath(e, posMap[e.from], posMap[e.to], state.direction); });
+
+  // 隐藏子代计数（用于展开角标）
+  renderNodes.forEach((n) => {
+    if (n.isFold || n.isAggregate) { n._expandBadge = null; return; }
+    if (isAsset) {
+      const direct = childrenMap[n.id] || [];
+      if (!direct.length) { n._expandBadge = null; return; }
+      n._expandBadge = { expanded: isAssetExpanded(n), count: direct.length };
+    } else {
+      const downstream = downstreamIds(n.id, renderEdges, true);
+      n._expandBadge = downstream.size > 0 ? { expanded: !state.nodeCollapsed.has(n.id), count: downstream.size } : null;
+    }
+  });
+
+  const result = { ver, isAsset, renderNodes, renderEdges, frames, posMap, nodeById: Object.fromEntries(renderNodes.map((n) => [n.id, n])), childrenMap, allNodes, byId };
+  sceneCache = result;
+  return result;
+}
+
+function downstreamIds(startId, edges, includeSelf = false) {
+  const out = new Set(includeSelf ? [startId] : []);
+  const q = [startId];
+  while (q.length) {
+    const cur = q.shift();
+    edges.filter((e) => e.from === cur).forEach((e) => {
+      if (!out.has(e.to)) { out.add(e.to); q.push(e.to); }
+    });
+  }
+  return out;
+}
+
+function edgePath(e, s, t, dir) {
+  if (!s || !t) return null;
+  const off = e._parallelOffset || 0;
+  let x0, y0, x1, y1, c1x, c1y, c2x, c2y;
+  if (dir === "LR") {
+    const sameCol = Math.abs(t.x - s.x) < 20;
+    const backward = t.x < s.x - 20;
+    if (sameCol) {
+      x0 = s.x + s.w; y0 = s.y + s.h * 0.45;
+      x1 = t.x + t.w; y1 = t.y + t.h * 0.55;
+      const bend = 58 + Math.abs(off) * 1.4 + off * 0.4;
+      c1x = x0 + bend; c1y = y0; c2x = x1 + bend; c2y = y1;
+    } else if (backward) {
+      x0 = s.x; y0 = s.y + s.h * 0.5;
+      x1 = t.x + t.w; y1 = t.y + t.h * 0.5;
+      const dx = Math.max(40, (s.x - (t.x + t.w)) / 2) + Math.abs(off);
+      c1x = x0 - dx; c1y = y0 + off; c2x = x1 + dx; c2y = y1 + off;
+    } else {
+      x0 = s.x + s.w; y0 = s.y + s.h * 0.5 + off * 0.35;
+      x1 = t.x; y1 = t.y + t.h * 0.5 + off * 0.35;
+      const mx = (x0 + x1) / 2;
+      c1x = mx + off * 0.6; c1y = y0 + off; c2x = mx - off * 0.6; c2y = y1 - off * 0.2;
+    }
+  } else {
+    const sameRow = Math.abs(t.y - s.y) < 20;
+    if (sameRow) {
+      x0 = s.x + s.w * 0.5; y0 = s.y + s.h;
+      x1 = t.x + t.w * 0.5; y1 = t.y + t.h;
+      const bend = 44 + Math.abs(off);
+      c1x = x0; c1y = y0 + bend; c2x = x1; c2y = y1 + bend;
+    } else {
+      x0 = s.x + s.w * 0.5 + off * 0.35; y0 = s.y + s.h;
+      x1 = t.x + t.w * 0.5 + off * 0.35; y1 = t.y;
+      const my = (y0 + y1) / 2;
+      c1x = x0 + off; c1y = my + off * 0.5; c2x = x1 - off; c2y = my;
+    }
+  }
+  const mx = (x0 + 3 * c1x + 3 * c2x + x1) / 8;
+  const my = (y0 + 3 * c1y + 3 * c2y + y1) / 8;
+  return { d: `M ${x0} ${y0} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x1} ${y1}`, mx, my, x0, y0, x1, y1 };
+}
+
+/* ========================= 高亮 / 路径追踪计算 ========================= */
+function computeHighlights(scene) {
+  const matched = new Set();
+  const q = state.search.trim().toLowerCase();
+  if (q) {
+    scene.renderNodes.forEach((n) => {
+      const hay = JSON.stringify(n).toLowerCase();
+      if (hay.includes(q)) matched.add(n.id);
+    });
+  }
+
+  const upNodes = new Set(), downNodes = new Set();
+  const upEdges = new Set(), downEdges = new Set();
+  if (state.selectedId && scene.nodeById[state.selectedId]) {
+    // 上游沿所有入边（包含非层级边但不含折叠边）
+    const qU = [state.selectedId], seenU = new Set([state.selectedId]);
+    while (qU.length) {
+      const cur = qU.shift();
+      scene.renderEdges.filter((e) => e.to === cur).forEach((e) => {
+        upEdges.add(e.id);
+        if (!seenU.has(e.from)) { seenU.add(e.from); upNodes.add(e.from); qU.push(e.from); }
+      });
+    }
+    const qD = [state.selectedId], seenD = new Set([state.selectedId]);
+    while (qD.length) {
+      const cur = qD.shift();
+      scene.renderEdges.filter((e) => e.from === cur).forEach((e) => {
+        downEdges.add(e.id);
+        if (!seenD.has(e.to)) { seenD.add(e.to); downNodes.add(e.to); qD.push(e.to); }
+      });
+    }
+  }
+
+  let hlNodes = null, hlEdges = null;
+  if (state.selectedId) {
+    if (state.pathMode === "up") { hlNodes = new Set([state.selectedId, ...upNodes]); hlEdges = upEdges; }
+    else if (state.pathMode === "down") { hlNodes = new Set([state.selectedId, ...downNodes]); hlEdges = downEdges; }
+    else { hlNodes = new Set([state.selectedId, ...upNodes, ...downNodes]); hlEdges = new Set([...upEdges, ...downEdges]); }
+  }
+
+  const focusedIds = state.pathFocus && hlNodes ? hlNodes : null;
+  return { q, matched, hlNodes, hlEdges, focusedIds, upEdges, downEdges };
+}
+
+/* ========================= SVG 渲染 ========================= */
+function nodeColors(n) {
+  const meta = KIND_META[n.kind] || KIND_META.host;
+  if (n.kind === "host" && n.segment && !n.entryStatus) {
+    // 主机类型色保持蓝/网段克制，避免彩虹盘
+    return { ...meta };
+  }
+  return meta;
+}
+
+function renderScene(fit = false) {
+  const scene = buildScene();
+  const hl = computeHighlights(scene);
+  const nodeById = scene.nodeById;
+
+  // 可见节点过滤（聚焦模式）
+  const visibleNodes = hl.focusedIds ? scene.renderNodes.filter((n) => hl.focusedIds.has(n.id)) : scene.renderNodes;
+  const visibleIds = new Set(visibleNodes.map((n) => n.id));
+  const visibleEdges = scene.renderEdges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to));
+  const visibleFrames = scene.frames.filter((f) => visibleNodes.some((n) => n._group === f.id));
+  window.__currentView = { scene, visibleNodes, visibleEdges, visibleFrames, hl };
+
+  // --- Frames ---
+  $("#layer-frames").innerHTML = visibleFrames.map((f) => {
+    const isDomain = f.id.startsWith("dom:");
+    const borderColor = f.id.startsWith("zone:prod") ? "color-mix(in srgb, #d97706 35%, var(--frame-border))" : f.id.startsWith("zone:dmz") ? "color-mix(in srgb, #0891b2 35%, var(--frame-border))" : "var(--frame-border)";
+    const statText = scene.isAsset && state.coverageEnabled
+      ? `已测 ${f.tested}/${f.count}`
+      : (scene.isAsset ? `${f.count} 个资产` : `${f.count} 台节点`);
+    return `<g class="frame" data-frame-id="${esc(f.id)}">
+      <rect x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="12" fill="var(--frame-bg)" stroke="${borderColor}" stroke-width="1.2" />
+      <g class="frame-header" data-frame-toggle="${esc(f.id)}">
+        <rect x="${f.x + 14}" y="${f.y + 14}" width="9" height="9" rx="2.5" fill="${isDomain ? "#6366f1" : "#0ea5e9"}" />
+        <text x="${f.x + 29}" y="${f.y + 23}" fill="var(--ink)" font-size="12" font-weight="600">${esc(trunc(f.meta.label, f.w > 460 ? 24 : 11))}</text>
+        ${f.w > 460 ? `<text x="${f.x + 29 + Math.min(240, f.meta.label.length * 12) + 10}" y="${f.y + 23}" fill="var(--muted)" font-size="11">${esc(f.meta.sub)}</text>` : ""}
+        <text x="${f.x + f.w - 86}" y="${f.y + 23}" fill="var(--muted)" font-size="11" text-anchor="end">${esc(statText)}</text>
+        <g class="expand-btn" data-collapse-group="${esc(f.id)}">
+          <rect x="${f.x + f.w - 76}" y="${f.y + 10}" width="64" height="20" rx="5" fill="var(--surface-3)" />
+          <text x="${f.x + f.w - 44}" y="${f.y + 23.5}" text-anchor="middle" fill="var(--muted)" font-size="10.5">折叠</text>
+        </g>
+      </g>
+    </g>`;
+  }).join("");
+
+  // --- Edges ---
+  const edgesHtml = visibleEdges.map((e) => {
+    const p = e._path || edgePath(e, scene.posMap[e.from], scene.posMap[e.to], state.direction);
+    if (!p) return "";
+    const isSelectedEdge = state.selectedEdge === e.id;
+    const inPath = hl.hlEdges ? hl.hlEdges.has(e.id) : true;
+    const dimByPath = state.selectedId && !inPath;
+    const dimBySearch = hl.q && !(hl.matched.has(e.from) || hl.matched.has(e.to));
+    const opacity = dimByPath || dimBySearch ? 0.11 : 1;
+
+    let stroke = "var(--edge)", width = 1.4, dash = "", marker = "";
+    if (e.type === "contains") {
+      stroke = dimByPath ? "var(--edge)" : (state.selectedId && inPath ? "var(--accent)" : "var(--edge)");
+      width = state.selectedId && inPath ? 2 : 1.35;
+    } else if (e.type === "resolves") {
+      stroke = "#64748b"; dash = "2 4"; width = 1.3;
+    } else if (e.type === "reachable") {
+      stroke = inPath && state.selectedId ? "var(--accent)" : "#94a3b8";
+      dash = "5 4"; width = inPath && state.selectedId ? 2 : 1.4;
+      marker = inPath && state.selectedId ? "arrow-accent" : "arrow-slate";
+    } else if (e.type === "compromised") {
+      stroke = "#e11d48"; width = 2.4; marker = "arrow-red";
+    } else if (e.type === "tunnel") {
+      stroke = e.state === "alive" ? "#10b981" : "#94a3b8";
+      dash = e.state === "alive" ? "7 4" : "4 5"; width = e.state === "alive" ? 2.2 : 1.5;
+      marker = e.state === "alive" ? "arrow-green" : "arrow-slate";
+    }
+    if (isSelectedEdge) { stroke = "var(--accent)"; width = 2.8; marker = "arrow-accent"; }
+
+    const defaultShowLabel = !!e.label && (isSelectedEdge || (state.selectedId && inPath) || (!state.selectedId && e.type === "compromised")) && !dimBySearch;
+    const labelW = Math.max(34, (e.label || "").length * 6.6 + 12);
+    const labelY = p.my + (e._parallelOffset ? e._parallelOffset * 0.22 : -6);
+    const canOpenEvidence = !!e.findingId;
+    const labelCls = defaultShowLabel ? "edge-label always" : (e.label && !dimBySearch ? "edge-label hover-only" : "");
+    return `<g class="edge" data-edge-id="${esc(e.id)}" opacity="${opacity}" style="transition: opacity .15s;">
+      <path d="${p.d}" fill="none" stroke="${stroke}" stroke-width="${width}" ${dash ? `stroke-dasharray="${dash}"` : ""} ${marker ? `marker-end="url(#${marker})"` : ""} style="transition: stroke .15s;" />
+      <path d="${p.d}" fill="none" stroke="transparent" stroke-width="12" style="cursor:pointer" data-edge-hit="${esc(e.id)}" />
+      ${labelCls ? `<g class="${labelCls}" ${canOpenEvidence ? `data-evidence="${e.findingId}" style="cursor:pointer"` : ""}>
+        <rect x="${p.mx - labelW / 2}" y="${labelY - 10}" width="${labelW}" height="19" rx="5" fill="var(--edge-label-bg)" stroke="${canOpenEvidence ? "#fda4af" : "var(--line)"}" stroke-width="1" />
+        <text x="${p.mx}" y="${labelY + 3}" text-anchor="middle" font-size="10.5" fill="${e.type === "compromised" ? "#e11d48" : e.type === "tunnel" ? "#059669" : "var(--ink-2)"}" font-weight="500">${esc(e.label)}</text>
+      </g>` : ""}
+    </g>`;
+  }).join("");
+  $("#layer-edges").innerHTML = edgesHtml;
+
+  // --- Nodes ---
+  const nodesHtml = visibleNodes.map((n) => renderNodeSVG(n, hl, scene)).join("");
+  $("#layer-nodes").innerHTML = nodesHtml;
+
+  applyTransform(false);
+  renderLegend(scene);
+  renderRailGroups(scene);
+  renderPathBar(scene);
+  renderMinimap(window.__currentView);
+  updateStatusBar(scene, visibleNodes, visibleEdges);
+  if (fit) fitView(false);
+}
+
+function renderNodeSVG(n, hl, scene) {
+  const p = n._pos;
+  const meta = nodeColors(n);
+  const isSel = state.selectedId === n.id;
+  const inPath = hl.hlNodes ? hl.hlNodes.has(n.id) : true;
+  const isMatched = hl.matched.has(n.id);
+  const dimByPath = state.selectedId && !inPath;
+  const dimBySearch = hl.q && !isMatched;
+  const opacity = dimByPath || dimBySearch ? 0.24 : 1;
+
+  let borderStroke = "var(--line-strong)", borderWidth = 1.2, dashAttr = "";
+  if (n.isFold || n.isAggregate) { borderStroke = "var(--line-strong)"; dashAttr = `stroke-dasharray="5 3"`; }
+  else if (!scene.isAsset && n.entryStatus === "confirmed") { borderStroke = "#10b981"; borderWidth = 2; }
+  else if (!scene.isAsset && n.entryStatus === "suspected") { borderStroke = "#f59e0b"; borderWidth = 1.8; dashAttr = `stroke-dasharray="5 3"`; }
+  else if (scene.isAsset && !n.inScope) { borderStroke = "#94a3b8"; dashAttr = `stroke-dasharray="4 3"`; }
+  if (isSel || (hl.q && isMatched)) { borderStroke = "var(--accent)"; borderWidth = 2.2; dashAttr = ""; }
+
+  const fill = n.isFold || n.isAggregate ? "var(--surface-2)" : "var(--card)";
+  const flashCls = state.flashNode === n.id ? " flash-new" : "";
+
+  // 底部行文本与徽标
+  let statusHtml = "", riskHtml = "";
+  if (n.isFold) {
+    statusHtml = `<text x="14" y="63" font-size="11" fill="var(--accent)" font-weight="600">展开此分支</text>`;
+  } else if (n.isAggregate) {
+    statusHtml = `<text x="14" y="63" font-size="11" fill="var(--ink-2)" font-weight="600">双击或点此展开</text>`;
+  } else if (scene.isAsset) {
+    if (!state.coverageEnabled) {
+      statusHtml = `<circle cx="17" cy="59" r="3.5" fill="var(--muted-2)" /><text x="25" y="63" font-size="11" fill="var(--muted)">归属关系</text>`;
+    } else if (!n.inScope) {
+      statusHtml = `<circle cx="17" cy="59" r="3.5" fill="var(--muted-2)" /><text x="25" y="63" font-size="11" fill="var(--muted)">范围外</text>`;
+    } else if (n.tested) {
+      statusHtml = `<circle cx="17" cy="59" r="4" fill="#10b981" /><path d="M15 59l1.5 1.5 3-3" stroke="#fff" stroke-width="1.2" fill="none" /><text x="25" y="63" font-size="11" fill="#059669" font-weight="500">已测</text>`;
+    } else {
+      statusHtml = `<circle cx="17" cy="59" r="4" fill="none" stroke="#94a3b8" stroke-width="1.3" /><text x="25" y="63" font-size="11" fill="var(--muted)">未测</text>`;
+    }
+  } else {
+    if (n.aliveSessions > 0) {
+      statusHtml = `<circle cx="17" cy="59" r="4" fill="#10b981" /><text x="25" y="63" font-size="11" fill="#059669" font-weight="500">存活会话 ×${n.aliveSessions}</text>`;
+    } else {
+      statusHtml = `<circle cx="17" cy="59" r="3.8" fill="none" stroke="#94a3b8" stroke-width="1.2" /><text x="25" y="63" font-size="11" fill="var(--muted)">无活跃会话</text>`;
+    }
+  }
+
+  let rightBadge = "";
+  if (!n.isFold && !n.isAggregate) {
+    if (n.entryStatus === "confirmed") rightBadge = badgePillSVG(p.w - 62, 50, 48, "入口", "#059669", "#ecfdf5");
+    else if (n.entryStatus === "suspected") rightBadge = badgePillSVG(p.w - 76, 50, 62, "疑似入口", "#b45309", "#fffbeb");
+    else if (n.findings > 0) {
+      const col = n.risk === "critical" ? "#be123c" : n.risk === "high" ? "#dc2626" : "#b45309";
+      const bg = n.risk === "critical" ? "#fff1f2" : n.risk === "high" ? "#fef2f2" : "#fffbeb";
+      const txt = n.risk === "critical" ? `严重 ${n.findings}` : n.risk === "high" ? `高危 ${n.findings}` : `中危 ${n.findings}`;
+      rightBadge = badgePillSVG(p.w - 62, 50, 48, txt, col, bg);
+    } else if (n.isAggregate) {
+      rightBadge = "";
+    }
+    if (scene.isAsset && n.kind === "service" && !rightBadge && n.statusCode) {
+      rightBadge = `<text x="${p.w - 14}" y="63" text-anchor="end" font-size="11" fill="var(--muted)" font-family="var(--font-mono)">${n.statusCode}</text>`;
+    }
+  }
+
+  // 展开角标（放在右侧中部偏上，避开底部徽标）
+  let expandBtn = "";
+  if (n._expandBadge) {
+    const b = n._expandBadge;
+    const label = b.expanded ? "−" : `+${b.count}`;
+    expandBtn = `<g class="expand-btn" data-expand-node="${esc(n.id)}" transform="translate(${p.w - 9}, 23)">
+      <rect x="0" y="0" width="${b.expanded ? 20 : 28}" height="20" rx="5" fill="var(--accent-soft)" stroke="var(--accent-border)" stroke-width="1" />
+      <text x="${b.expanded ? 10 : 14}" y="14" text-anchor="middle" font-size="11" font-weight="600" fill="var(--accent)">${label}</text>
+    </g>`;
+  }
+
+  // 图标绘制
+  const iconPathStr = ICON_PATHS[meta.icon] || ICON_PATHS.globe;
+  const iconScale = 17 / 24;
+  const title = n.isAggregate || n.kind === "endpoint" ? trunc(n.label, 16) : (n.kind === "service" ? trunc(n.label, 14) : midTrunc(n.label, 17));
+  const sub = midTrunc(n.sub || n.ip || n.domain || meta.label, 23);
+  const showSub = !n.isFold;
+
+  return `<g class="node-card${flashCls}" data-node-id="${esc(n.id)}" transform="translate(${p.x},${p.y})" opacity="${opacity}" style="transition: opacity .16s;">
+    <rect class="node-bg" x="0" y="0" width="${p.w}" height="${p.h}" rx="10" fill="${fill}" stroke="${borderStroke}" stroke-width="${borderWidth}" ${dashAttr} filter="drop-shadow(0 1px 2px rgba(15,23,42,0.06))" />
+    ${!n.isFold && !n.isAggregate ? `<path d="M4 10 Q4 2 12 2 H8 V70 H12 Q4 70 4 62 Z" fill="none"/><rect x="0" y="9" width="4" height="54" rx="2" fill="${meta.color}" />` : ""}
+    <rect x="12" y="11" width="30" height="30" rx="8" fill="${meta.soft}" />
+    <g transform="translate(18.5, 17.5) scale(${iconScale})" fill="none" stroke="${meta.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${iconPathStr}</g>
+    <text x="50" y="25" font-size="12.5" font-weight="600" fill="var(--ink)" font-family="${n.isFold || n.isAggregate ? "var(--font-sans)" : "var(--font-mono)"}">${esc(title)}</text>
+    ${showSub ? `<text x="50" y="42" font-size="11" fill="var(--muted)" font-family="var(--font-mono)">${esc(sub)}</text>` : `<text x="50" y="42" font-size="11" fill="var(--muted)">${esc(n.sub)}</text>`}
+    <line x1="12" y1="49" x2="${p.w - 12}" y2="49" stroke="var(--line)" stroke-width="1" />
+    ${statusHtml}
+    ${rightBadge}
+    ${expandBtn}
+  </g>`;
+}
+
+function badgePillSVG(x, y, w, text, fg, bg) {
+  // 暗色模式 pill 背景使用半透明，保证可读性
+  const darkBg = document.documentElement.dataset.theme === "dark" ? "rgba(255,255,255,0.08)" : bg;
+  return `<g><rect x="${x}" y="${y}" width="${w}" height="19" rx="5" fill="${darkBg}" /><text x="${x + w / 2}" y="${y + 13.5}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${fg}">${esc(text)}</text></g>`;
+}
+
+/* ========================= 图例、小地图、路径栏、状态栏 ========================= */
+function renderLegend(scene) {
+  const isAsset = scene.isAsset;
+  const totalVisible = scene.renderNodes.filter((n) => !n.isFold).length;
+  let statsHtml = "";
+  if (isAsset) {
+    const tested = state.coverageEnabled ? scene.allNodes.filter((n) => n.inScope && n.tested).length : null;
+    statsHtml = `<span>可见节点 <b>${totalVisible}</b></span>` +
+      (tested !== null ? `<span>已测 <b style="color:var(--ok)">${tested}</b></span>` : "") +
+      `<span>漏洞节点 <b style="color:var(--danger)">${scene.allNodes.filter((n) => (n.findings || 0) > 0).length}</b></span>`;
+  } else {
+    const aliveSessions = INTRANET_NODES.reduce((acc, n) => acc + (n.aliveSessions || 0), 0);
+    const aliveTunnels = INTRANET_EDGES.filter((e) => e.type === "tunnel" && e.state === "alive").length;
+    statsHtml = `<span>节点 <b>${totalVisible}</b></span><span>存活会话 <b style="color:var(--ok)">${aliveSessions}</b></span><span>存活隧道 <b style="color:var(--ok)">${aliveTunnels}</b></span>`;
+  }
+
+  let body = "";
+  if (!state.legendCollapsed) {
+    const kinds = isAsset
+      ? ["root_domain", "subdomain", "ip", "service", "app", "endpoint"].map((k) => `<span class="legend-item"><span class="swatch-icon" style="background:${KIND_META[k].color};">${icon(KIND_META[k].icon, 11).replace('class="ic"', '')}</span>${KIND_META[k].label}</span>`).join("")
+      : `<span class="legend-item"><span class="swatch-icon" style="background:#475569;">★</span>平台回连</span>
+         <span class="legend-item"><span class="swatch-icon" style="background:#2563eb;">H</span>普通主机</span>
+         <span class="legend-item"><span style="width:13px;height:13px;border:2px solid #10b981;border-radius:4px;display:inline-block;"></span>确认入口</span>
+         <span class="legend-item"><span style="width:13px;height:13px;border:1.5px dashed #f59e0b;border-radius:4px;display:inline-block;"></span>疑似入口</span>`;
+
+    const lines = isAsset
+      ? `<span class="legend-item"><span class="line-sample"></span>归属包含</span><span class="legend-item"><span class="line-sample dotted"></span>解析/关联</span>
+         <span class="legend-item"><span class="line-sample" style="border-color:var(--accent);border-top-width:3px;"></span>选中路径</span>`
+      : `<span class="legend-item"><span class="line-sample pivot"></span>已突破（带证据）</span><span class="legend-item"><span class="line-sample tunnel"></span>存活隧道</span><span class="legend-item"><span class="line-sample dashed"></span>可达探测</span>`;
+
+    const covRow = isAsset ? `<div class="legend-foot"><label class="mini-switch"><input type="checkbox" id="chk-coverage" ${state.coverageEnabled ? "checked" : ""} />覆盖统计高亮</label><span>拖拽平移 · 滚轮缩放</span></div>` : `<div class="legend-foot"><span>点击线上证据徽标可看漏洞</span><span>非平台星型</span></div>`;
+
+    body = `<div class="legend-body">
+      <div class="legend-stats">${statsHtml}</div>
+      <div class="legend-row">${kinds}</div>
+      <div class="legend-row">${lines}</div>
+      ${covRow}
+    </div>`;
+  }
+
+  $("#legend").innerHTML = `<div class="legend-head" id="legend-head"><strong>${isAsset ? "资产归属与覆盖" : "内网穿透与隧道"} · 图例</strong><span style="color:var(--muted);font-size:11px;">${state.legendCollapsed ? "展开 ▾" : "收起 ▴"}</span></div>${body}`;
+  $("#legend-head").onclick = () => { state.legendCollapsed = !state.legendCollapsed; renderLegend(scene); };
+  const cov = $("#chk-coverage");
+  if (cov) cov.onchange = (e) => {
+    state.coverageEnabled = e.target.checked;
+    $("#banner-info").classList.toggle("visible", !state.coverageEnabled);
+    renderScene(false);
+  };
+}
+
+function renderRailGroups(scene) {
+  const groups = scene.frames.map((f) => {
+    const collapsed = false;
+    return { id: f.id, label: f.meta.label, count: f.count, collapsed, tested: f.tested };
+  });
+  state.collapsedGroups.forEach((gid) => {
+    if (!groups.some((g) => g.id === gid)) groups.push({ id: gid, label: (GROUP_META[gid]?.label || gid), count: 0, collapsed: true, tested: 0 });
+  });
+  const html = groups.length ? groups.map((g) => `<div class="rail-group-row" data-rail-focus="${esc(g.id)}" title="点击定位到该分组">
+      <span class="rail-group-dot" style="background:${g.collapsed ? "#94a3b8" : g.id.startsWith("dom:") ? "#6366f1" : g.id.includes("prod") ? "#d97706" : g.id.includes("office") ? "#2563eb" : "#0ea5e9"};"></span>
+      <span class="rail-group-name" style="${g.collapsed ? "color:var(--muted);font-style:italic;" : ""}">${esc(g.label)}</span>
+      ${g.count ? `<span class="rail-group-count">${g.count}</span>` : ""}
+      <button class="rail-group-btn" data-rail-toggle="${esc(g.id)}">${g.collapsed ? "展开" : "折叠"}</button>
+    </div>`).join("") : `<div style="font-size:11.5px;color:var(--muted);padding:8px 6px;">当前筛选下无可见分组</div>`;
+  $("#rail-groups").innerHTML = html;
+  $("#rail-groups").querySelectorAll("[data-rail-focus]").forEach((row) => {
+    row.onclick = (e) => {
+      const btn = e.target.closest("[data-rail-toggle]");
+      const gid = row.dataset.railFocus;
+      if (btn) {
+        e.stopPropagation();
+        if (state.collapsedGroups.has(gid)) expandGroup(gid); else collapseGroup(gid);
+        return;
+      }
+      focusGroup(gid);
+    };
+  });
+}
+
+function focusGroup(gid) {
+  const cur = window.__currentView;
+  if (!cur) return;
+  const members = cur.visibleNodes.filter((n) => n._group === gid);
+  if (!members.length) {
+    const agg = cur.visibleNodes.find((n) => n.isAggregate && state.collapsedGroups.has(gid));
+    if (agg) { expandGroup(gid); setTimeout(() => focusGroup(gid), 80); }
+    return;
+  }
+  fitNodeList(members, true, 1.1);
+}
+
+function fitNodeList(list, animate = true, maxScale = 1.15) {
+  if (!list || !list.length) { fitView(animate); return; }
+  const rects = list.map((n) => n._pos);
+  const minX = Math.min(...rects.map((r) => r.x)) - 24;
+  const minY = Math.min(...rects.map((r) => r.y)) - 24;
+  const maxX = Math.max(...rects.map((r) => r.x + r.w)) + 24;
+  const maxY = Math.max(...rects.map((r) => r.y + r.h)) + 24;
+  const stageRect = $("#stage").getBoundingClientRect();
+  const padL = 28, padR = 48, padT = state.selectedId ? 62 : 28, padB = 54;
+  const availW = Math.max(180, stageRect.width - padL - padR);
+  const availH = Math.max(140, stageRect.height - padT - padB);
+  const k = Math.max(0.3, Math.min(maxScale, Math.min(availW / (maxX - minX), availH / (maxY - minY))));
+  state.view = { k, x: padL + (availW - (maxX - minX) * k) / 2 - minX * k, y: padT + (availH - (maxY - minY) * k) / 2 - minY * k };
+  applyTransform(animate);
+}
+
+function renderMinimap(viewObj) {
+  if (!viewObj) return;
+  const mm = $("#minimap");
+  mm.classList.toggle("collapsed", state.minimapCollapsed);
+  $("#btn-minimap").textContent = state.minimapCollapsed ? "＋" : "—";
+  if (state.minimapCollapsed) return;
+
+  const { visibleNodes, visibleEdges, visibleFrames } = viewObj;
+  if (!visibleNodes.length) return;
+  const allPts = [...visibleNodes.map((n) => n._pos), ...visibleFrames];
+  const minX = Math.min(...allPts.map((p) => p.x)) - 40;
+  const minY = Math.min(...allPts.map((p) => p.y)) - 40;
+  const maxX = Math.max(...allPts.map((p) => p.x + (p.w || NODE_W))) + 40;
+  const maxY = Math.max(...allPts.map((p) => p.y + (p.h || NODE_H))) + 40;
+  const scale = Math.min(172 / (maxX - minX), 92 / (maxY - minY));
+  const ox = (182 - (maxX - minX) * scale) / 2 - minX * scale;
+  const oy = (51 - (maxY - minY) * scale / 2) + 5 - minY * scale;
+
+  const stageRect = $("#stage").getBoundingClientRect();
+  const v = state.view;
+  const vx = (0 - v.x) / v.k, vy = (0 - v.y) / v.k;
+  const vw = stageRect.width / v.k, vh = stageRect.height / v.k;
+
+  const rectById = Object.fromEntries(visibleNodes.map((n) => [n.id, n._pos]));
+  const edgesSvg = visibleEdges.map((e) => {
+    const a = rectById[e.from], b = rectById[e.to];
+    if (!a || !b) return "";
+    return `<line x1="${(a.x + a.w / 2) * scale + ox}" y1="${(a.y + a.h / 2) * scale + oy}" x2="${(b.x + b.w / 2) * scale + ox}" y2="${(b.y + b.h / 2) * scale + oy}" stroke="var(--muted-2)" stroke-width="0.6" />`;
+  }).join("");
+  const nodesSvg = visibleNodes.map((n) => `<rect x="${n._pos.x * scale + ox}" y="${n._pos.y * scale + oy}" width="${Math.max(2, n._pos.w * scale)}" height="${Math.max(1.5, n._pos.h * scale)}" rx="1" fill="${KIND_META[n.kind]?.color || "#64748b"}" />`).join("");
+  $("#minimap-svg").innerHTML = `${edgesSvg}${nodesSvg}<rect id="mm-view" x="${vx * scale + ox}" y="${vy * scale + oy}" width="${vw * scale}" height="${vh * scale}" fill="rgba(37,99,235,0.10)" stroke="#2563eb" stroke-width="1.2" />`;
+  window.__mmTransform = { scale, ox, oy };
+}
+
+function renderPathBar(scene) {
+  const bar = $("#path-bar");
+  if (!state.selectedId) { bar.classList.remove("visible"); return; }
+  const node = scene.nodeById[state.selectedId];
+  if (!node) { bar.classList.remove("visible"); return; }
+  bar.classList.add("visible");
+  bar.innerHTML = `<span class="path-label" title="${esc(node.label)}">路径追踪：<b class="mono">${esc(trunc(node.label, 18))}</b></span>
+    <div class="path-actions">
+      <button data-pmode="up" class="${state.pathMode === "up" ? "active" : ""}">上游来源</button>
+      <button data-pmode="down" class="${state.pathMode === "down" ? "active" : ""}">下游影响</button>
+      <button data-pmode="both" class="${state.pathMode === "both" ? "active" : ""}">完整链路</button>
+    </div>
+    <button class="btn sm ${state.pathFocus ? "active" : ""}" id="btn-focus-path">聚焦链路</button>
+    <button class="btn ghost sm" id="btn-clear-sel" title="Esc">✕</button>`;
+  bar.querySelectorAll("[data-pmode]").forEach((b) => { b.onclick = () => { state.pathMode = b.dataset.pmode; renderScene(false); }; });
+  $("#btn-focus-path").onclick = () => { state.pathFocus = !state.pathFocus; renderScene(true); };
+  $("#btn-clear-sel").onclick = () => clearSelection();
+}
+
+function updateStatusBar(scene, visibleNodes, visibleEdges) {
+  const hiddenGroupCount = state.collapsedGroups.size;
+  $("#status-left").textContent = `显示 ${visibleNodes.length} 节点 · ${visibleEdges.length} 条连接 · ${scene.frames.length} 个分组外框` +
+    (hiddenGroupCount ? ` · 已折叠 ${hiddenGroupCount} 个分组` : "") +
+    (state.editMode ? " · 编排模式（拖动位置自动记忆）" : "");
+  $("#zoom-pct").textContent = Math.round(state.view.k * 100) + "%";
+  const sec = Math.floor((Date.now() - state.lastSync) / 1000);
+  $("#sync-text").textContent = `模拟数据 · ${sec < 5 ? "刚刚同步" : sec + " 秒前同步"}`;
+}
+
+/* ========================= 视口变换与手势 ========================= */
+function applyTransform(animate = false) {
+  const vp = $("#viewport");
+  vp.style.transition = animate ? "transform .34s cubic-bezier(.22,1,.36,1)" : "none";
+  vp.setAttribute("transform", `translate(${state.view.x},${state.view.y}) scale(${state.view.k})`);
+  $("#zoom-pct").textContent = Math.round(state.view.k * 100) + "%";
+  if (window.__currentView) renderMinimapViewportOnly();
+}
+
+function renderMinimapViewportOnly() {
+  const mm = $("#mm-view");
+  if (!mm || state.minimapCollapsed || !window.__mmTransform) return;
+  const { scale, ox, oy } = window.__mmTransform;
+  const rect = $("#stage").getBoundingClientRect();
+  const v = state.view;
+  mm.setAttribute("x", (0 - v.x) / v.k * scale + ox);
+  mm.setAttribute("y", (0 - v.y) / v.k * scale + oy);
+  mm.setAttribute("width", rect.width / v.k * scale);
+  mm.setAttribute("height", rect.height / v.k * scale);
+}
+
+function fitView(animate = true) {
+  const cur = window.__currentView;
+  if (!cur || !cur.visibleNodes.length) { state.view = { x: 80, y: 60, k: 1 }; applyTransform(animate); return; }
+  const rects = [...cur.visibleNodes.map((n) => n._pos), ...cur.visibleFrames];
+  const minX = Math.min(...rects.map((r) => r.x)) - 16;
+  const minY = Math.min(...rects.map((r) => r.y)) - 16;
+  const maxX = Math.max(...rects.map((r) => r.x + (r.w || NODE_W))) + 16;
+  const maxY = Math.max(...rects.map((r) => r.y + (r.h || NODE_H))) + 16;
+
+  const stageRect = $("#stage").getBoundingClientRect();
+  const isEmbed = document.documentElement.classList.contains("embed");
+  const padLeft = isEmbed ? 20 : 28;
+  const padTop = isEmbed ? (state.selectedId ? 50 : 14) : (state.selectedId ? 58 : 22);
+  const padRight = isEmbed ? 34 : 46;
+  const padBottom = isEmbed ? 18 : 52;
+  const availW = Math.max(200, stageRect.width - padLeft - padRight);
+  const availH = Math.max(160, stageRect.height - padTop - padBottom);
+  const k = Math.max(0.25, Math.min(1.12, Math.min(availW / (maxX - minX), availH / (maxY - minY))));
+  state.view = {
+    k,
+    x: padLeft + (availW - (maxX - minX) * k) / 2 - minX * k,
+    y: padTop + (availH - (maxY - minY) * k) / 2 - minY * k
+  };
+  applyTransform(animate);
+}
+
+function focusNode(id) {
+  const scene = sceneCache;
+  if (!scene || !scene.nodeById[id]) return;
+  const pos = scene.nodeById[id]._pos;
+  const rect = $("#stage").getBoundingClientRect();
+  const k = Math.max(state.view.k, 0.95);
+  const targetX = rect.width * 0.46 - (pos.x + pos.w / 2) * k;
+  const targetY = rect.height * 0.5 - (pos.y + pos.h / 2) * k;
+  state.view = { k, x: targetX, y: targetY };
+  applyTransform(true);
+}
+
+function zoomBy(factor, cx, cy) {
+  const rect = $("#stage").getBoundingClientRect();
+  cx = cx ?? rect.width / 2; cy = cy ?? rect.height / 2;
+  const k = Math.min(2.4, Math.max(0.22, state.view.k * factor));
+  const wx = (cx - state.view.x) / state.view.k, wy = (cy - state.view.y) / state.view.k;
+  state.view = { k, x: cx - wx * k, y: cy - wy * k };
+  applyTransform(false);
+}
+
+/* 画布鼠标交互 */
+(function initCanvasEvents() {
+  const svg = $("#canvas");
+  let drag = null;
+
+  svg.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = svg.getBoundingClientRect();
+    const factor = Math.exp(-e.deltaY * 0.0014);
+    zoomBy(factor, e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const t = e.target;
+    const expandEl = t.closest("[data-expand-node]");
+    if (expandEl) return; // click 中处理
+    const groupBtn = t.closest("[data-collapse-group]");
+    if (groupBtn) return;
+    const frameHeader = t.closest("[data-frame-toggle]");
+    if (frameHeader) return;
+
+    const nodeEl = t.closest("[data-node-id]");
+    const r = svg.getBoundingClientRect();
+    if (nodeEl && state.editMode && !state.selectedIdIsFold) {
+      const id = nodeEl.dataset.nodeId;
+      const n = sceneCache.nodeById[id];
+      if (n && !n.isFold && !n.isAggregate) {
+        drag = { kind: "node", id, startX: e.clientX, startY: e.clientY, origX: n._pos.x, origY: n._pos.y, moved: false };
+        svg.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+    drag = { kind: "pan", startX: e.clientX, startY: e.clientY, vx: state.view.x, vy: state.view.y, moved: false, downNodeId: nodeEl ? nodeEl.dataset.nodeId : null };
+    svg.setPointerCapture(e.pointerId);
+  });
+
+  svg.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+    if (!drag.moved) return;
+    if (drag.kind === "pan") {
+      state.view.x = drag.vx + dx;
+      state.view.y = drag.vy + dy;
+      $("#canvas").classList.add("panning");
+      applyTransform(false);
+    } else if (drag.kind === "node") {
+      const k = state.view.k;
+      const pos = sceneCache.nodeById[drag.id]._pos;
+      pos.x = drag.origX + dx / k;
+      pos.y = drag.origY + dy / k;
+      // 实时轻量更新该节点位置与相邻边
+      const g = svg.querySelector(`[data-node-id="${CSS.escape(drag.id)}"]`);
+      if (g) g.setAttribute("transform", `translate(${pos.x},${pos.y})`);
+      liveUpdateAdjacentEdges(drag.id);
+    }
+  });
+
+  function liveUpdateAdjacentEdges(id) {
+    if (!sceneCache) return;
+    sceneCache.renderEdges.forEach((e) => {
+      if (e.from !== id && e.to !== id) return;
+      const p = edgePath(e, sceneCache.posMap[e.from], sceneCache.posMap[e.to], state.direction);
+      const g = document.querySelector(`[data-edge-id="${CSS.escape(e.id)}"]`);
+      if (g && p) {
+        const paths = g.querySelectorAll("path");
+        paths.forEach((pp) => pp.setAttribute("d", p.d));
+      }
+    });
+  }
+
+  svg.addEventListener("pointerup", (e) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    $("#canvas").classList.remove("panning");
+    if (d.kind === "node" && d.moved) {
+      const n = sceneCache.nodeById[d.id];
+      state.manualPos[state.mode][d.id] = { x: n._pos.x, y: n._pos.y };
+      storageSet("ghoul-proto-manual-pos", state.manualPos);
+      renderScene(false);
+      $("#btn-layout-reset").style.display = state.editMode ? "inline-flex" : "none";
+      toast("节点坐标已保存为本地草稿，刷新或切换筛选不丢失", "ok");
+      return;
+    }
+    if (!d.moved) {
+      const t = e.target;
+      if (t.closest("[data-expand-node]")) return;
+      const cg = t.closest("[data-collapse-group]");
+      if (cg) { collapseGroup(cg.dataset.collapseGroup); return; }
+      const ft = t.closest("[data-frame-toggle]");
+      if (ft) { collapseGroup(ft.dataset.frameToggle); return; }
+      const evEl = t.closest("[data-evidence]");
+      if (evEl) { openFindingModal(Number(evEl.dataset.evidence)); return; }
+      const edgeHit = t.closest("[data-edge-hit]");
+      if (edgeHit) { handleEdgeClick(edgeHit.dataset.edgeHit); return; }
+      const nodeEl = t.closest("[data-node-id]");
+      if (nodeEl) { handleNodeClick(nodeEl.dataset.nodeId); return; }
+      clearSelection();
+    }
+  });
+
+  svg.addEventListener("dblclick", (e) => {
+    const nodeEl = e.target.closest("[data-node-id]");
+    if (!nodeEl) return;
+    e.preventDefault();
+    toggleNodeExpand(nodeEl.dataset.nodeId, true);
+  });
+})();
+
+function handleNodeClick(id) {
+  const n = sceneCache?.nodeById[id];
+  if (!n) return;
+  if (n.isFold) {
+    state.extraFold[n.parentId] = (state.extraFold[n.parentId] || 0) + state.foldLimit;
+    toast(`已就地展开更多节点（视角保持不变）`, "ok");
+    renderScene(false);
+    return;
+  }
+  if (n.isAggregate) { expandGroup(n.id.slice(4)); return; }
+  selectNode(id, true);
+}
+
+function selectNode(id, openDrawer = true) {
+  const wasOpen = state.drawerOpen;
+  state.selectedId = id;
+  state.selectedEdge = null;
+  if (openDrawer) { state.drawerOpen = true; state.drawerTab = "overview"; }
+  renderScene(false);
+  renderDrawer();
+  if (openDrawer) revealNodeNeighborhood(id);
+}
+
+function revealNodeNeighborhood(id) {
+  const cur = window.__currentView;
+  if (!cur) return;
+  const node = cur.visibleNodes.find((n) => n.id === id);
+  if (!node) return;
+  // 只平移、不改缩放比例，把选中节点与其一跳邻居完整带入可视区
+  const local = [node, ...cur.visibleNodes.filter((n) => n.id !== id && cur.visibleEdges.some((e) => (e.from === id && e.to === n.id) || (e.to === id && e.from === n.id)))];
+  const minX = Math.min(...local.map((n) => n._pos.x)) - 20;
+  const minY = Math.min(...local.map((n) => n._pos.y)) - 20;
+  const maxX = Math.max(...local.map((n) => n._pos.x + n._pos.w)) + 20;
+  const maxY = Math.max(...local.map((n) => n._pos.y + n._pos.h)) + 20;
+  const rect = $("#stage").getBoundingClientRect();
+  const padL = 32, padR = 56, padT = 66, padB = 58;
+  let x = state.view.x, y = state.view.y;
+  if (minX * state.view.k + x < padL) x = padL - minX * state.view.k;
+  if (maxX * state.view.k + x > rect.width - padR) x = rect.width - padR - maxX * state.view.k;
+  if (minY * state.view.k + y < padT) y = padT - minY * state.view.k;
+  if (maxY * state.view.k + y > rect.height - padB) y = rect.height - padB - maxY * state.view.k;
+  if (Math.abs(x - state.view.x) > 1 || Math.abs(y - state.view.y) > 1) {
+    state.view = { ...state.view, x, y };
+    applyTransform(true);
+  }
+}
+
+function clearSelection() {
+  state.selectedId = null;
+  state.selectedEdge = null;
+  state.pathFocus = false;
+  state.drawerOpen = false;
+  renderScene(false);
+  renderDrawer();
+}
+
+function toggleNodeExpand(id, viaDblClick = false) {
+  const n = sceneCache?.nodeById[id];
+  if (!n) return;
+  if (n.isAggregate) {
+    const gid = [...state.collapsedGroups].find((g) => "agg:" + g === n.id);
+    if (gid) expandGroup(gid);
+    return;
+  }
+  if (n.isFold) { handleNodeClick(n.id); return; }
+  if (state.mode === "asset") {
+    state.nodeExpanded[id] = !isAssetExpanded(n);
+  } else {
+    if (state.nodeCollapsed.has(id)) state.nodeCollapsed.delete(id);
+    else state.nodeCollapsed.add(id);
+  }
+  renderScene(false);
+  if (state.drawerOpen && state.selectedId) renderDrawer();
+}
+
+function collapseGroup(gid) {
+  if (state.collapsedGroups.has(gid)) expandGroup(gid);
+  else { state.collapsedGroups.add(gid); toast(`分组已折叠为聚合节点（双击聚合节点或点击即可展开）`); }
+  renderScene(false);
+}
+
+function expandGroup(gid) {
+  state.collapsedGroups.delete(gid);
+  renderScene(false);
+}
+
+function handleEdgeClick(edgeId) {
+  const e = sceneCache?.renderEdges.find((x) => x.id === edgeId);
+  if (!e) return;
+  if (e.findingId) { openFindingModal(e.findingId); return; }
+  // 选中边两端节点
+  state.selectedId = e.to;
+  state.pathMode = "both";
+  renderScene(false);
+  toast(`${e.kindLabel || e.label || e.type}：${sceneCache.nodeById[e.from]?.label || e.from} → ${sceneCache.nodeById[e.to]?.label || e.to}`);
+}
+
+/* ========================= 工具栏与模式切换 ========================= */
+function renderToolbar() {
+  const isAsset = state.mode === "asset";
+  const groupOptions = isAsset
+    ? `<option value="domain" ${state.groupByAsset === "domain" ? "selected" : ""}>按根域分组</option><option value="cidr" ${state.groupByAsset === "cidr" ? "selected" : ""}>按 CIDR 网段</option>`
+    : `<option value="zone" ${state.groupByIntranet === "zone" ? "selected" : ""}>按信任分区</option><option value="cidr" ${state.groupByIntranet === "cidr" ? "selected" : ""}>按 CIDR 网段</option>`;
+
+  const modeSelect = isAsset
+    ? `<div class="select-wrap"><span>深度</span><select id="sel-depth" aria-label="默认展开深度">
+        <option value="sub" ${state.depthPreset === "sub" ? "selected" : ""}>展开到子域/IP</option>
+        <option value="service" ${state.depthPreset === "service" ? "selected" : ""}>展开到服务</option>
+        <option value="all" ${state.depthPreset === "all" ? "selected" : ""}>展开到端点</option>
+      </select></div>
+      <div class="select-wrap"><span>每支上限</span><select id="sel-fold" aria-label="同支折叠阈值">
+        <option value="4" ${state.foldLimit === 4 ? "selected" : ""}>4 项后折叠</option>
+        <option value="6" ${state.foldLimit === 6 ? "selected" : ""}>6 项后折叠</option>
+        <option value="8" ${state.foldLimit === 8 ? "selected" : ""}>8 项后折叠</option>
+        <option value="999" ${state.foldLimit >= 999 ? "selected" : ""}>不折叠</option>
+      </select></div>`
+    : `<div class="layer-toggles" title="按关系层开关连线，消除视觉混杂">
+        <button class="layer-btn ${state.layers.compromised ? "on" : ""}" data-layer="compromised"><span class="layer-dot" style="background:#e11d48;"></span>突破</button>
+        <button class="layer-btn ${state.layers.tunnel ? "on" : ""}" data-layer="tunnel"><span class="layer-dot" style="background:#10b981;"></span>隧道</button>
+        <button class="layer-btn ${state.layers.reachable ? "on" : ""}" data-layer="reachable"><span class="layer-dot" style="background:#94a3b8;"></span>可达</button>
+      </div>`;
+
+  $("#toolbar").innerHTML = `
+    <div class="search-wrap">
+      ${icon("search")}
+      <input class="search-input" id="search-input" value="${esc(state.search)}" placeholder="搜索域名 / IP / 端口 / 证据…" aria-label="搜索拓扑节点" />
+      ${state.search ? `<span class="search-match" id="search-match"></span>` : ""}
+      <button class="search-clear" id="btn-search-clear" style="display:${state.search ? "block" : "none"};">✕</button>
+    </div>
+    ${modeSelect}
+    <div class="select-wrap"><span>分组</span><select id="sel-group" aria-label="分组方式">${groupOptions}</select></div>
+    <div class="seg" style="padding:2px;" title="切换拓扑方向（快捷键 L）">
+      <button style="height:23px;padding:0 8px;font-size:11.5px;" class="${state.direction === "LR" ? "active" : ""}" id="dir-lr">横向 →</button>
+      <button style="height:23px;padding:0 8px;font-size:11.5px;" class="${state.direction === "TB" ? "active" : ""}" id="dir-tb">纵向 ↓</button>
+    </div>
+    ${isAsset
+      ? `<label class="filter-pill"><input type="checkbox" id="chk-outscope" ${state.hideOutOfScope ? "checked" : ""} />隐藏范围外</label>
+         <label class="filter-pill"><input type="checkbox" id="chk-resolves" ${state.showResolves ? "checked" : ""} />解析关联</label>`
+      : ""}
+    <label class="filter-pill"><input type="checkbox" id="chk-risky" ${state.onlyRisky ? "checked" : ""} />${isAsset ? "仅看有风险" : "仅看立足点"}</label>
+    <div class="spacer"></div>
+    <button class="btn sm soft-accent" id="btn-sim-event" title="模拟 Agent 写入新证据，验证实时刷新不重置视角与缩放">${icon("bolt", 13)}模拟新证据</button>
+  `;
+
+  const si = $("#search-input");
+  si.addEventListener("input", (e) => {
+    state.search = e.target.value;
+    const matchEl = $("#search-match");
+    const clearBtn = $("#btn-search-clear");
+    if (state.search) {
+      clearBtn.style.display = "block";
+      if (!matchEl) {
+        const s = document.createElement("span"); s.className = "search-match"; s.id = "search-match"; si.parentElement.appendChild(s);
+      }
+      const q = state.search.trim().toLowerCase();
+      const cnt = (sceneCache?.renderNodes || []).filter((n) => JSON.stringify(n).toLowerCase().includes(q)).length;
+      $("#search-match").textContent = cnt ? String(cnt) : "0";
+      $("#search-match").style.right = "28px";
+      clearBtn.style.right = "5px";
+    } else {
+      clearBtn.style.display = "none";
+      if (matchEl) matchEl.remove();
+    }
+    renderScene(false);
+  });
+  si.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      const cur = window.__currentView;
+      if (cur && cur.hl.matched.size) { const first = [...cur.hl.matched][0]; selectNode(first, true); focusNode(first); }
+    }
+  });
+  $("#btn-search-clear").onclick = () => { state.search = ""; renderToolbar(); renderScene(false); };
+
+  if (isAsset) {
+    $("#sel-depth").onchange = (e) => { state.depthPreset = e.target.value; state.nodeExpanded = {}; state.extraFold = {}; renderScene(false); };
+    $("#sel-fold").onchange = (e) => { state.foldLimit = Number(e.target.value); state.extraFold = {}; renderScene(false); };
+    $("#chk-outscope").onchange = (e) => { state.hideOutOfScope = e.target.checked; renderScene(false); };
+    $("#chk-resolves").onchange = (e) => { state.showResolves = e.target.checked; renderScene(false); };
+  } else {
+    document.querySelectorAll("[data-layer]").forEach((b) => {
+      b.onclick = () => { state.layers[b.dataset.layer] = !state.layers[b.dataset.layer]; renderToolbar(); renderScene(false); };
+    });
+  }
+  $("#sel-group").onchange = (e) => {
+    if (isAsset) state.groupByAsset = e.target.value; else state.groupByIntranet = e.target.value;
+    state.collapsedGroups.clear();
+    renderScene(true);
+  };
+  $("#dir-lr").onclick = () => setDirection("LR");
+  $("#dir-tb").onclick = () => setDirection("TB");
+  $("#chk-risky").onchange = (e) => { state.onlyRisky = e.target.checked; renderScene(false); };
+  $("#btn-sim-event").onclick = simulateEvidenceEvent;
+}
+
+function setDirection(dir) {
+  state.direction = dir;
+  state.manualPos[state.mode] = {};
+  storageSet("ghoul-proto-manual-pos", state.manualPos);
+  renderToolbar();
+  renderScene(true);
+}
+
+function switchMode(mode) {
+  if (state.mode === mode) return;
+  state.mode = mode;
+  state.selectedId = null;
+  state.pathFocus = false;
+  state.drawerOpen = false;
+  state.search = "";
+  state.manualPos[mode] = {};
+  renderDrawer();
+  $("#mode-asset").classList.toggle("active", mode === "asset");
+  $("#mode-asset").classList.toggle("accent", mode === "asset");
+  $("#mode-intranet").classList.toggle("active", mode === "intranet");
+  $("#mode-intranet").classList.toggle("accent", mode === "intranet");
+  $("#nav-intranet").classList.toggle("active", mode === "intranet");
+  $("#mode-desc-chip").textContent = mode === "asset" ? "替代原力导向覆盖图 · 归属分层" : "替代原内网力导图 · 还原真实跳板链";
+  $("#task-title").textContent = mode === "asset" ? "Acme 官网与后台外部渗透" : "内网作战 · 全任务视角";
+  $("#crumb-title").textContent = mode === "asset" ? "Acme 官网与后台外部渗透" : "内网作战（可切任务过滤）";
+  $("#scope-chip").textContent = mode === "asset" ? "范围内 18" : "存活会话 7";
+  $("#hint-pill").innerHTML = mode === "asset"
+    ? `<span><span class="kbd">单击</span>详情与关联证据</span><span><span class="kbd">双击</span>折叠/展开分支</span><span><span class="kbd">+N</span>就地展开</span>`
+    : `<span><span class="kbd">突破线</span>点击进入漏洞证据</span><span><span class="kbd">隧道层</span>按层开关</span><span>已从 platform 星型还原为真实中继链</span>`;
+  renderToolbar();
+  renderScene(true);
+}
+
+function setEditMode(on) {
+  state.editMode = on;
+  $("#mode-readonly").classList.toggle("active", !on);
+  $("#mode-edit").classList.toggle("active", on);
+  $("#btn-layout-reset").style.display = on && Object.keys(state.manualPos[state.mode] || {}).length ? "inline-flex" : "none";
+  $("#status-right").textContent = on ? "编排模式：直接拖动节点调整位置 · 双击连线展开 · 单击看详情" : "滚轮缩放 · 拖拽平移 · 双击折叠/展开 · 单击节点打开详情";
+  toast(on ? "已进入编排模式：可直接拖拽节点，位置自动保存（不触发自动重排抖动）" : "已切回只读态势模式");
+}
+
+function clearManualPos() {
+  state.manualPos[state.mode] = {};
+  storageSet("ghoul-proto-manual-pos", state.manualPos);
+  $("#btn-layout-reset").style.display = "none";
+  renderScene(true);
+  toast("已恢复自动分层布局", "ok");
+}
+
+function simulateEvidenceEvent() {
+  if (state.mode === "asset") {
+    const events = [
+      () => {
+        const target = "svc-api-443";
+        const n = ASSET_NODES.find((x) => x.id === target);
+        n.findings = (n.findings || 0) + 1; n.risk = "high"; n.tested = true;
+        FINDINGS[203] = { id: 203, title: "API 接口鉴权绕过（伪造内部网关 Header）", severity: "high", target: "https://api.acme.com/api/v1/internal", state: "待处理", evidence: "携带 X-Internal-Token: gateway_internal 后由 401 变为 200。", req: "GET /api/v1/internal HTTP/1.1\nHost: api.acme.com\nX-Internal-Token: gateway_internal\n\nHTTP/1.1 200 OK" };
+        return { id: target, msg: "发现新漏洞：API 鉴权绕过（已绑定请求证据，视角未重置）" };
+      },
+      () => {
+        state.nodeExpanded["s-vpn"] = true;
+        const n = ASSET_NODES.find((x) => x.id === "svc-vpn-443");
+        n.tested = true; n.findings = 1; n.risk = "high";
+        return { id: "svc-vpn-443", msg: "vpn.acme.com 完成端口探测并发现高危指纹，已就地展开分支" };
+      }
+    ];
+    const ev = events[state.simIndex++ % events.length]();
+    state.flashNode = ev.id;
+    renderScene(false);
+    const g = document.querySelector(`[data-node-id="${CSS.escape(ev.id)}"]`);
+    if (g) { g.classList.add("flash"); setTimeout(() => { g.classList.remove("flash"); state.flashNode = null; }, 2900); }
+    if (state.drawerOpen && state.selectedId === ev.id) renderDrawer();
+    state.lastSync = Date.now();
+    toast(ev.msg, "warn");
+  } else {
+    const target = "oa-web";
+    const n = INTRANET_NODES.find((x) => x.id === target);
+    n.aliveSessions = 1; n.hasSession = true;
+    const edge = INTRANET_EDGES.find((x) => x.id === "ir-1");
+    if (edge && edge.type === "reachable") {
+      edge.type = "compromised"; edge.label = "WebShell 上线"; edge.evidenceRef = "finding:108"; edge.findingId = 108;
+    }
+    state.flashNode = target;
+    state.layers.compromised = true;
+    renderToolbar();
+    renderScene(false);
+    const g = document.querySelector(`[data-node-id="${CSS.escape(target)}"]`);
+    if (g) { g.classList.add("flash"); setTimeout(() => { g.classList.remove("flash"); state.flashNode = null; }, 2900); }
+    state.lastSync = Date.now();
+    toast("oa-web 立足点上线：可达探测已升级为已突破边，视角与缩放保持不变", "ok");
+  }
+}
+
+/* ========================= 详情抽屉 ========================= */
+function getFindingIdsForNode(n) {
+  if (!n) return [];
+  const out = [];
+  if (n.risk === "critical" && n.kind !== "host") out.push(101);
+  if (n.kind === "host") {
+    if (n.id === "web-01") out.push(101, 108);
+    else if (n.id === "jump-01") out.push(108);
+    else if (n.id === "db-core-01") out.push(118);
+    else if (n.id === "k8s-master") out.push(121);
+    else if (n.id === "vpn-gw") out.push(109);
+  }
+  if (n.kind === "subdomain" || n.kind === "service" || n.kind === "endpoint") {
+    if (n.label.includes("admin")) out.push(101);
+    if (n.label.includes("api") || n.label.includes("orders") || n.label.includes("API")) out.push(102, 103);
+    if (n.label.includes("8080")) out.push(104);
+    if (n.label.includes("search") || n.label.includes("www")) out.push(105);
+  }
+  return [...new Set(out)].slice(0, 4);
+}
+
+function renderDrawer() {
+  const d = $("#drawer");
+  if (!state.drawerOpen || !state.selectedId || !sceneCache) { d.hidden = true; return; }
+  const n = sceneCache.nodeById[state.selectedId] || sceneCache.byId[state.selectedId];
+  if (!n) { d.hidden = true; return; }
+  d.hidden = false;
+
+  const isAsset = sceneCache.isAsset;
+  const meta = KIND_META[n.kind] || KIND_META.host;
+  const fids = getFindingIdsForNode(n);
+  const notes = n.notes || [];
+  const customNotes = persistedNotes[n.id] || [];
+  const allNotes = [...notes, ...customNotes];
+
+  const badges = [];
+  if (n.isAggregate) badges.push(`<span class="chip blue">分组聚合 · ${n.members?.length || 0} 成员</span>`);
+  if (isAsset) {
+    badges.push(`<span class="chip ${n.inScope ? "blue" : "outline"}">${n.inScope ? "范围内资产" : "范围外连接节点"}</span>`);
+    if (state.coverageEnabled) badges.push(`<span class="chip ${n.tested ? "ok" : "outline"}">${n.tested ? "已测试" : "未测试"}</span>`);
+    if (n.inherited) badges.push(`<span class="chip outline">只读继承</span>`);
+  } else {
+    if (n.entryStatus === "confirmed") badges.push(`<span class="chip ok">已确认入口</span>`);
+    if (n.entryStatus === "suspected") badges.push(`<span class="chip warn">疑似入口</span>`);
+    badges.push(`<span class="chip ${n.aliveSessions > 0 ? "ok" : "outline"}">存活会话 ${n.aliveSessions || 0}</span>`);
+  }
+  if (n.risk) badges.push(`<span class="chip ${n.risk === "critical" ? "critical" : n.risk === "high" ? "danger" : "warn"}">${SEV_LABEL[n.risk]}风险</span>`);
+
+  const quickBtns = n.isAggregate
+    ? `<button class="btn sm soft-accent" id="dq-expand-group">展开分组</button><button class="btn sm" onclick="fitView(true)">适应画布</button>`
+    : isAsset
+      ? `<button class="btn sm soft-accent" onclick="toast('将跳转探索链路并锚定 asset_id=${esc(n.assetId || "a:" + n.id)}（原型演示）', 'ok')">${icon("net", 13)}定位探索锚点</button><button class="btn sm" onclick="toast('已按 host 过滤关联 HTTP 流量（原型演示）')">查看关联流量</button>`
+      : `<button class="btn sm soft-accent" onclick="openSessionWorkbench('${esc(n.id)}')" ${n.aliveSessions ? "" : "disabled style='opacity:.5;cursor:not-allowed;'"}>${icon("terminal", 13)}会话工作台</button><button class="btn sm" onclick="filterIntranetHostFromDrawer('${esc(n.id)}')">过滤下方会话</button>`;
+
+  let bodyHtml = "";
+  if (state.drawerTab === "overview") {
+    if (n.isAggregate) {
+      bodyHtml = `<div class="coverage-box"><div style="font-size:12px;color:var(--muted);">折叠成员（${n.members.length}）</div>
+        <div style="font-size:18px;font-weight:700;margin-top:2px;">${n.members.filter((m) => m.tested).length} / ${n.members.length} 已测试</div></div>
+        <div class="sec-title"><span>成员列表（点击在抽屉查看，双击外部聚合点展开）</span></div>` +
+        n.members.map((m) => `<div class="ref-card clickable" onclick="expandGroup('${esc(n.id.slice(4))}'); setTimeout(()=>selectNode('${esc(m.id)}'),50)"><div style="font-weight:600;">${esc(m.label)}</div><div style="color:var(--muted);font-size:11px;margin-top:2px;" class="mono">${esc(m.sub || m.ip || m.domain || "")}</div></div>`).join("");
+    } else {
+      const props = isAsset ? [
+        ["类型", meta.label],
+        ["域名", n.domain || n.rootDomain],
+        ["IP", n.ip],
+        ["端口", n.port],
+        ["服务", n.serviceType],
+        ["URL", n.url],
+        ["页面标题", n.pageTitle],
+        ["状态码", n.statusCode],
+        ["应用名", n.appName]
+      ].filter((x) => x[1]) : [
+        ["IP / 地址", n.ip],
+        ["内网地址", n.innerIp],
+        ["主机名", n.hostname || "—"],
+        ["所属分区", n.segment],
+        ["网段", n.cidr ? n.cidr.replace(/^icidr:/, "") : "控制端"],
+        ["开放端口", `${(n.services || []).length} 个`]
+      ];
+
+      bodyHtml = `<div class="sec-title"><span>${isAsset ? "资产属性" : "主机与运行属性"}</span><button class="btn ghost sm" onclick="copyText('${esc(n.ip || n.domain || n.label)}')">${icon("copy", 12)}复制标识</button></div>
+        <div class="prop-list">${props.map(([k, v]) => `<div class="prop-row"><span class="prop-k">${k}</span><span class="prop-v">${esc(v)}</span></div>`).join("")}</div>`;
+
+      if (isAsset) {
+        bodyHtml += `<div class="sec-title"><span>覆盖测试状态</span></div>
+          <div class="coverage-box">
+            <div style="display:flex;justify-content:space-between;font-size:12px;"><span>${state.coverageEnabled ? (n.tested ? "已被测试事实锚定" : "尚未产生覆盖锚点") : "覆盖统计未开启"}</span><b style="color:${n.tested ? "var(--ok)" : "var(--muted)"}">${state.coverageEnabled ? (n.tested ? "100%" : "0%") : "N/A"}</b></div>
+            <div class="progress-track"><div class="progress-bar" style="width:${state.coverageEnabled && n.tested ? 100 : 0}%"></div></div>
+            <div style="font-size:11px;color:var(--muted);">${state.coverageEnabled ? "tested 由当前或继承事实锚点计算，不是人工标记。" : "覆盖开关关闭时不做已测颜色编码。"}</div>
+          </div>`;
+      } else if (n.services?.length) {
+        bodyHtml += `<div class="sec-title"><span>开放端口与服务</span><span>原前端曾丢弃此字段</span></div><div>` +
+          n.services.map((s) => `<span class="svc-chip"><b style="color:var(--accent)">${s.port}</b>${esc(s.service)}</span>`).join("") + `</div>`;
+      }
+
+      // 关联意图/事实/漏洞
+      bodyHtml += `<div class="sec-title"><span>关联意图与事实</span><span>${isAsset ? "含继承只读" : "按 IP 关联"}</span></div>`;
+      REF_POOL.default.intents.forEach((r) => {
+        bodyHtml += `<div class="ref-card"><div class="ref-top"><span class="mono">#I-${r.id}</span><span class="chip blue" style="height:17px;font-size:10px;">${r.state}</span>${r.inherited ? `<span class="chip outline" style="height:17px;font-size:10px;">来源 ${esc(r.source)} · 只读</span>` : ""}</div><div>${esc(r.summary)}</div></div>`;
+      });
+      REF_POOL.default.facts.slice(0, 1).forEach((r) => {
+        bodyHtml += `<div class="ref-card"><div class="ref-top"><span class="mono">#F-${r.id}</span><span style="color:var(--ok);">事实</span></div><div>${esc(r.summary)}</div></div>`;
+      });
+
+      bodyHtml += `<div class="sec-title"><span>关联漏洞</span><span>${fids.length} 条</span></div>`;
+      if (!fids.length) bodyHtml += `<div style="font-size:12px;color:var(--muted);padding:6px 0;">暂无关联漏洞记录</div>`;
+      fids.forEach((fid) => {
+        const f = FINDINGS[fid];
+        bodyHtml += `<div class="ref-card clickable" onclick="openFindingModal(${fid})"><div class="ref-top"><span class="chip ${f.severity === "critical" ? "critical" : f.severity === "high" ? "danger" : "warn"}" style="height:18px;">${SEV_LABEL[f.severity]}</span><span class="mono">finding:${fid}</span><span style="margin-left:auto;color:var(--accent);">查看证据 →</span></div><div style="font-weight:600;color:var(--ink);">${esc(f.title)}</div></div>`;
+      });
+
+      // 便签
+      bodyHtml += `<div class="sec-title"><span>拓扑便签</span><span>${allNotes.length}</span></div>`;
+      allNotes.forEach((note) => { bodyHtml += `<div class="note-item"><div>${esc(note.body)}</div><div class="note-meta">${esc(note.author || "admin")} · ${esc(note.time || "刚刚")}</div></div>`; });
+      bodyHtml += `<div class="note-form"><input class="note-input" id="note-input" placeholder="添加人工研判注记…" /><button class="btn sm" id="btn-add-note">添加</button></div>`;
+
+      bodyHtml += `<details class="raw-block" style="margin-top:14px;"><summary>原始节点数据（JSON）</summary><pre class="raw-json">${esc(JSON.stringify(cleanRawNode(n), null, 2))}</pre></details>`;
+    }
+  } else {
+    // 关联证据 Tab 或数据 Tab 直接集中展示
+    bodyHtml = `<div class="sec-title"><span>关联漏洞与证据链</span><span>${fids.length}</span></div>` +
+      (fids.length ? fids.map((fid) => { const f = FINDINGS[fid]; return `<div class="ref-card clickable" onclick="openFindingModal(${fid})"><div class="ref-top"><span class="chip ${f.severity === "critical" ? "critical" : "danger"}">${SEV_LABEL[f.severity]}</span><span class="mono">#${fid}</span></div><b>${esc(f.title)}</b><div style="color:var(--muted);font-size:11px;margin-top:4px;">${esc(f.evidence)}</div></div>`; }).join("") : `<p style="color:var(--muted);font-size:12px;">暂无直接证据，可在「概览」查看人工注记。</p>`) +
+      `<details class="raw-block" open style="margin-top:14px;"><summary>原始数据与审计信息</summary><pre class="raw-json">${esc(JSON.stringify(cleanRawNode(n), null, 2))}</pre></details>`;
+  }
+
+  d.innerHTML = `
+    <div class="drawer-head">
+      <div class="drawer-kind-row">
+        <span class="kind-tag"><span class="kind-dot" style="background:${meta.color};"></span>${n.isFold ? "折叠聚合" : meta.label}</span>
+        <button class="btn ghost sm" style="width:24px;height:24px;padding:0;" id="btn-close-drawer" title="关闭 (Esc)">${icon("close", 15)}</button>
+      </div>
+      <h3 class="drawer-title">${esc(n.label)}</h3>
+      <div class="drawer-subtitle mono">${esc(n.sub || n.domain || n.ip || "")}</div>
+      <div class="drawer-badges">${badges.join("")}</div>
+    </div>
+    <div class="drawer-quick-actions">${quickBtns}</div>
+    <div class="drawer-tabs">
+      <button data-dtab="overview" class="${state.drawerTab === "overview" ? "active" : ""}">概览与详情</button>
+      <button data-dtab="evidence" class="${state.drawerTab === "evidence" ? "active" : ""}">证据与数据</button>
+    </div>
+    <div class="drawer-body">${bodyHtml}</div>
+  `;
+  $("#btn-close-drawer").onclick = clearSelection;
+  d.querySelectorAll("[data-dtab]").forEach((b) => { b.onclick = () => { state.drawerTab = b.dataset.dtab; renderDrawer(); }; });
+  const expBtn = $("#dq-expand-group");
+  if (expBtn) expBtn.onclick = () => expandGroup(n.id.slice(4));
+  const addNote = $("#btn-add-note");
+  if (addNote) {
+    const submit = () => {
+      const val = $("#note-input").value.trim();
+      if (!val) { toast("便签内容不能为空", "warn"); return; }
+      if (!persistedNotes[n.id]) persistedNotes[n.id] = [];
+      persistedNotes[n.id].push({ body: val, author: "admin", time: new Date().toTimeString().slice(0, 5) });
+      storageSet("ghoul-proto-notes", persistedNotes);
+      renderDrawer();
+      toast("便签已添加（保存在本地原型存储）", "ok");
+    };
+    addNote.onclick = submit;
+    $("#note-input").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+  }
+}
+
+function cleanRawNode(n) {
+  const { _pos, _expandBadge, _group, _vp, members, hiddenItems, ...rest } = n;
+  if (members) rest.members_count = members.length;
+  if (hiddenItems) rest.hidden_count = hiddenItems.length;
+  return rest;
+}
+
+function filterIntranetHostFromDrawer(id) {
+  const n = INTRANET_NODES.find((x) => x.id === id) || (sceneCache?.nodeById[id]);
+  if (!n) return;
+  if (document.documentElement.classList.contains("embed") && window.parent !== window) {
+    try {
+      window.parent.postMessage({ type: "ghoul:filter-host", id: n.id, ip: n.ip, label: n.label }, "*");
+      toast(`已通知宿主页面按 ${n.label} 过滤会话（可点击过滤 Chip 清除）`, "ok");
+      return;
+    } catch {}
+  }
+  toast(`已按主机 ${n.label} 过滤会话台账（顶部显示可清除过滤 Chip）`, "ok");
+}
+
+function copyText(t) {
+  if (navigator.clipboard) navigator.clipboard.writeText(t).catch(() => {});
+  toast(`已复制：${t}`, "ok");
+}
+
+/* ========================= 弹窗（漏洞证据 / 会话工作台 / 快捷键） ========================= */
+const dialog = $("#detail-dialog");
+function closeDialog() { dialog.close(); }
+dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
+
+function openFindingModal(fid) {
+  const f = FINDINGS[fid];
+  if (!f) { toast("未找到该漏洞的演示详情"); return; }
+  dialog.innerHTML = `
+    <div class="modal-head">
+      <div>
+        <span class="chip ${f.severity === "critical" ? "critical" : f.severity === "high" ? "danger" : "warn"}">${SEV_LABEL[f.severity]}</span>
+        <span class="mono" style="color:var(--muted);font-size:11.5px;margin-left:6px;">finding:${f.id} · ${esc(f.state)}</span>
+        <div class="modal-title">${esc(f.title)}</div>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px;">${esc(f.target)}</div>
+      </div>
+      <button class="btn ghost icon-only sm" onclick="closeDialog()" aria-label="关闭">${icon("close", 16)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="sec-title">证据链摘要（通过 evidence_ref 绑定）</div>
+      <p style="margin:0 0 10px;">${esc(f.evidence)}</p>
+      <div class="sec-title">绑定的请求 / 命令证据</div>
+      <pre class="raw-json">${esc(f.req)}</pre>
+      <p style="color:var(--muted);font-size:11.5px;margin:10px 0 0;">证据硬闸已通过 · 关联 HTTP 流量 3 条 · 血缘可追溯至任务意图 #I-412</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeDialog(); toast('已跳转流量页并筛选关联证据（原型演示）')">查看绑定流量</button>
+      <button class="btn primary" id="btn-retest">发起复测</button>
+    </div>`;
+  $("#btn-retest").onclick = () => { $("#btn-retest").textContent = "已加入复测队列"; $("#btn-retest").disabled = true; toast(`finding:${fid} 已加入复测队列（原型演示）`, "ok"); };
+  if (!dialog.open) dialog.showModal();
+}
+
+function openSessionWorkbench(nodeId) {
+  const n = INTRANET_NODES.find((x) => x.id === nodeId);
+  if (!n || !n.aliveSessions) return;
+  dialog.innerHTML = `
+    <div class="modal-head">
+      <div>
+        <span class="chip ok">存活会话 ${n.aliveSessions}</span>
+        <div class="modal-title">会话工作台 · ${esc(n.label)}</div>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px;">${esc(n.ip)} · 经由已突破隧道中继 · 模拟回显</div>
+      </div>
+      <button class="btn ghost icon-only sm" onclick="closeDialog()" aria-label="关闭">${icon("close", 16)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="sec-title">终端快照（只读演示）</div>
+      <pre class="raw-json" style="background:#0f172a;color:#cbd5e1;border-color:#1e293b;">$ whoami &amp;&amp; hostname\n${n.id.startsWith("db") ? "nt authority\\system" : "corp\\opsadmin"}\n${esc(n.label)}\n\n$ ipconfig | findstr IPv4\nIPv4 Address: ${esc(n.ip.includes(":") ? n.ip.split(":")[0] : n.ip)}</pre>
+      <div class="note-form"><input class="note-input mono" id="term-cmd" value="whoami" /><button class="btn primary" id="btn-run-cmd">执行（模拟）</button></div>
+      <pre class="raw-json" id="term-out" style="margin-top:8px;display:none;background:#0f172a;color:#a7f3d0;border-color:#1e293b;"></pre>
+    </div>
+    <div class="modal-foot"><button class="btn" onclick="closeDialog()">关闭工作台</button></div>`;
+  $("#btn-run-cmd").onclick = () => {
+    const cmd = $("#term-cmd").value.trim().toLowerCase();
+    const out = $("#term-out");
+    out.style.display = "block";
+    if (cmd === "whoami") out.textContent = "corp\\opsadmin\n[exit 0 · 12ms · 本地模拟输出]";
+    else if (cmd === "hostname") out.textContent = n.label + "\n[exit 0 · 9ms · 本地模拟输出]";
+    else out.textContent = `[原型沙箱] 命令 "${cmd}" 未在模拟白名单内。试试 whoami 或 hostname。`;
+  };
+  if (!dialog.open) dialog.showModal();
+}
+
+function openShortcutsModal() {
+  dialog.innerHTML = `<div class="modal-head"><div class="modal-title">画布交互与快捷键</div><button class="btn ghost icon-only sm" onclick="closeDialog()">${icon("close", 16)}</button></div>
+    <div class="modal-body">
+      <div class="prop-list">
+        <div class="prop-row"><span class="prop-k mono">滚轮</span><span class="prop-v">以光标为中心缩放画布</span></div>
+        <div class="prop-row"><span class="prop-k mono">拖拽空白</span><span class="prop-v">平移画布（数据刷新不改变视角）</span></div>
+        <div class="prop-row"><span class="prop-k mono">单击节点</span><span class="prop-v">打开详情抽屉并高亮上下游关联</span></div>
+        <div class="prop-row"><span class="prop-k mono">双击节点</span><span class="prop-v">折叠 / 展开子树（聚合分组则展开分组）</span></div>
+        <div class="prop-row"><span class="prop-k mono">F</span><span class="prop-v">适应视图（自动避开图例遮挡区）</span></div>
+        <div class="prop-row"><span class="prop-k mono">L</span><span class="prop-v">切换横向 / 纵向分层布局</span></div>
+        <div class="prop-row"><span class="prop-k mono">Esc</span><span class="prop-v">关闭弹窗 / 取消选择与抽屉</span></div>
+      </div>
+    </div><div class="modal-foot"><button class="btn primary" onclick="closeDialog()">知道了</button></div>`;
+  if (!dialog.open) dialog.showModal();
+}
+
+/* ========================= 导出 SVG ========================= */
+function exportSVG() {
+  const cur = window.__currentView;
+  if (!cur) return;
+  const rects = [...cur.visibleNodes.map((n) => n._pos), ...cur.visibleFrames];
+  if (!rects.length) return;
+  const minX = Math.min(...rects.map((r) => r.x)) - 24, minY = Math.min(...rects.map((r) => r.y)) - 24;
+  const maxX = Math.max(...rects.map((r) => r.x + (r.w || NODE_W))) + 24, maxY = Math.max(...rects.map((r) => r.y + (r.h || NODE_H))) + 24;
+
+  const clone = $("#canvas").cloneNode(true);
+  clone.setAttribute("width", Math.round(maxX - minX));
+  clone.setAttribute("height", Math.round(maxY - minY));
+  clone.setAttribute("viewBox", `${minX} ${minY} ${maxX - minX} ${maxY - minY}`);
+  clone.querySelector("#grid-bg")?.remove();
+
+  const cs = getComputedStyle(document.documentElement);
+  const vars = ["--bg", "--surface", "--surface-2", "--surface-3", "--card", "--ink", "--ink-2", "--muted", "--muted-2", "--line", "--line-strong", "--accent", "--accent-soft", "--accent-border", "--canvas-bg", "--frame-bg", "--frame-border", "--edge", "--edge-label-bg", "--ok", "--warn"];
+  const varCss = ":root{" + vars.map((v) => `${v}:${cs.getPropertyValue(v).trim()};`).join("") + "}";
+  const styleEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
+  styleEl.textContent = varCss + ` text{font-family:${cs.getPropertyValue("--font-sans")};} `;
+  clone.insertBefore(styleEl, clone.firstChild);
+
+  const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  bg.setAttribute("x", minX); bg.setAttribute("y", minY);
+  bg.setAttribute("width", maxX - minX); bg.setAttribute("height", maxY - minY);
+  bg.setAttribute("fill", cs.getPropertyValue("--canvas-bg").trim());
+  clone.insertBefore(bg, clone.querySelector("#viewport"));
+
+  const data = new XMLSerializer().serializeToString(clone);
+  const blob = new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + data], { type: "image/svg+xml;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `ghoul-${state.mode}-topology.svg`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast("已导出当前拓扑为 SVG（可无损放入报告）", "ok");
+}
+
+/* ========================= Toast 与全局事件 ========================= */
+function toast(msg, type = "") {
+  const box = $("#toast-box");
+  const el = document.createElement("div");
+  el.className = "toast " + type;
+  el.innerHTML = `<span>${type === "ok" ? "✓" : "•"}</span><span>${esc(msg)}</span>`;
+  box.appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .25s"; setTimeout(() => el.remove(), 260); }, 3200);
+}
+
+$("#btn-theme").onclick = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  $("#theme-label").textContent = next === "dark" ? "浅色" : "深色";
+  renderScene(false);
+};
+
+$("#btn-pause").onclick = () => {
+  state.paused = !state.paused;
+  $("#btn-pause").textContent = state.paused ? "恢复任务" : "暂停任务";
+  $("#engine-text").textContent = state.paused ? "已暂停" : "探索中";
+  $("#engine-badge").className = "chip " + (state.paused ? "warn" : "blue");
+  toast(state.paused ? "任务已暂停（保留当前进度与 frontier）" : "任务已恢复探索", state.paused ? "warn" : "ok");
+};
+
+$("#btn-minimap").onclick = (e) => { e.stopPropagation(); state.minimapCollapsed = !state.minimapCollapsed; renderMinimap(window.__currentView); };
+$("#btn-expand-all-groups").onclick = () => { state.collapsedGroups.clear(); renderScene(false); fitView(true); toast("已展开全部分组", "ok"); };
+$("#minimap-svg").addEventListener("pointerdown", (e) => {
+  if (state.minimapCollapsed || !window.__mmTransform) return;
+  e.stopPropagation();
+  const svgRect = $("#minimap-svg").getBoundingClientRect();
+  const mx = (e.clientX - svgRect.left) * (182 / svgRect.width);
+  const my = (e.clientY - svgRect.top) * (102 / svgRect.height);
+  const { scale, ox, oy } = window.__mmTransform;
+  const wx = (mx - ox) / scale, wy = (my - oy) / scale;
+  const stageRect = $("#stage").getBoundingClientRect();
+  state.view.x = stageRect.width / 2 - wx * state.view.k;
+  state.view.y = stageRect.height / 2 - wy * state.view.k;
+  applyTransform(false);
+});
+
+$("#btn-shortcuts").onclick = openShortcutsModal;
+
+$("#btn-reset").onclick = () => {
+  state.groupByAsset = "domain"; state.groupByIntranet = "zone";
+  state.depthPreset = "sub"; state.nodeExpanded = {};
+  state.foldLimit = 4; state.extraFold = {};
+  state.nodeCollapsed.clear(); state.collapsedGroups.clear();
+  state.manualPos[state.mode] = {};
+  state.hideOutOfScope = true; state.onlyRisky = false; state.showResolves = false;
+  state.layers = { compromised: true, tunnel: true, reachable: true };
+  state.coverageEnabled = true; $("#banner-info").classList.remove("visible");
+  state.search = ""; state.selectedId = null; state.pathFocus = false; state.drawerOpen = false; state.direction = "LR";
+  storageSet("ghoul-proto-manual-pos", state.manualPos);
+  renderDrawer(); renderToolbar(); renderScene(true);
+  toast("已重置演示状态并重新适应画布", "ok");
+};
+
+document.querySelectorAll("[data-gtab]").forEach((b) => {
+  b.addEventListener("click", () => {
+    if (b.dataset.gtab !== "态势与资产") toast(`「${b.dataset.gtab}」为框架示意，本原型聚焦拓扑画布交互`);
+  });
+});
+document.querySelectorAll("[data-nav]").forEach((b) => {
+  b.addEventListener("click", () => {
+    if (b.dataset.nav === "内网作战") switchMode("intranet");
+    else if (b.dataset.nav === "任务") switchMode("asset");
+    else toast(`侧边栏已按方案分组收敛（共 ${document.querySelectorAll(".sidebar .nav-item").length} 项，系统类支持折叠）；「${b.dataset.nav}」不在本原型范围`);
+  });
+});
+
+document.addEventListener("keydown", (e) => {
+  const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+  if (e.key === "Escape") {
+    if (dialog.open) { dialog.close(); return; }
+    if (typing) { document.activeElement.blur(); if (state.search) { state.search = ""; renderToolbar(); renderScene(false); } return; }
+    if (state.pathFocus) { state.pathFocus = false; renderScene(true); return; }
+    clearSelection();
+    return;
+  }
+  if (typing || dialog.open) return;
+  if (e.key === "f" || e.key === "F") fitView(true);
+  if (e.key === "l" || e.key === "L") setDirection(state.direction === "LR" ? "TB" : "LR");
+});
+
+// Resize 时只更新小地图视口框，不重置用户视角
+new ResizeObserver(() => renderMinimapViewportOnly()).observe($("#stage"));
+setInterval(() => updateStatusBar(sceneCache || buildScene(), sceneCache?.renderNodes || [], sceneCache?.renderEdges || []), 5000);
+
+// 初始渲染
+$("#hint-pill").innerHTML = `<span><span class="kbd">单击</span>详情与关联证据</span><span><span class="kbd">双击</span>折叠/展开分支</span><span><span class="kbd">+N</span>就地展开</span>`;
+renderToolbar();
+renderScene(true);
+if (new URLSearchParams(location.search).get("mode") === "intranet") switchMode("intranet");
+</script>
+</body>
+</html>
