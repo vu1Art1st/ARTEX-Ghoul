@@ -1,0 +1,1978 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ghoul UI 优化方案 · 交互原型</title>
+<style>
+  :root {
+    --bg: #f4f6fa;
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --surface-3: #eef2f7;
+    --elevated: #ffffff;
+    --ink: #152033;
+    --ink-2: #334155;
+    --muted: #5b6b82;
+    --muted-2: #8592a6;
+    --line: #dfe5ee;
+    --line-strong: #cbd5e1;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --sidebar-bg: #f9fafc;
+    --ok: #047857;
+    --ok-soft: #ecfdf5;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --critical: #be123c;
+    --critical-solid: #be123c;
+    --critical-soft: #fff1f2;
+    --violet: #6d28d9;
+    --violet-soft: #f5f3ff;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.05);
+    --font-sans: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", "Microsoft YaHei", monospace;
+    --row-h: 44px;
+  }
+  [data-theme="dark"] {
+    --bg: #0b111c;
+    --surface: #121a28;
+    --surface-2: #172132;
+    --surface-3: #1d2a3f;
+    --elevated: #162030;
+    --ink: #e5edf8;
+    --ink-2: #c3cede;
+    --muted: #9aa8be;
+    --muted-2: #6f809a;
+    --line: #243147;
+    --line-strong: #33425c;
+    --accent: #60a5fa;
+    --accent-hover: #93c5fd;
+    --accent-soft: #16294a;
+    --accent-border: #2a4b82;
+    --sidebar-bg: #0e1623;
+    --ok: #34d399;
+    --ok-soft: #0e2e27;
+    --warn: #fbbf24;
+    --warn-soft: #34270c;
+    --danger: #f87171;
+    --danger-soft: #39191d;
+    --critical: #fb7185;
+    --critical-solid: #e11d48;
+    --critical-soft: #3b1726;
+    --violet: #a78bfa;
+    --violet-soft: #271d47;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.42);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font-family: var(--font-sans); font-size: 13px; -webkit-font-smoothing: antialiased; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .55; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  .ic { width: 15px; height: 15px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
+  .mono { font-family: var(--font-mono); }
+  .muted { color: var(--muted); }
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  /* 设计评审栏（不属于产品本身） */
+  .review-ribbon { height: 42px; flex-shrink: 0; background: #16224a; color: #e8eefc; display: flex; align-items: center; gap: 10px; padding: 0 14px; font-size: 12px; z-index: 50; border-bottom: 1px solid #283b75; }
+  .review-ribbon .rb-tag { background: #3b82f6; color: #fff; font-weight: 700; font-size: 11px; padding: 2px 7px; border-radius: 4px; letter-spacing: .3px; }
+  .review-ribbon .rb-title { font-weight: 600; margin-right: 8px; }
+  .rb-seg { display: inline-flex; background: #0f1838; padding: 2px; border-radius: 6px; border: 1px solid #2c3e78; }
+  .rb-seg button { border: 0; background: transparent; color: #a9b9e8; height: 25px; padding: 0 10px; border-radius: 4px; font-size: 12px; }
+  .rb-seg button.active { background: #3b82f6; color: #fff; font-weight: 600; }
+  .rb-btn { border: 1px solid #2f4280; background: #1e2f63; color: #e8eefc; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; }
+  .rb-btn:hover { background: #2a3f82; text-decoration: none; }
+  .rb-btn.active { background: #2563eb; border-color: #60a5fa; color: #fff; font-weight: 600; }
+  .rb-btn.warn { border-color: #b45309; color: #fde68a; }
+  .review-ribbon a { color: #bfdbfe; font-weight: 500; }
+
+  .shell { display: flex; flex: 1; min-height: 0; }
+
+  /* 侧边栏 */
+  .sidebar { width: 212px; flex-shrink: 0; background: var(--sidebar-bg); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 14px 14px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 8px; background: #1e3a8a; color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 15px; position: relative; overflow: hidden; }
+  .brand-name { font-weight: 700; font-size: 14.5px; }
+  .brand-sub { font-size: 11px; color: var(--muted); }
+  .nav-scroll { flex: 1; overflow-y: auto; padding: 6px 9px 14px; }
+  .nav-grp-btn { width: 100%; border: 0; background: transparent; color: var(--muted); display: flex; align-items: center; gap: 6px; padding: 9px 8px 5px; font-size: 11.5px; font-weight: 600; letter-spacing: .3px; text-align: left; border-radius: 5px; }
+  .nav-grp-btn:hover { color: var(--ink); background: var(--surface-3); }
+  .nav-grp-btn .grp-b { margin-left: auto; background: var(--warn-soft); color: var(--warn); border-radius: 8px; font-size: 10.5px; padding: 0 5px; min-width: 17px; text-align: center; }
+  .nav-grp-btn .chev { margin-left: 2px; transition: transform .15s; }
+  .nav-grp-btn.open .chev { transform: rotate(90deg); }
+  .nav-label { font-size: 11px; color: var(--muted); font-weight: 600; padding: 10px 9px 4px; }
+  .nav-item { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: transparent; color: var(--ink-2); padding: 0 10px; height: 34px; border-radius: 7px; font-size: 12.5px; text-align: left; margin-bottom: 1px; }
+  .nav-item:hover { background: var(--surface-3); color: var(--ink); }
+  .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .nav-item .n-badge { margin-left: auto; font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+  .nav-item .n-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .sidebar-foot { border-top: 1px solid var(--line); padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+  .avatar { width: 25px; height: 25px; border-radius: 50%; background: var(--surface-3); display: inline-grid; place-items: center; font-weight: 600; color: var(--ink-2); font-size: 11px; }
+  /* legacy 平铺侧栏 */
+  .sidebar.legacy { width: 176px; }
+  .sidebar.legacy .nav-item { height: 30px; font-size: 12px; padding: 0 8px; }
+  .sidebar.legacy .nav-label { padding-top: 8px; }
+
+  /* 工作区 */
+  .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .topbar { height: 46px; flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; padding: 0 18px; gap: 12px; }
+  .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .cmd-trigger { height: 30px; min-width: 230px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); border-radius: 7px; display: inline-flex; align-items: center; gap: 7px; padding: 0 9px; font-size: 12px; }
+  .cmd-trigger:hover { border-color: var(--line-strong); color: var(--ink-2); }
+  .kbd { font-family: var(--font-mono); font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2); margin-left: auto; }
+  .fresh-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); padding: 3px 8px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--line); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .dot.ok { background: #10b981; }
+  .dot.warn { background: #f59e0b; }
+  .dot.blue { background: #3b82f6; }
+  .dot.muted { background: #94a3b8; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 31px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; box-shadow: var(--shadow-sm); transition: background .12s, border-color .12s; position: relative; }
+  .btn:hover { background: var(--surface-2); border-color: var(--line-strong); color: var(--ink); }
+  .btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .btn.primary:hover { background: #1d4ed8; color: #fff; }
+  .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, var(--line)); }
+  .btn.danger-solid { background: #dc2626; border-color: #dc2626; color: #fff; }
+  .btn.danger-solid:hover { background: #b91c1c; color: #fff; }
+  .btn.ghost { border-color: transparent; background: transparent; box-shadow: none; }
+  .btn.ghost:hover { background: var(--surface-3); }
+  .btn.sm { height: 27px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+  .btn.icon { width: 30px; padding: 0; }
+  .btn.icon.sm { width: 27px; }
+  .notify-badge { position: absolute; top: -4px; right: -4px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: #f59e0b; color: #fff; font-size: 10.5px; font-weight: 700; display: grid; place-items: center; border: 2px solid var(--surface); }
+
+  .page-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 28px; position: relative; }
+  .page-inner { max-width: 1520px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .h1 { font-size: 19px; font-weight: 700; margin: 0; letter-spacing: -.3px; display: flex; align-items: center; gap: 8px; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+  /* 通用组件 */
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-sm); }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 15px; border-bottom: 1px solid var(--line); }
+  .card-title { font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 7px; }
+  .card-body { padding: 13px 15px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 21px; padding: 0 7px; border-radius: 5px; font-size: 11px; font-weight: 500; white-space: nowrap; background: var(--surface-3); color: var(--ink-2); }
+  .chip.ok { background: var(--ok-soft); color: var(--ok); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.danger { background: var(--danger-soft); color: var(--danger); }
+  .chip.critical { background: var(--critical-solid); color: #fff; font-weight: 600; }
+  .chip.blue { background: var(--accent-soft); color: var(--accent); }
+  .chip.violet { background: var(--violet-soft); color: var(--violet); }
+  .chip.outline { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .chip.lg { height: 24px; font-size: 11.5px; padding: 0 9px; }
+
+  .badge-tone { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 6px; font-size: 11px; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
+  .badge-tone.blue { background: rgba(59,130,246,.12); color: #2563eb; border-color: rgba(59,130,246,.18); }
+  .badge-tone.green { background: rgba(16,185,129,.12); color: #047857; border-color: rgba(16,185,129,.2); }
+  .badge-tone.amber { background: rgba(245,158,11,.13); color: #b45309; border-color: rgba(245,158,11,.22); }
+  .badge-tone.red { background: rgba(239,68,68,.12); color: #dc2626; border-color: rgba(239,68,68,.2); }
+  .badge-tone.slate { background: rgba(100,116,139,.12); color: #475569; border-color: rgba(100,116,139,.2); }
+  .badge-tone.violet { background: rgba(139,92,246,.13); color: #6d28d9; border-color: rgba(139,92,246,.2); }
+  .badge-tone.rose-solid { background: var(--critical-solid); color: #fff; font-weight: 600; border-color: transparent; }
+  .badge-tone.neutral { background: var(--surface-3); color: var(--muted); }
+  [data-theme="dark"] .badge-tone.blue { color: #60a5fa; }
+  [data-theme="dark"] .badge-tone.green { color: #34d399; }
+  [data-theme="dark"] .badge-tone.amber { color: #fbbf24; }
+  [data-theme="dark"] .badge-tone.red { color: #f87171; }
+  [data-theme="dark"] .badge-tone.slate { color: #cbd5e1; }
+  [data-theme="dark"] .badge-tone.violet { color: #c4b5fd; }
+
+  .alert { display: flex; align-items: center; gap: 10px; padding: 9px 13px; border-radius: 8px; font-size: 12.5px; border: 1px solid; }
+  .alert.warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 30%, transparent); color: var(--warn); }
+  .alert.info { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  .grid-main { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 12px; }
+  @media (max-width: 1220px) {
+    .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-main { grid-template-columns: 1fr; }
+    .grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+
+  .todo-card { padding: 13px 14px; display: flex; flex-direction: column; gap: 8px; cursor: pointer; transition: border-color .12s, box-shadow .12s; }
+  .todo-card:hover { border-color: var(--accent-border); box-shadow: var(--shadow-sm); }
+  .todo-top { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+  .todo-num { font-size: 26px; font-weight: 700; letter-spacing: -.5px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .todo-foot { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-top: auto; }
+
+  .stat-card { padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; text-align: left; transition: border-color .12s, box-shadow .12s; }
+  .stat-card:hover { border-color: var(--line-strong); }
+  .stat-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.14); background: var(--accent-soft); }
+  .stat-label { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
+  .stat-val { font-size: 23px; font-weight: 700; margin-top: 5px; font-variant-numeric: tabular-nums; }
+
+  /* Tabs */
+  .tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .tab-btn { height: 32px; padding: 0 12px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+  .tab-btn:hover { color: var(--ink); background: var(--surface-2); }
+  .tab-btn.active { background: var(--surface); color: var(--accent); border-color: var(--line); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .seg { display: inline-flex; background: var(--surface-3); padding: 2px; border-radius: 7px; border: 1px solid var(--line); gap: 1px; }
+  .seg button { height: 26px; padding: 0 9px; border: 0; background: transparent; color: var(--muted); font-size: 11.5px; border-radius: 5px; font-weight: 500; }
+  .seg button.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); font-weight: 600; }
+  .seg button.active.blue { color: var(--accent); }
+
+  /* 表单 */
+  .input, .select, .textarea { border: 1px solid var(--line); background: var(--surface); border-radius: 7px; font-size: 12px; color: var(--ink); }
+  .input { height: 31px; padding: 0 10px; }
+  .select { height: 31px; padding: 0 24px 0 8px; cursor: pointer; }
+  .select option { background: var(--surface); color: var(--ink); }
+  .textarea { padding: 8px 10px; min-height: 70px; resize: vertical; width: 100%; }
+  .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); outline: 2px solid rgba(37,99,235,.18); }
+  .input.err { border-color: var(--danger); }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 11px; }
+  .field label { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+  .field-err { font-size: 11.5px; color: var(--danger); display: none; }
+  .filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+
+  /* 表格 */
+  .tbl-wrap { overflow-x: auto; position: relative; width: 100%; }
+  table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.tbl th { text-align: left; font-weight: 600; font-size: 11.5px; color: var(--muted); background: var(--surface-2); padding: 0 11px; height: 37px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.tbl td { padding: 0 11px; height: var(--row-h); border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+  table.tbl tbody tr:hover td { background: color-mix(in srgb, var(--surface-2) 65%, transparent); }
+  table.tbl tr.sticky-col td:last-child, table.tbl tr th:last-child { position: sticky; right: 0; background: var(--surface); box-shadow: -1px 0 0 var(--line), -6px 0 8px -6px rgba(15,23,42,.08); }
+  table.tbl thead th:last-child { background: var(--surface-2); }
+  table.tbl tr:hover td:last-child { background: var(--surface-2); }
+  table.tbl td.wrap-cell { white-space: normal; min-width: 180px; max-width: 260px; line-height: 1.45; }
+  .link-btn { border: 0; background: none; color: var(--ink); font-weight: 600; padding: 0; font-size: 12.5px; text-align: left; }
+  .link-btn:hover { color: var(--accent); }
+  .progress-mini { display: flex; align-items: center; gap: 7px; min-width: 96px; }
+  .p-track { height: 5px; flex: 1; min-width: 40px; background: var(--surface-3); border-radius: 4px; overflow: hidden; }
+  .p-bar { height: 100%; background: #3b82f6; border-radius: 4px; }
+  .density-compact { --row-h: 35px; }
+  .density-compact table.tbl td { font-size: 12px; }
+
+  /* 任务详情 */
+  .td-header { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; position: relative; z-index: 12; }
+  .td-top { display: flex; align-items: center; gap: 9px; padding: 11px 14px; flex-wrap: wrap; }
+  .td-group-bar { display: flex; align-items: center; gap: 3px; padding: 0 12px; border-top: 1px solid var(--line); overflow-x: auto; }
+  .td-group-btn { height: 39px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .td-group-btn.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .td-sub-bar { padding: 9px 0 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .params-pop { position: absolute; right: 108px; top: 50px; width: 390px; max-width: calc(100vw - 60px); background: var(--elevated); border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow-md); z-index: 60; overflow: hidden; }
+  .params-sec { padding: 11px 14px; border-bottom: 1px solid var(--line); }
+  .params-sec:last-child { border-bottom: 0; }
+
+  .msg-user { align-self: flex-end; max-width: 78%; background: var(--accent-soft); border: 1px solid var(--accent-border); border-radius: 10px; padding: 9px 12px; font-size: 12.5px; line-height: 1.55; }
+  .msg-agent { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
+  .tool-card { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); }
+  .tool-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12px; cursor: pointer; }
+  .tool-head:hover { background: var(--surface-3); }
+  pre.code { margin: 0; padding: 9px 11px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55; background: var(--surface-3); color: var(--ink-2); overflow-x: auto; white-space: pre-wrap; word-break: break-all; border-top: 1px solid var(--line); }
+  .approval-inline { border: 1px solid color-mix(in srgb, #f59e0b 40%, var(--line)); background: var(--warn-soft); border-radius: 9px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .approval-inline.done { border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); background: var(--ok-soft); }
+
+  /* 折叠/弹层 */
+  .dropdown-pop { position: absolute; top: calc(100% + 5px); left: 0; background: var(--elevated); border: 1px solid var(--line-strong); border-radius: 9px; box-shadow: var(--shadow-md); padding: 7px; z-index: 40; min-width: 170px; }
+  .dropdown-item { display: flex; align-items: center; gap: 7px; padding: 6px 7px; font-size: 12px; border-radius: 5px; cursor: pointer; }
+  .dropdown-item:hover { background: var(--surface-2); }
+
+  .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 34px 16px; text-align: center; color: var(--muted); }
+  .empty-state .t { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+
+  /* 标注徽标与说明卡 */
+  .ann-badge { display: inline-flex; align-items: center; justify-content: center; height: 19px; min-width: 40px; padding: 0 5px; border-radius: 5px; background: #7c3aed; color: #fff; font-size: 10.5px; font-weight: 700; border: 1.5px solid rgba(255,255,255,.85); box-shadow: 0 1px 5px rgba(124,58,237,.35); vertical-align: middle; cursor: pointer; animation: pulseAnn 2.2s infinite; letter-spacing: .2px; }
+  @keyframes pulseAnn { 0%,100% { box-shadow: 0 0 0 0 rgba(124,58,237,.28); } 50% { box-shadow: 0 0 0 4px rgba(124,58,237,0); } }
+  .ann-popover { position: fixed; top: 54px; right: 18px; width: 366px; max-width: calc(100vw - 36px); background: var(--elevated); border: 1px solid #8b5cf6; border-radius: 12px; box-shadow: var(--shadow-md); z-index: 90; overflow: hidden; }
+  .ann-popover[hidden] { display: none; }
+  .ann-head { padding: 11px 14px; background: color-mix(in srgb, #7c3aed 12%, var(--surface)); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }
+  .ann-body { padding: 12px 14px; font-size: 12px; line-height: 1.65; display: flex; flex-direction: column; gap: 9px; }
+  .ann-k { font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 2px; }
+
+  /* 对话框 */
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); padding: 0; width: min(640px, calc(100vw - 36px)); max-height: calc(100vh - 80px); overflow-y: auto; box-shadow: var(--shadow-md); }
+  dialog.wide { width: min(780px, calc(100vw - 36px)); }
+  dialog::backdrop { background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px); }
+  .dlg-head { padding: 14px 18px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .dlg-title { font-size: 15px; font-weight: 650; margin: 0; }
+  .dlg-body { padding: 14px 18px; font-size: 12.5px; line-height: 1.55; }
+  .dlg-foot { padding: 11px 18px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+
+  /* Toast */
+  .toast-box { position: fixed; bottom: 18px; right: 18px; z-index: 200; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  .toast { background: var(--elevated); border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); color: var(--ink); border-radius: 8px; padding: 9px 13px; font-size: 12px; box-shadow: var(--shadow-md); max-width: 380px; animation: slideIn .18s ease-out; pointer-events: auto; display: flex; align-items: center; gap: 8px; }
+  .toast.ok { border-left-color: var(--ok); }
+  .toast.warn { border-left-color: var(--warn); }
+  @keyframes slideIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* 旧版复刻专用样式（刻意保留对比问题） */
+  .legacy-wrap .legacy-tiny { font-size: 10px; color: var(--muted); }
+  .legacy-wrap .low-contrast { color: #fbbf24; }
+  .legacy-wrap .old-scroll { overflow-x: auto; border: 1px dashed #f59e0b; }
+  .legacy-wrap .old-tabs { display: inline-flex; min-width: max-content; background: var(--surface-3); border-radius: 8px; padding: 3px; gap: 2px; }
+  .legacy-wrap .old-tabs span { font-size: 11.5px; padding: 5px 9px; border-radius: 5px; color: var(--muted); white-space: nowrap; }
+  .legacy-wrap .old-tabs span.active { background: var(--surface); color: var(--ink); font-weight: 600; }
+  .legacy-wrap .old-kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .cmd-item { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 7px; cursor: pointer; font-size: 12.5px; }
+  .cmd-item:hover, .cmd-item.sel { background: var(--accent-soft); color: var(--accent); }
+</style>
+</head>
+<body>
+<div style="height:100vh;display:flex;flex-direction:column;" id="app-shell">
+  <div class="review-ribbon">
+    <span class="rb-tag">设计评审</span>
+    <span class="rb-title">Ghoul UI 优化交互原型</span>
+    <div class="rb-seg">
+      <button id="rb-opt" class="active" onclick="setReviewMode('optimized')">优化后方案</button>
+      <button id="rb-legacy" onclick="setReviewMode('legacy')">现状复刻对比</button>
+    </div>
+    <button class="rb-btn" id="rb-ann" onclick="toggleAnnotations()">标注 UI-01～12</button>
+    <button class="rb-btn" id="rb-offline" onclick="toggleOfflineSim()" title="验证 UI-03：轮询失败时是否仍假装实时">模拟轮询断连</button>
+    <button class="rb-btn" onclick="openRoadmapModal()">P0–P2 路线图</button>
+    <span style="color:#93c5fd;font-size:11.5px;margin-left:4px;" id="rb-hint">点击页面紫色 UI-xx 标注查看改动依据</span>
+    <span style="flex:1;"></span>
+    <a class="rb-btn" href="topology-canvas-prototype.html" target="_blank" rel="noopener">独立拓扑原型 ↗</a>
+  </div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <div class="workspace" id="workspace">
+      <header class="topbar" id="topbar"></header>
+      <div id="offline-slot"></div>
+      <main class="page-scroll" id="page-scroll"><div class="page-inner" id="page-root"></div></main>
+    </div>
+  </div>
+</div>
+
+<div class="ann-popover" id="ann-popover" hidden></div>
+<dialog id="modal"></dialog>
+<div class="toast-box" id="toast-box"></div>
+
+<script>
+/* ==================== 基础工具 ==================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const ICONS = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  radar: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/>',
+  bug: '<rect x="8" y="6" width="8" height="14" rx="4"/><path d="M9 6V4M15 6V4M3 12h5M16 12h5M4 6l4 3M20 6l-4 3M4 18l4-3M20 18l-4-3"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  layers: '<path d="m12 2 9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 17l9 5 9-5"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  net: '<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="m10.5 7-4 9.5M13.5 7l4 9.5M7.5 19h9"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 21h4"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  play: '<path d="m6 4 14 8-14 8z"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert: '<path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+  terminal: '<path d="m4 17 6-6-6-6M12 19h8"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  arrowLeft: '<path d="M19 12H5M12 19l-7-7 7-7"/>',
+  ext: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  refresh: '<path d="M21 12a9 9 0 0 0-15.5-6.4L3 8M3 3v5h5M3 12a9 9 0 0 0 15.5 6.4L21 16M21 21v-5h-5"/>',
+  columns: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>'
+};
+const icon = (n, s = 15) => `<svg class="ic" style="width:${s}px;height:${s}px;" viewBox="0 0 24 24">${ICONS[n] || ICONS.grid}</svg>`;
+
+/* ==================== 标注内容（与方案文档 UI-01～12 一致） ==================== */
+const ANN = {
+  "UI-01": { p: "P0", dim: "信息架构 / 页面布局", title: "侧边栏分组收敛与命名一致", problem: "现状 16+14=30 个入口全部平铺在「功能 / 系统」下；侧栏叫「仪表盘」页面 H1 叫「总览」，侧栏叫「内网」页面 H1 叫「内网作战」；Logo 跳任务列表而非总览；顶栏搜索写英文 Search。", solution: "收敛为 4 个语义分组（系统管理默认折叠并外显待审批角标）；统一叫「总览」「内网作战」；Logo 回总览；中文搜索入口支持 Ctrl K 命令面板。", code: "web/src/navigation/sidebar/sidebar-items.ts · app-sidebar.tsx:45" },
+  "UI-02": { p: "P0", dim: "视觉层级 / 指标口径", title: "首屏从 Token 报表改为待办与风险带", problem: "旧版首屏第二行把最大的卡片给 LLM Token 消耗，待审批埋在最底行；「流量交互」卡片把只取 50 条的数组长度当总量展示；「旧版/新版」开关 9px  jargon 外露。", solution: "首屏第一行改为：待审批、运行中任务、严重/高危待处理漏洞、异常与额度提醒。Token 用量降为下方紧凑次要面板；指标标明口径；KPI 卡点击直达对应过滤列表。", code: "web/src/app/(main)/dashboard/page.tsx:226,558,589-845" },
+  "UI-03": { p: "P1", dim: "交互反馈 / 系统状态", title: "轮询失败不再假装「实时刷新」", problem: "仪表盘多处 catch 静默吞错并保留旧数据，顶部仍展示实时状态。点顶部「模拟轮询断连」可在新旧模式下对比这一点。", solution: "所有实时数据带更新时间与连接状态；断连时出现非阻断警告条说明“当前为 X 分钟前快照”并提供一键重试；绝不弹全屏遮罩阻断正在查看的内容。", code: "dashboard/page.tsx 轮询 catch 分支" },
+  "UI-04": { p: "P1", dim: "交互反馈 / 单一状态源", title: "审批状态全局联动", problem: "侧栏审批角标在截图中漂浮在边缘、数字不清；处理审批只能进专门页签，跨卡片与任务页签计数各自拉取。", solution: "侧栏分组角标、顶栏铃铛、仪表盘待办卡、任务详情「范围与审批」共用同一审批数据源；批准或拒绝后全部同步扣减并 Toast 确认。", code: "nav-main.tsx InterceptPendingBadge · task detail interceptPendingCount" },
+  "UI-05": { p: "P0", dim: "页面布局 / 认知负载", title: "任务详情 14 页签收敛为 5 组 + 二级子页签", problem: "14–15 个横向页签依赖 overflow-x-auto，窄屏直接藏起后半截；顶栏同时摆模型链、并发、Engagement、状态、收官徽标、归档、暂停共 7 个控件。", solution: "一级页签 5 组，组内二级子页签；顶栏只留状态与主操作，模型链/Worker/Engagement 收进一个「运行参数」Popover；归档禁用原因可见。", code: "tasks/detail/page.tsx:64-82, 455-524" },
+  "UI-06": { p: "P1", dim: "交互反馈 / 会话效率", title: "工具折叠卡 + 会话内就地审批 + 人工干预反馈", problem: "执行会话里工具输入输出平铺冗长，审批必须切去别的页签处理，人工发指令缺少即时确认。", solution: "工具调用默认展示命令摘要与耗时，点击展开 stdout；审批请求内嵌在会话流中原地处理（批准/拒绝后卡片变状态）；底部指令发送显示发送中与 Agent 回执。", code: "tasks/detail/_tabs/sessions-tab.tsx · transcript.tsx" },
+  "UI-07": { p: "P1", dim: "风格一致性 / 状态色板", title: "统计卡、筛选器与 StatusBadge 同源", problem: "发现页统计卡有「严重」，筛选按钮却只有「全部/高危/中危/低危」（见现有截图）；页面手写色值与 status.ts 不统一。", solution: "6 张统计卡（含待处理、严重）本身即可点击筛选并与下方严重度筛选组同步；严重度颜色严格引用统一 token（严重实心玫红、高危红、中危深琥珀、低危石板灰）。", code: "lib/status.ts · findings/page.tsx" },
+  "UI-08": { p: "P1", dim: "交互反馈 / 防误操作", title: "安全清理与范围导出 + 行内快速编辑", problem: "批量清理若默认“全部”极易误删证据；处置状态修改需要多层跳转。", solution: "清理弹窗默认范围只选“已勾选”或“当前筛选”，显式勾选确认后才启用危险按钮；导出写明范围与数量；行展开直接修改等级/状态并即时重算统计。", code: "findings/page.tsx openCleanup / exportScope" },
+  "UI-09": { p: "P1", dim: "信息密度 / 表格可读性", title: "列显隐、吸右操作列与有引导的空态", problem: "任务表 10+ 列互相挤压，日期截断成「07-…」，数值列宽 w-4 三位数溢出；筛选无结果只显示空白。", solution: "次要列可开关（点「列显示」试试）、操作列吸右带分隔阴影、日期完整显示；顶栏可切「紧凑/舒适」行密度；空态给「清除全部筛选」主按钮；资产数值列设 min-width。", code: "tasks/page.tsx · dashboard/page.tsx:1058" },
+  "UI-10": { p: "P1", dim: "可读性 / 字体与对比度", title: "淘汰 9–10px 微型字，中文不套等宽字体", problem: "仅 dashboard/page.tsx 就有 59 处 8–10px 字号；白底 amber-400 对比度不足；中文标题套 font-mono 回退生硬；暗色画布硬编码浅色。", solution: "正文 13px、辅助信息 12px（最低 11px）；字体栈显式带中文回退，mono 只用于域名/IP/端口/命令；浅底状态字用 600–700 色阶；主题 token 支持深色模式。", code: "dashboard/page.tsx · globals.css · coverage-graph-tab.tsx" },
+  "UI-11": { p: "P1", dim: "风格一致性 / 可发现性", title: "一套标准控制台皮肤 + Ctrl K 命令面板", problem: "模板遗留粗野主义/像素字体等十余种字体与多套跳脱皮肤；图标按钮只有 title 无键盘焦点说明；搜索功能藏得深。", solution: "产品外观收敛为浅色/深色 + 统一组件语言；所有操作可用可见按钮与快捷键双路径完成；Ctrl K 搜索页面与常用动作（试试按 Ctrl K）。", code: "preferences-config.ts · globals.css:177-230" },
+  "UI-12": { p: "P1", dim: "跨模块布局与联动", title: "图谱内嵌工作台 + 显式可清除过滤 Chip", problem: "旧内网力导图单击节点直接切到下方会话 Tab，用户画布消失不知去向；过滤条件藏在子组件里。", solution: "上半屏嵌入拓扑工作台（左侧非遮挡导航），点节点先开详情抽屉，抽屉里点「过滤下方会话」才联动下方台账；台账上方常驻可一键清除的主机过滤 Chip。", code: "intranet/page.tsx · topology-graph.tsx:250-253" }
+};
+
+/* ==================== 演示数据与全局状态 ==================== */
+const state = {
+  reviewMode: "optimized",
+  showAnnotations: false,
+  offlineSim: false,
+  theme: "light",
+  density: "comfortable",
+  page: "dashboard",
+  collapsedGroups: { assets: false, system: true },
+  approvals: [
+    { id: "ap1", taskId: "t1", task: "Acme 官网与后台外部渗透", title: "漏洞扫描器批量探测", tool: "nuclei", cmd: "nuclei -u https://api.acme.com -severity medium,high,critical", target: "https://api.acme.com", risk: "主动扫描 · 预计 180 req/s，可能触发目标 WAF 封禁源 IP", level: "confirm", time: "2 分钟前", wait: "4m 12s", status: "pending" },
+    { id: "ap2", taskId: "t2", task: "Acme 内网横向与域评估", title: "内网 SMB 凭据喷洒测试", tool: "Bash", cmd: "crackmapexec smb 10.10.20.0/24 -u opsadmin -p '***'", target: "10.10.20.0/24 (256 主机)", risk: "高危认证尝试 · 可能触发域账户锁定策略", level: "danger", time: "4 分钟前", wait: "3m 40s", status: "pending" },
+    { id: "ap3", taskId: "t1", task: "Acme 官网与后台外部渗透", title: "边界端口高速扫描", tool: "Bash", cmd: "masscan -p1-1000 203.0.113.16/28 --rate 2000", target: "203.0.113.16/28", risk: "高速 SYN 扫描 · 已核对目标属于 task_scope 白名单", level: "confirm", time: "6 分钟前", wait: "1m 55s", status: "pending" }
+  ],
+  tasks: [
+    { id: "t1", name: "Acme 官网与后台外部渗透", desc: "主站与 API 鉴权面深度评估", target: "*.acme.com", cat: "外网渗透", status: "running", paused: false, met: 2, total: 5, findings: { c: 1, h: 2, m: 2, l: 1 }, workers: "3/3", token: "1.84M", updated: "01-02 00:36", archived: false },
+    { id: "t2", name: "Acme 内网横向与域评估", desc: "立足点稳固与办公网/生产网路径", target: "10.10.0.0/16", cat: "内网渗透", status: "running", paused: false, met: 3, total: 8, findings: { c: 3, h: 2, m: 0, l: 0 }, workers: "4/4", token: "3.12M", updated: "01-02 00:35", archived: false },
+    { id: "t3", name: "CDN 与静态资源供应链核查", desc: "第三方组件与对象存储权限审计", target: "*.acme-cdn.net", cat: "外网渗透", status: "paused", paused: true, met: 1, total: 4, findings: { c: 0, h: 0, m: 1, l: 1 }, workers: "0/2", token: "420K", updated: "01-02 00:18", archived: false },
+    { id: "t4", name: "VPN 边界入口基线验证", desc: "SSL VPN 指纹与已知漏洞复核", target: "203.0.113.1", cat: "外网渗透", status: "running", paused: false, met: 1, total: 3, findings: { c: 0, h: 1, m: 0, l: 0 }, workers: "2/2", token: "680K", updated: "01-02 00:34", archived: false },
+    { id: "t5", name: "Partner API 灰度接口测试", desc: "模型配置链额度耗尽，等待切换 LLM 配置", target: "partner.acme.com", cat: "外网渗透", status: "failed", paused: false, met: 1, total: 4, findings: { c: 0, h: 1, m: 1, l: 0 }, workers: "0/2", token: "1.05M", updated: "01-01 23:48", archived: false, alert: "配置链额度耗尽" },
+    { id: "t6", name: "商城小程序资产测绘", desc: "子域与小程序包接口提取", target: "shop.acme.com", cat: "资产测绘", status: "done", paused: false, met: 4, total: 4, findings: { c: 0, h: 0, m: 1, l: 2 }, workers: "0/2", token: "2.20M", updated: "01-01 22:10", archived: false },
+    { id: "t7", name: "旧版 VPN 门户复核（12 月）", desc: "历史归档任务", target: "old-vpn.acme.com", cat: "外网渗透", status: "done", paused: false, met: 3, total: 3, findings: { c: 0, h: 1, m: 0, l: 0 }, workers: "0/0", token: "900K", updated: "2026-12-28", archived: true, size: "184 MB", archiveState: "已归档 · 可还原" },
+    { id: "t8", name: "办公网弱口令抽查（Q4）", desc: "历史归档任务", target: "10.10.20.0/24", cat: "内网渗透", status: "done", paused: false, met: 2, total: 2, findings: { c: 0, h: 2, m: 0, l: 0 }, workers: "0/0", token: "640K", updated: "2026-12-21", archived: true, size: "92 MB", archiveState: "已归档 · 可还原" }
+  ],
+  taskFilter: { tab: "current", q: "", status: "all", cat: "all" },
+  taskCols: { progress: true, findings: true, workers: true, token: false },
+  activeTaskId: "t1",
+  tdGroup: "exec",
+  tdSub: "sessions",
+  paramsOpen: false,
+  openTools: { tool2: true },
+  sentMessages: [],
+  sending: false,
+  findings: [
+    { id: 201, title: "后台默认口令 admin/admin123", severity: "critical", status: "pending", asset: "admin.acme.com/login", ip: "203.0.113.22", task: "Acme 官网与后台外部渗透", taskId: "t1", time: "12 分钟前", evidence: "POST /login 返回 302 并下发管理员会话 Cookie，随后 GET /dashboard 返回 200（包含全部管理菜单）。", http: "POST /login HTTP/1.1\nHost: admin.acme.com\nContent-Type: application/x-www-form-urlencoded\n\nusername=admin&password=admin123\n\nHTTP/1.1 302 Found\nSet-Cookie: admin_session=eyJ1...; HttpOnly" },
+    { id: 202, title: "MSSQL xp_cmdshell 命令执行（立足点）", severity: "critical", status: "confirmed", asset: "db-core-01:1433", ip: "10.10.99.23", task: "Acme 内网横向与域评估", taskId: "t2", time: "26 分钟前", evidence: "低权限报表账号启用 xp_cmdshell 后以 nt authority\\system 回显，证据包 E-202 已绑定流量与终端输出。", http: "sqlcmd -S 10.10.99.23,1433 -U report_ro -Q \"EXEC xp_cmdshell 'whoami'\"\nnt authority\\system" },
+    { id: 203, title: "Kubelet API 未授权访问与集群凭据读取", severity: "critical", status: "in_progress", asset: "k8s-master:10250", ip: "10.10.99.8", task: "Acme 内网横向与域评估", taskId: "t2", time: "31 分钟前", evidence: "匿名请求 /pods 成功返回 42 个 Pod 描述，可通过 /exec 读取挂载的 ServiceAccount Token。", http: "GET /pods HTTP/1.1\nHost: 10.10.99.8:10250\n\nHTTP/1.1 200 OK" },
+    { id: 204, title: "域内弱口令凭据复用（Kerberos）", severity: "critical", status: "pending", asset: "jump-01:445", ip: "10.10.20.5", task: "Acme 内网横向与域评估", taskId: "t2", time: "40 分钟前", evidence: "运维账号在 6 台主机使用相同本地管理员密码，已抽样 2 台复核成立（未扩大喷洒范围）。", http: "SMB Session Setup successful\nAccount: CORP\\opsadmin (Admin)" },
+    { id: 205, title: "API 越权读取订单（IDOR）", severity: "high", status: "pending", asset: "api.acme.com/api/v1/orders", ip: "203.0.113.21", task: "Acme 官网与后台外部渗透", taskId: "t1", time: "18 分钟前", evidence: "用户 A 的 JWT 访问用户 B 的订单 id=1002 返回 200 及收货手机号，缺少属主校验。", http: "GET /api/v1/orders?id=1002 HTTP/1.1\nHost: api.acme.com\nAuthorization: Bearer <user_a>\n\nHTTP/1.1 200 OK" },
+    { id: 206, title: "Weak JWT 弱密钥可伪造管理员令牌", severity: "high", status: "confirmed", asset: "api.acme.com", ip: "203.0.113.21", task: "Acme 官网与后台外部渗透", taskId: "t1", time: "33 分钟前", evidence: "HS256 密钥为 6 位弱口令，伪造 role=admin 后调用 /api/v1/users 成功。", http: "GET /api/v1/users HTTP/1.1\nHost: api.acme.com\nAuthorization: Bearer <forged_admin>" },
+    { id: 207, title: "VPN 门户存在已知高危组件版本指纹", severity: "high", status: "pending", asset: "203.0.113.1:443", ip: "203.0.113.1", task: "VPN 边界入口基线验证", taskId: "t4", time: "22 分钟前", evidence: "静态资源哈希与版本响应头匹配受影响版本区间，利用链尚待反证核验。", http: "HTTP/1.1 200 OK\nServer: VPN-Portal/9.1.2" },
+    { id: 208, title: "运维账号密码在跳板机明文保存", severity: "high", status: "pending", asset: "web-01 config", ip: "203.0.113.10", task: "Acme 内网横向与域评估", taskId: "t2", time: "48 分钟前", evidence: "部署脚本配置文件中发现明文运维凭据并已完成最小范围验证。", http: "cat /opt/app/deploy.env\nOPS_SSH_PASS=Ops#2026" },
+    { id: 209, title: "Spring Actuator 环境端点未授权暴露", severity: "medium", status: "pending", asset: "api.acme.com:8080", ip: "203.0.113.21", task: "Acme 官网与后台外部渗透", taskId: "t1", time: "36 分钟前", evidence: "/actuator/env 返回数据库连接串模板与部分脱敏配置键。", http: "GET /actuator/env HTTP/1.1\nHost: api.acme.com:8080" },
+    { id: 210, title: "搜索框反射型 XSS", severity: "medium", status: "resolved", asset: "www.acme.com/search", ip: "203.0.113.10", task: "Acme 官网与后台外部渗透", taskId: "t1", time: "1 小时前", evidence: "q 参数未转义回显，复测已修复。", http: "GET /search?q=%3Cb%3Ex%3C/b%3E HTTP/1.1" },
+    { id: 211, title: "对象存储 Bucket 目录可列举", severity: "medium", status: "pending", asset: "static.acme-cdn.net", ip: "198.51.100.40", task: "CDN 与静态资源供应链核查", taskId: "t3", time: "2 小时前", evidence: "匿名 ListObjectsV2 返回文件列表，未发现敏感文件但暴露目录结构。", http: "GET /?list-type=2 HTTP/1.1\nHost: static.acme-cdn.net" },
+    { id: 212, title: "邮件服务 SSL 证书主机名不匹配", severity: "low", status: "false_positive", asset: "mail.acme.com:443", ip: "198.51.100.25", task: "商城小程序资产测绘", taskId: "t6", time: "3 小时前", evidence: "证书为 CDN 泛域名证书，经复核为预期配置，已标误报。", http: "Subject CN: *.cdn-provider.net" }
+  ],
+  fFilter: { q: "", sev: "all", status: "all", view: "flat", assetNode: "all", groupCollapsed: {} },
+  selectedF: new Set(),
+  expandedF: null,
+  assetRows: [
+    { id: 1, type: "subdomain", label: "api.acme.com", ip: "203.0.113.21", root: "acme.com", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "API 网关" }, { port: 8080, svc: "http", title: "Spring" }, { port: 8443, svc: "https", title: "管理口" }], tested: true, vulns: 3, task: "Acme 外部渗透" },
+    { id: 2, type: "subdomain", label: "admin.acme.com", ip: "203.0.113.22", root: "acme.com", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "后台登录" }], tested: true, vulns: 1, task: "Acme 外部渗透" },
+    { id: 3, type: "subdomain", label: "www.acme.com", ip: "203.0.113.10", root: "acme.com", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "Acme 首页" }, { port: 80, svc: "http", title: "跳转" }], tested: true, vulns: 1, task: "Acme 外部渗透" },
+    { id: 4, type: "subdomain", label: "shop.acme.com", ip: "198.51.100.20", root: "acme.com", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "商城" }, { port: 8443, svc: "https", title: "管理端" }, { port: 22, svc: "ssh", title: "" }], tested: true, vulns: 1, task: "Acme 外部渗透" },
+    { id: 5, type: "subdomain", label: "vpn.acme.com", ip: "203.0.113.30", root: "acme.com", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "VPN Portal" }], tested: false, vulns: 0, task: "Acme 外部渗透" },
+    { id: 6, type: "ip", label: "203.0.113.40", ip: "203.0.113.40", root: "acme.com", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "直连服务" }], tested: true, vulns: 0, task: "Acme 外部渗透" },
+    { id: 7, type: "subdomain", label: "static.acme-cdn.net", ip: "198.51.100.40", root: "acme-cdn.net", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "CDN" }], tested: true, vulns: 1, task: "CDN 核查" },
+    { id: 8, type: "subdomain", label: "img.acme-cdn.net", ip: "198.51.100.41", root: "acme-cdn.net", org: "Acme Corp", services: [{ port: 443, svc: "https", title: "Img CDN" }], tested: false, vulns: 0, task: "CDN 核查" },
+    { id: 9, type: "ip", label: "10.10.99.23", ip: "10.10.99.23", root: "10.10.99.0/24", org: "Acme 内网", services: [{ port: 1433, svc: "mssql", title: "" }, { port: 445, svc: "smb", title: "" }], tested: true, vulns: 1, task: "内网横向" }
+  ],
+  assetTreeSel: "all",
+  assetQ: "",
+  assetExpanded: new Set(),
+  intraTab: "sessions",
+  intraTaskFilter: "all",
+  intraHostFilter: null,
+  activityFilter: "all",
+  tokenRange: "today",
+  newTaskDraft: {}
+};
+
+const SEV_META = {
+  critical: { label: "严重", cls: "rose-solid" },
+  high: { label: "高危", cls: "red" },
+  medium: { label: "中危", cls: "amber" },
+  low: { label: "低危", cls: "slate" }
+};
+const STATUS_META = {
+  pending: { label: "待处理", cls: "amber" },
+  in_progress: { label: "处理中", cls: "blue" },
+  confirmed: { label: "已确认", cls: "red" },
+  resolved: { label: "已处理", cls: "green" },
+  false_positive: { label: "误报", cls: "slate" }
+};
+const TASK_STATUS = {
+  running: { label: "运行中", cls: "blue" },
+  paused: { label: "已暂停", cls: "amber" },
+  done: { label: "已完成", cls: "green" },
+  failed: { label: "失败", cls: "red" },
+  queued: { label: "排队中", cls: "amber" },
+  created: { label: "已创建", cls: "slate" }
+};
+
+const pendingApprovals = () => state.approvals.filter((a) => a.status === "pending");
+const sevBadge = (sev) => `<span class="badge-tone ${SEV_META[sev]?.cls || "slate"}">${SEV_META[sev]?.label || sev}</span>`;
+const statusBadge = (st) => `<span class="badge-tone ${STATUS_META[st]?.cls || "slate"}">${STATUS_META[st]?.label || st}</span>`;
+const taskStatusBadge = (t) => `<span class="badge-tone ${TASK_STATUS[t.status]?.cls || "slate"}"><span class="dot ${t.status === "running" ? "blue" : t.status === "paused" || t.status === "queued" ? "warn" : t.status === "done" ? "ok" : t.status === "failed" ? "danger" : "muted"}" style="width:6px;height:6px;"></span>${TASK_STATUS[t.status]?.label || t.status}</span>`;
+
+function ann(id) {
+  return state.showAnnotations ? `<button class="ann-badge" data-ann="${id}" title="点击查看 ${id} 优化说明">${id}</button>` : "";
+}
+
+/* ==================== 侧边栏与顶栏 ==================== */
+function navActiveId() {
+  if (state.page === "task-detail") return "tasks";
+  return state.page;
+}
+
+function renderSidebar() {
+  const el = $("#sidebar");
+  if (state.reviewMode === "legacy") {
+    el.className = "sidebar legacy";
+    const active = navActiveId();
+    const mapF = [["dashboard","仪表盘"],["chat","对话"],["tasks","任务"],["findings","发现"],["cases","漏洞归并"],["traffic","流量"],["repeater","请求重发"],["commands","工具执行"],["c2","C2 会话"],["llmr","LLM 录制"],["assets","资产"],["sync","资产同步"],["workspace","工作空间"],["intranet","内网"],["shared","共享空间"],["pocs","PoC 与赛题"]];
+    const mapS = [["llm","LLM"],["agents","Agent"],["mcp","MCP"],["skills","Skill"],["vulnintel","漏洞情报"],["tools","工具"],["hostenv","宿主环境"],["notify","通知推送"],["intercept","拦截规则"],["assetint","资产拦截"],["approvals","审批记录"],["resources","资源复核"],["logs","日志"],["settings","系统配置"]];
+    const item = ([id, label]) => `<button class="nav-item ${active === id ? "active" : ""}" onclick="legacyNav('${id}')">${esc(label)}${id === "approvals" ? `<span class="n-badge">${pendingApprovals().length}</span>` : ""}</button>`;
+    el.innerHTML = `<div class="brand" onclick="goPage('dashboard')"><div class="brand-mark">G</div><div class="brand-name">Ghoul</div></div>
+      <div class="nav-scroll"><div class="nav-label">功能（16 项平铺）</div>${mapF.map(item).join("")}<div class="nav-label">系统（14 项平铺）</div>${mapS.map(item).join("")}</div>
+      <div class="sidebar-foot"><span class="avatar">A</span><span>admin</span></div>`;
+    return;
+  }
+
+  el.className = "sidebar";
+  const active = navActiveId();
+  const pa = pendingApprovals().length;
+  const link = (id, label, ic, extra = "") => `<button class="nav-item ${active === id ? "active" : ""}" data-page-link="${id}" onclick="goPage('${id}')">${icon(ic)}<span>${label}</span>${extra}</button>`;
+  const group = (key, label, itemsHtml, badgeHtml = "") => {
+    const open = !state.collapsedGroups[key];
+    return `<button class="nav-grp-btn ${open ? "open" : ""}" data-nav-group="${key}" onclick="toggleNavGroup('${key}')"><span style="display:inline-flex;transform:rotate(${open ? 90 : 0}deg);transition:transform .15s;">${icon("chev", 12)}</span><span>${label}</span>${badgeHtml}</button>${open ? itemsHtml : ""}`;
+  };
+
+  el.innerHTML = `
+    <div class="brand" onclick="goPage('dashboard')" title="返回总览">
+      <div class="brand-mark">G</div>
+      <div><div class="brand-name">Ghoul</div><div class="brand-sub">安全测试控制台</div></div>
+    </div>
+    <div class="nav-scroll">
+      ${ann("UI-01") ? `<div style="padding:4px 8px;">${ann("UI-01")}</div>` : ""}
+      <div class="nav-grp-btn open" style="cursor:default;" onclick="goPage('dashboard')"><span style="margin-left:2px;">工作台</span></div>
+      ${link("dashboard", "总览", "grid")}
+      ${link("chat", "对话", "chat")}
+      ${link("tasks", "任务", "target", `<span class="n-dot" title="有任务运行中"></span>`)}
+      ${link("intranet", "内网作战", "radar")}
+
+      <div class="nav-label" style="margin-top:6px;">测试与交付</div>
+      ${link("findings", "发现", "bug", `<span class="n-badge">${state.findings.filter((f) => f.status === "pending" && (f.severity === "critical" || f.severity === "high")).length}</span>`)}
+      <button class="nav-item" onclick="toast('「漏洞归并」为次要入口，本原型聚焦总览/任务/发现/资产/内网五个核心界面')">${icon("layers")}<span>漏洞归并</span></button>
+      <button class="nav-item" onclick="toast('流量页交互规范见「发现」中的流量证据弹窗')">${icon("net")}<span>流量</span></button>
+      <button class="nav-item" onclick="toast('请求重发属于独立工作台，本原型未展开')">${icon("refresh")}<span>请求重发</span></button>
+
+      ${group("assets", "资产与资源",
+        link("assets", "资产", "folder") +
+        `<button class="nav-item" onclick="toast('资产同步（ScopeSentry）归入资产分组')">${icon("refresh")}<span>资产同步</span></button>`
+      )}
+
+      ${group("system", "系统管理",
+        `<button class="nav-item" onclick="toast('模型与 Agent 收纳在「模型与 Agent」子组中')">${icon("cpu")}<span>模型与 Agent</span></button>
+         <button class="nav-item" onclick="openApprovalsModal()">${icon("shield")}<span>审批记录</span><span class="n-badge">${pa}</span></button>
+         <button class="nav-item" onclick="toast('日志与系统配置收纳在「平台运维」子组中')">${icon("folder")}<span>平台运维</span></button>`,
+        pa > 0 ? `<span class="grp-b" title="待处理审批">${pa}</span>` : ""
+      )}
+    </div>
+    <div class="sidebar-foot"><span style="display:flex;align-items:center;gap:6px;"><span class="avatar">A</span>admin</span><span>本地部署</span></div>`;
+}
+
+function renderTopbar() {
+  const tb = $("#topbar");
+  const pa = pendingApprovals().length;
+  if (state.reviewMode === "legacy") {
+    tb.innerHTML = `<div class="topbar-left"><button class="btn ghost icon sm" title="折叠侧栏">☰</button><span style="color:var(--line);">|</span><button class="btn sm">${icon("search", 13)} Search</button></div>
+      <div class="topbar-right"><span class="fresh-pill">${state.offlineSim ? "网络波动" : "实时状态"}</span><button class="btn icon sm" style="background:#0f172a;color:#fff;">⚙</button><button class="btn icon sm" onclick="toggleTheme()">${icon(state.theme === "dark" ? "sun" : "moon", 14)}</button><span class="avatar">A</span></div>`;
+    return;
+  }
+  tb.innerHTML = `
+    <div class="topbar-left">
+      <button class="btn ghost icon sm" title="收起/展开侧栏" onclick="toggleNavGroup('assets')">☰</button>
+      <button class="cmd-trigger" onclick="openCommandPalette()" title="搜索页面、任务或执行常用动作（Ctrl K）">
+        ${icon("search", 14)}<span>搜索页面、任务或动作…</span><span class="kbd">Ctrl K</span>
+      </button>
+      ${ann("UI-11")}
+    </div>
+    <div class="topbar-right">
+      <span class="fresh-pill"><span class="dot ${state.offlineSim ? "warn" : "ok"}"></span><span>${state.offlineSim ? "连接中断 · 快照数据" : "实时正常 · 刚刚同步"}</span></span>
+      ${ann("UI-03")}
+      <button class="btn icon sm" onclick="openApprovalsModal()" title="待处理拦截审批" aria-label="待处理拦截审批">${icon("bell")}${pa ? `<span class="notify-badge">${pa}</span>` : ""}</button>
+      ${ann("UI-04")}
+      <div class="seg" title="全局表格行密度切换（UI-09）">
+        <button class="${state.density === "comfortable" ? "active" : ""}" onclick="setDensity('comfortable')">舒适</button>
+        <button class="${state.density === "compact" ? "active" : ""}" onclick="setDensity('compact')">紧凑</button>
+      </div>
+      <button class="btn icon sm" onclick="toggleTheme()" title="${state.theme === "dark" ? "切换浅色主题" : "切换深色主题"}">${icon(state.theme === "dark" ? "sun" : "moon")}</button>
+      <span class="avatar" title="admin">A</span>
+    </div>`;
+}
+
+function renderOfflineBanner() {
+  const slot = $("#offline-slot");
+  if (state.reviewMode === "legacy") {
+    // 旧版：即使断连也没有全局提示，顶部只有静态“网络波动”字样
+    slot.innerHTML = "";
+    return;
+  }
+  if (!state.offlineSim) { slot.innerHTML = ""; return; }
+  slot.innerHTML = `<div style="padding:8px 22px 0;">
+    <div class="alert warn">${icon("alert", 15)}<span>实时轮询连接中断，当前展示 <b>3 分钟前</b>的数据快照（00:35:12），页面上的计数可能不是最新状态。</span><span style="flex:1;"></span><button class="btn sm" onclick="retryConnection(this)">立即重试</button></div>
+  </div>`;
+}
+
+async function retryConnection(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "重连中…"; }
+  await delay(450);
+  state.offlineSim = false;
+  $("#rb-offline").classList.remove("warn", "active");
+  renderAllChrome();
+  renderPage();
+  toast("实时连接已恢复，最新数据已同步", "ok");
+}
+
+function toggleNavGroup(key) {
+  if (state.reviewMode === "legacy") return;
+  state.collapsedGroups[key] = !state.collapsedGroups[key];
+  renderSidebar();
+}
+function toggleTheme() {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = state.theme;
+  renderTopbar();
+  toast(`已切换到${state.theme === "dark" ? "深色" : "浅色"}主题（验证语义 token 与画布暗色适配）`);
+}
+function setDensity(d) {
+  state.density = d;
+  $("#app-shell").classList.toggle("density-compact", d === "compact");
+  renderTopbar();
+}
+
+function legacyNav(id) {
+  if (id === "dashboard") goPage("dashboard");
+  else if (id === "tasks") goPage("tasks");
+  else if (id === "findings") goPage("findings");
+  else if (id === "assets") goPage("assets");
+  else if (id === "intranet") goPage("intranet");
+  else if (id === "approvals") openApprovalsModal();
+  else toast("现状复刻模式：侧栏 30 项平铺，大部分模块需要滚动查找");
+}
+
+function goPage(page) {
+  if (page === "chat") { toast("「对话」页未展开，可体验任务详情内的会话与人工干预"); return; }
+  if (state.page === "task-detail" && page !== "task-detail") state.prevPage = "task-detail";
+  state.page = page;
+  state.paramsOpen = false;
+  state.intraHostFilter = null;
+  closeModal();
+  $("#ann-popover").hidden = true;
+  renderSidebar();
+  renderTopbar();
+  renderPage();
+  $("#page-scroll").scrollTop = 0;
+}
+
+function openTaskDetail(id) {
+  state.activeTaskId = id;
+  state.page = "task-detail";
+  state.tdGroup = "exec";
+  state.tdSub = "sessions";
+  state.paramsOpen = false;
+  renderSidebar();
+  renderPage();
+  $("#page-scroll").scrollTop = 0;
+}
+
+/* ==================== 页面总渲染 ==================== */
+function renderPage() {
+  const root = $("#page-root");
+  const legacy = state.reviewMode === "legacy";
+  root.classList.toggle("legacy-wrap", legacy);
+  if (state.page === "dashboard") root.innerHTML = legacy ? renderDashboardLegacy() : renderDashboardOpt();
+  else if (state.page === "tasks") root.innerHTML = legacy ? renderTasksLegacy() : renderTasksOpt();
+  else if (state.page === "task-detail") root.innerHTML = legacy ? renderTaskDetailLegacy() : renderTaskDetailOpt();
+  else if (state.page === "findings") root.innerHTML = legacy ? renderFindingsLegacy() : renderFindingsOpt();
+  else if (state.page === "assets") root.innerHTML = legacy ? renderAssetsLegacy() : renderAssetsOpt();
+  else if (state.page === "intranet") root.innerHTML = legacy ? renderIntranetLegacy() : renderIntranetOpt();
+  else goPage("dashboard");
+}
+
+function renderAllChrome() {
+  $("#rb-opt").classList.toggle("active", state.reviewMode === "optimized");
+  $("#rb-legacy").classList.toggle("active", state.reviewMode === "legacy");
+  $("#rb-ann").classList.toggle("active", state.showAnnotations);
+  $("#rb-offline").classList.toggle("warn", state.offlineSim);
+  $("#rb-hint").textContent = state.reviewMode === "legacy"
+    ? "正在复刻当前界面：注意平铺导航、信息层级倒置与微小字号"
+    : (state.showAnnotations ? "点击页面紫色 UI-xx 标注查看改动依据" : "建议开启「标注 UI-01～12」逐项对照方案");
+  renderSidebar();
+  renderTopbar();
+  renderOfflineBanner();
+}
+
+function setReviewMode(m) {
+  state.reviewMode = m;
+  renderAllChrome();
+  renderPage();
+}
+function toggleAnnotations() {
+  state.showAnnotations = !state.showAnnotations;
+  $("#ann-popover").hidden = true;
+  renderAllChrome();
+  renderPage();
+}
+function toggleOfflineSim() {
+  state.offlineSim = !state.offlineSim;
+  renderAllChrome();
+}
+
+/* 全局标注点击事件 */
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ann]");
+  if (b) {
+    e.stopPropagation();
+    const id = b.dataset.ann;
+    const a = ANN[id];
+    if (!a) return;
+    const pop = $("#ann-popover");
+    pop.innerHTML = `<div class="ann-head"><div><span class="chip violet" style="margin-right:6px;">${id}</span><span class="badge-tone ${a.p === "P0" ? "red" : "amber"}">${a.p}</span> <span style="font-weight:600;font-size:12.5px;margin-left:4px;">${esc(a.dim)}</span></div><button class="btn ghost icon sm" onclick="document.querySelector('#ann-popover').hidden=true" aria-label="关闭说明">${icon("x", 14)}</button></div>
+      <div class="ann-body">
+        <div style="font-size:14px;font-weight:700;">${esc(a.title)}</div>
+        <div><div class="ann-k">现状问题</div><div>${esc(a.problem)}</div></div>
+        <div><div class="ann-k">改进决策</div><div>${esc(a.solution)}</div></div>
+        <div><div class="ann-k">代码锚点</div><div class="mono" style="font-size:11px;word-break:break-all;color:var(--muted);">${esc(a.code)}</div></div>
+        ${state.reviewMode === "legacy" ? `<button class="btn sm primary" style="align-self:flex-start;" onclick="setReviewMode('optimized')">切到优化后方案查看效果 →</button>` : ""}
+      </div>`;
+    pop.hidden = false;
+    return;
+  }
+  if (!e.target.closest("#ann-popover")) $("#ann-popover").hidden = true;
+});
+
+/* ==================== 审批联动逻辑（UI-04） ==================== */
+function decideApproval(id, approve) {
+  const a = state.approvals.find((x) => x.id === id);
+  if (!a || a.status !== "pending") return;
+  a.status = approve ? "approved" : "rejected";
+  a.decidedAt = "刚刚";
+  renderSidebar();
+  renderTopbar();
+  if ($("#modal").open && $("#modal").dataset.kind === "approvals") openApprovalsModal(true);
+  if (state.page === "dashboard" || state.page === "task-detail") renderPage();
+  toast(approve ? `已批准「${a.title}」，指令已下发 Worker 继续执行` : `已拒绝「${a.title}」，Agent 将收到拒绝原因`, approve ? "ok" : "warn");
+}
+
+function approvalCardHtml(a, inline = false) {
+  const isDanger = a.level === "danger";
+  if (inline) {
+    if (a.status !== "pending") {
+      return `<div class="approval-inline ${a.status === "approved" ? "done" : ""}" style="${a.status === "rejected" ? "border-color:var(--danger);background:var(--danger-soft);" : ""}">
+        <div style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;"><span class="chip ${a.status === "approved" ? "ok" : "danger"}">${a.status === "approved" ? "已批准" : "已拒绝"}</span><span>${esc(a.title)} · 刚刚由 admin 处理</span></div>
+      </div>`;
+    }
+  }
+  return `<div class="${inline ? "approval-inline" : "card card-body"}" style="${!inline && isDanger ? "border-color:color-mix(in srgb,var(--danger) 35%,var(--line));" : ""}">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <div style="font-weight:650;font-size:12.5px;display:flex;align-items:center;gap:7px;">${icon(isDanger ? "alert" : "shield", 15)}${esc(a.title)} <span class="chip ${isDanger ? "danger" : "warn"}">${isDanger ? "高危认证" : "需人工确认"}</span></div>
+      <span class="muted" style="font-size:11px;">${esc(a.time)} · 任务：${esc(a.task)}</span>
+    </div>
+    <div class="mono" style="font-size:11.5px;background:var(--surface-3);padding:7px 9px;border-radius:6px;overflow-x:auto;">${esc(a.cmd)}</div>
+    <div style="font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:12px;"><span>目标：<b class="mono" style="color:var(--ink-2);">${esc(a.target)}</b></span><span>范围核对：<b style="color:var(--ok);">✓ 在授权 Scope 内</b></span></div>
+    <div style="font-size:12px;color:${isDanger ? "var(--danger)" : "var(--warn)"};">${esc(a.risk)}</div>
+    <div style="display:flex;justify-content:flex-end;gap:7px;">
+      <button class="btn sm danger" onclick="decideApproval('${a.id}', false)">拒绝并反馈</button>
+      <button class="btn sm primary" onclick="decideApproval('${a.id}', true)">${icon("check", 13)}批准执行</button>
+    </div>
+  </div>`;
+}
+
+function openApprovalsModal(keepScroll = false) {
+  const list = pendingApprovals();
+  const recent = state.approvals.filter((a) => a.status !== "pending");
+  const dlg = $("#modal");
+  dlg.classList.add("wide");
+  dlg.dataset.kind = "approvals";
+  const scrollPos = keepScroll && $("#modal-body") ? $("#modal-body").scrollTop : 0;
+  dlg.innerHTML = `
+    <div class="dlg-head">
+      <div><h3 class="dlg-title">拦截审批中心 <span class="chip warn" style="margin-left:6px;">待处理 ${list.length}</span></h3><div class="sub">与仪表盘待办卡、侧栏角标、任务详情角标共用同一状态（UI-04）</div></div>
+      <button class="btn ghost icon sm" onclick="closeModal()" aria-label="关闭">${icon("x")}</button>
+    </div>
+    <div class="dlg-body" id="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+      ${list.length ? list.map((a) => approvalCardHtml(a)).join("") : `<div class="empty-state"><div class="t">没有待处理的审批</div><div style="font-size:12px;">Agent 遇到需要确认的动作时会在这里等待你的决定。</div></div>`}
+      ${recent.length ? `<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:12px;color:var(--muted);">最近已处理（${recent.length}）</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">${recent.map((r) => `<div style="display:flex;justify-content:space-between;font-size:11.5px;padding:4px 6px;background:var(--surface-2);border-radius:5px;"><span class="mono">${esc(r.cmd.slice(0, 56))}…</span><span class="chip ${r.status === "approved" ? "ok" : "danger"}">${r.status === "approved" ? "已批准" : "已拒绝"}</span></div>`).join("")}</div></details>` : ""}
+    </div>
+    <div class="dlg-foot"><button class="btn" onclick="closeModal()">关闭</button></div>`;
+  if (!dlg.open) dlg.showModal();
+  if (keepScroll && $("#modal-body")) $("#modal-body").scrollTop = scrollPos;
+}
+
+/* ==================== 页面 1：总览仪表盘 ==================== */
+const ACTIVITIES = [
+  { id: 1, type: "tool_use", label: "工具调用", text: "worker#2 调用 nuclei 扫描 api.acme.com 常见暴露端点", task: "Acme 外部渗透", time: "14 秒前", ic: "terminal" },
+  { id: 2, type: "finding", label: "安全发现", text: "发现高危漏洞：API 越权读取订单（已绑定 3 条流量证据）", task: "Acme 外部渗透", time: "1 分钟前", ic: "bug" },
+  { id: 3, type: "tool_result", label: "工具结果", text: "subfinder 返回 18 个子域名，新增 2 个未测根域分支", task: "Acme 外部渗透", time: "3 分钟前", ic: "check" },
+  { id: 4, type: "goal", label: "目标推进", text: "目标「确认外网可持久立足点」达成（置信度 high，目标侧已回读）", task: "Acme 内网横向", time: "5 分钟前", ic: "target" },
+  { id: 5, type: "tool_use", label: "工具调用", text: "worker#1 通过 SOCKS5 隧道探测 10.10.20.0/24 SMB 存活", task: "Acme 内网横向", time: "7 分钟前", ic: "terminal" },
+  { id: 6, type: "finding", label: "安全发现", text: "复测完成：反射型 XSS 已修复，状态自动流转为「已处理」", task: "Acme 外部渗透", time: "12 分钟前", ic: "shield" },
+  { id: 7, type: "tool_result", label: "工具结果", text: "httpx 指纹识别完成：OpenResty / Spring / 后台登录页", task: "Acme 外部渗透", time: "15 分钟前", ic: "check" }
+];
+
+function renderDashboardOpt() {
+  const pa = pendingApprovals().length;
+  const critPend = state.findings.filter((f) => f.status === "pending" && f.severity === "critical").length;
+  const highPend = state.findings.filter((f) => f.status === "pending" && f.severity === "high").length;
+  const runningTasks = state.tasks.filter((t) => !t.archived && t.status === "running");
+  const pausedTasks = state.tasks.filter((t) => !t.archived && t.status === "paused");
+
+  const bars = [
+    { label: "子域名", val: 42, max: 60, color: "#2563eb" },
+    { label: "IP 地址", val: 28, max: 60, color: "#0891b2" },
+    { label: "开放服务", val: 86, max: 100, color: "#d97706" },
+    { label: "应用 / App", val: 17, max: 60, color: "#7c3aed" },
+    { label: "端点 API", val: 198, max: 220, color: "#e11d48" }
+  ];
+
+  const acts = ACTIVITIES.filter((a) => state.activityFilter === "all" || a.type === state.activityFilter);
+
+  return `
+    <div class="page-head">
+      <div><h1 class="h1">总览 ${ann("UI-02")}</h1><div class="sub">安全运营态势 · 优先呈现待办干预与高风险事项，模型成本分析置于下方</div></div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn" onclick="toast('已将常用视图「内网作业值守」保存到浏览器偏好')">保存当前视图</button>
+        <button class="btn primary" onclick="openNewTaskModal()">${icon("plus", 14)}新建任务</button>
+      </div>
+    </div>
+
+    <!-- 第一屏：待办与风险带 -->
+    <div class="grid-4">
+      <div class="card todo-card" onclick="openApprovalsModal()" style="${pa ? "border-color:color-mix(in srgb,#f59e0b 42%,var(--line));" : ""}">
+        <div class="todo-top"><span>待处理拦截审批 ${ann("UI-04")}</span><span class="chip ${pa ? "warn" : "ok"}">${pa ? "需要决策" : "已清空"}</span></div>
+        <div style="display:flex;align-items:baseline;gap:10px;"><span class="todo-num" style="color:${pa ? "var(--warn)" : "var(--ink)"};">${pa}</span><span style="font-size:12px;color:var(--muted);">最长已等待 ${pa ? pendingApprovals()[0].wait : "—"}</span></div>
+        <div class="todo-foot"><span>${pa ? "Agent 已暂停在拦截点等待" : "所有 Worker 正在自主推进"}</span><span style="color:var(--accent);font-weight:600;">处理审批 →</span></div>
+      </div>
+      <div class="card todo-card" onclick="goPage('tasks')">
+        <div class="todo-top"><span>运行中任务</span><span class="chip blue">实时</span></div>
+        <div style="display:flex;align-items:baseline;gap:10px;"><span class="todo-num">${runningTasks.length}</span><span style="font-size:12px;color:var(--muted);">排队 ${state.tasks.filter((t) => t.status === "queued").length} · 暂停 ${pausedTasks.length}</span></div>
+        <div class="todo-foot"><span>运行 Worker 槽位 ${runningTasks.reduce((s, t) => s + Number(t.workers.split("/")[0] || 0), 0)} 个</span><span style="color:var(--accent);font-weight:600;">进入任务 →</span></div>
+      </div>
+      <div class="card todo-card" onclick="filterFindingsFromDashboard()">
+        <div class="todo-top"><span>待研判高危漏洞</span><span class="chip critical">严重优先</span></div>
+        <div style="display:flex;align-items:baseline;gap:10px;"><span class="todo-num" style="color:var(--critical);">${critPend + highPend}</span><span style="font-size:12px;color:var(--ink-2);">严重 ${critPend} · 高危 ${highPend}</span></div>
+        <div class="todo-foot"><span>均已通过证据硬闸</span><span style="color:var(--accent);font-weight:600;">优先研判 →</span></div>
+      </div>
+      <div class="card todo-card" onclick="goTasksFilter('failed')">
+        <div class="todo-top"><span>异常与额度提醒</span><span class="chip danger">需关注</span></div>
+        <div style="display:flex;align-items:baseline;gap:10px;"><span class="todo-num">1</span><span style="font-size:12px;color:var(--ink-2);">模型配置链耗尽 · 2 个停滞</span></div>
+        <div class="todo-foot"><span>点击直达异常任务处理</span><span style="color:var(--accent);font-weight:600;">查看原因 →</span></div>
+      </div>
+    </div>
+
+    <!-- 第二行：任务运行 + 资产覆盖 -->
+    <div class="grid-main">
+      <div class="card">
+        <div class="card-head"><div class="card-title">任务运行态势</div><button class="link-btn" style="color:var(--accent);font-weight:500;font-size:12px;" onclick="goPage('tasks')">全部任务 →</button></div>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>任务名称</th><th>目标进度</th><th>发现分布</th><th>Worker</th><th>状态</th><th>操作</th></tr></thead><tbody>
+          ${state.tasks.filter((t) => !t.archived && ["running", "paused"].includes(t.status)).slice(0, 4).map((t) => `<tr>
+            <td><button class="link-btn" onclick="openTaskDetail('${t.id}')">${esc(t.name)}</button><div class="muted" style="font-size:11px;margin-top:2px;">${esc(t.target)}</div></td>
+            <td><div class="progress-mini"><div class="p-track"><div class="p-bar" style="width:${Math.round(t.met / t.total * 100)}%;"></div></div><span class="tabular" style="font-size:11.5px;">${t.met}/${t.total}</span></div></td>
+            <td><span style="display:inline-flex;gap:4px;">${t.findings.c ? `<span class="chip critical">${t.findings.c}</span>` : ""}${t.findings.h ? `<span class="chip danger">${t.findings.h}</span>` : ""}${t.findings.m ? `<span class="chip warn">${t.findings.m}</span>` : ""}${!t.findings.c && !t.findings.h && !t.findings.m ? '<span class="muted">—</span>' : ""}</span></td>
+            <td class="tabular">${t.workers}</td>
+            <td>${taskStatusBadge(t)}</td>
+            <td><button class="btn sm ghost" onclick="toggleTaskPause('${t.id}')">${t.status === "paused" ? "恢复" : "暂停"}</button></td>
+          </tr>`).join("")}
+        </tbody></table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-title">资产覆盖分布</div><button class="link-btn" style="color:var(--accent);font-weight:500;font-size:12px;" onclick="goPage('assets')">资产列表 →</button></div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+          ${bars.map((b) => `<div onclick="goAssetsFiltered('${b.label}')" style="display:flex;align-items:center;gap:10px;cursor:pointer;" title="点击到资产页筛选">
+            <span style="width:64px;flex-shrink:0;font-size:12px;color:var(--ink-2);">${b.label}</span>
+            <div style="flex:1;height:8px;background:var(--surface-3);border-radius:5px;overflow:hidden;"><div style="width:${Math.round(b.val / b.max * 100)}%;height:100%;background:${b.color};border-radius:5px;"></div></div>
+            <span class="tabular" style="min-width:40px;text-align:right;font-size:12px;font-weight:600;">${b.val}</span>
+          </div>`).join("")}
+          <div class="muted" style="font-size:11.5px;border-top:1px solid var(--line);padding-top:8px;display:flex;justify-content:space-between;"><span>点击类型可跳转资产页筛选</span><span>已测覆盖 <b style="color:var(--ok);">68%</b></span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第三行：最新发现 + Token（次要位置、紧凑口径） -->
+    <div class="grid-main">
+      <div class="card">
+        <div class="card-head"><div class="card-title">最新安全发现</div><button class="link-btn" style="color:var(--accent);font-weight:500;font-size:12px;" onclick="goPage('findings')">查看全部 ${state.findings.length} 条 →</button></div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;">
+          ${state.findings.slice(0, 4).map((f) => `<div class="dropdown-item" style="justify-content:space-between;padding:8px 9px;border:1px solid var(--line);border-radius:7px;" onclick="openFindingDetailModal(${f.id})">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">${sevBadge(f.severity)}<span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.title)}</span></div>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;"><span class="mono muted" style="font-size:11px;">${esc(f.ip)}</span>${statusBadge(f.status)}</div>
+          </div>`).join("")}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">LLM Token 用量 <span class="chip outline" style="font-weight:400;">按调用账本 · 成本复盘</span></div>
+          <div class="seg"><button class="${state.tokenRange === "today" ? "active" : ""}" onclick="setTokenRange('today')">今日</button><button class="${state.tokenRange === "7d" ? "active" : ""}" onclick="setTokenRange('7d')">近 7 天</button></div>
+        </div>
+        <div class="card-body">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px;">
+            <div><span style="font-size:22px;font-weight:700;" class="tabular">${state.tokenRange === "today" ? "10.31M" : "68.4M"}</span><span class="muted" style="font-size:11.5px;margin-left:6px;">总 Token</span></div>
+            <span class="chip ok">缓存命中 ${state.tokenRange === "today" ? "61%" : "58%"}</span>
+          </div>
+          <div style="display:flex;height:9px;border-radius:6px;overflow:hidden;gap:2px;margin-bottom:10px;">
+            <div style="width:54%;background:#3b82f6;" title="输入"></div><div style="width:12%;background:#8b5cf6;" title="输出"></div><div style="width:34%;background:#10b981;" title="缓存读取"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);"><span><i style="display:inline-block;width:7px;height:7px;background:#3b82f6;border-radius:2px;margin-right:4px;"></i>输入 5.57M</span><span><i style="display:inline-block;width:7px;height:7px;background:#8b5cf6;border-radius:2px;margin-right:4px;"></i>输出 1.24M</span><span><i style="display:inline-block;width:7px;height:7px;background:#10b981;border-radius:2px;margin-right:4px;"></i>缓存 3.50M</span></div>
+          <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:11.5px;color:var(--muted);">已统一为「调用账本」口径，替代旧版难懂的「旧版/新版」9px 开关 ${ann("UI-10")}</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第四行：去重且可过滤的活动流 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">实时活动流 <span class="muted" style="font-size:11.5px;font-weight:400;">（标签可点击过滤，同一件事不再重复显示三次）</span></div>
+        <div class="seg">
+          ${[["all","全部"],["tool_use","工具调用"],["tool_result","工具结果"],["finding","安全发现"]].map(([k, l]) => `<button class="${state.activityFilter === k ? "active blue" : ""}" onclick="setActivityFilter('${k}')">${l}</button>`).join("")}
+        </div>
+      </div>
+      <div class="card-body" style="padding-top:6px;padding-bottom:8px;">
+        ${acts.map((a) => `<div style="display:flex;align-items:center;gap:10px;padding:7px 4px;border-bottom:1px solid var(--line);font-size:12.5px;">
+          <span style="color:var(--muted);">${icon(a.ic, 15)}</span>
+          <span style="flex:1;">${esc(a.text)}</span>
+          <span class="chip outline">${a.label}</span>
+          <span class="muted tabular" style="font-size:11.5px;width:64px;text-align:right;">${a.time}</span>
+        </div>`).join("")}
+      </div>
+    </div>`;
+}
+
+function setTokenRange(r) { state.tokenRange = r; renderPage(); }
+function setActivityFilter(f) { state.activityFilter = f; renderPage(); }
+function filterFindingsFromDashboard() {
+  state.fFilter = { ...state.fFilter, sev: "high_plus", status: "pending", q: "", assetNode: "all" };
+  goPage("findings");
+}
+function goTasksFilter(status) {
+  state.taskFilter = { ...state.taskFilter, tab: "current", status, q: "" };
+  goPage("tasks");
+}
+function goAssetsFiltered(label) {
+  state.assetTreeSel = "all";
+  state.assetQ = label === "IP 地址" ? 'type=="ip"' : label === "子域名" ? 'type=="subdomain"' : "";
+  goPage("assets");
+  if (!state.assetQ) toast(`已跳转到资产页（可按 DSL 进一步筛选「${label}」）`);
+}
+
+/* 仪表盘现状复刻 */
+function renderDashboardLegacy() {
+  return `
+    <div class="page-head"><div><h1 class="h1" style="font-size:18px;">总览 ${ann("UI-01")}</h1><div class="sub legacy-tiny">系统全局状态 · 实时刷新</div></div><button class="btn primary sm" style="background:#0f172a;border-color:#0f172a;" onclick="toast('旧截图上有此按钮，当前代码已移除——此处复刻旧截图版式')">新建任务</button></div>
+    <div class="grid-6" style="grid-template-columns:repeat(5,1fr);">
+      ${[["任务总数","6","+2"],["活跃任务","3","运行中"],["发现漏洞","24","高危 4"],["拦截审批",String(pendingApprovals().length),"待处理"],["Agent","8","全部空闲"]].map(([k, v, s]) => `<div class="old-kpi"><div style="font-size:11px;color:var(--muted);">${k}</div><div style="font-size:22px;font-weight:700;margin:6px 0;">${v}</div><div class="legacy-tiny">${s}</div></div>`).join("")}
+    </div>
+    <div class="grid-main">
+      <div class="old-kpi" style="padding:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b style="font-size:13px;">LLM Token 消耗 ${ann("UI-02")}</b>
+          <div class="seg" style="font-size:9px;"><button class="active" style="height:20px;font-size:9px;">新版</button><button style="height:20px;font-size:9px;">旧版</button></div>
+        </div>
+        <div style="height:190px;display:flex;align-items:flex-end;gap:8px;padding:16px 10px 4px;border-bottom:1px solid var(--line);margin-top:10px;">
+          ${[42,65,38,72,54,88,60,94,70,82,56,76,64,90,48,68,80,58].map((h, i) => `<div style="flex:1;background:linear-gradient(to top,rgba(59,130,246,.75) ${h}%,rgba(139,92,246,.6) ${h}%);height:${h}%;border-radius:2px 2px 0 0;"></div>`).join("")}
+        </div>
+        <div class="legacy-tiny" style="margin-top:6px;">Claude Opus 4.6 · 缓存命中率 61% · 输入 5.57M · 输出 1.24M（占据首屏最核心位置）</div>
+      </div>
+      <div class="old-kpi">
+        <b style="font-size:12px;">Token 排行（按模型）</b>
+        ${[["claude-opus-4-6","4.2M"],["claude-sonnet-4-5","3.1M"],["gpt-5.4","1.9M"],["deepseek-v4","680K"]].map(([m, v], i) => `<div style="display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);font-size:11px;"><span class="mono">${m}</span><span class="tabular">${v}</span></div>`).join("")}
+        <div style="margin-top:14px;padding:9px;background:var(--surface-2);border-radius:7px;" class="legacy-tiny">新版/旧版切换仅影响统计口径，普通操作员难以理解</div>
+      </div>
+    </div>
+    <div class="grid-4" style="grid-template-columns:1fr 1fr;">
+      <div class="old-kpi">
+        <div style="display:flex;justify-content:space-between;"><b style="font-size:12px;">流量交互</b><span class="chip outline" style="font-size:9px;">最近 50 条</span></div>
+        <div style="font-size:26px;font-weight:700;margin-top:8px;">50</div>
+        <div class="low-contrast legacy-tiny">界面显示 50（实际只是 api.traffic(0,50) 数组长度）${ann("UI-09")}</div>
+      </div>
+      <div class="old-kpi">
+        <b style="font-size:12px;">资产分布</b>
+        ${[["子域名","42"],["端点","198"],["开放服务","86"]].map(([l, v]) => `<div style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:10px;"><span style="width:32px;overflow:hidden;white-space:nowrap;">${l}</span><div style="flex:1;height:6px;background:var(--surface-3);"><div style="width:60%;height:6px;background:#3b82f6;"></div></div><span style="width:16px;overflow:hidden;" class="tabular">${v}</span></div>`).join("")}
+      </div>
+    </div>
+    <div class="grid-main">
+      <div class="old-kpi">
+        <div style="display:flex;justify-content:space-between;"><b style="font-size:12px;">活动流</b><span style="display:flex;gap:4px;">${["tool_use 14","tool_result 14","text 9","intent 6"].map((x) => `<span class="chip outline" style="font-size:9px;height:18px;">${x}</span>`).join("")}</span></div>
+        ${ACTIVITIES.slice(0, 4).map((a) => `<div style="padding:8px 0;border-bottom:1px solid var(--line);font-size:11px;display:flex;justify-content:space-between;"><span>[tool_use] ${esc(a.text)}</span><span class="chip outline" style="font-size:9px;">tool_use</span></div>`).join("")}
+      </div>
+      <div class="old-kpi" style="border-style:dashed;">
+        <b style="font-size:12px;">待审批拦截（沉在第 5 行右下角）</b>
+        <div class="legacy-tiny" style="margin:10px 0;">当前共 ${pendingApprovals().length} 条待审批，但在首屏需要滚动两屏才能看到。</div>
+        <button class="btn sm" onclick="openApprovalsModal()">去处理</button>
+      </div>
+    </div>`;
+}
+
+/* ==================== 页面 2：任务列表 ==================== */
+function filteredTasks() {
+  const f = state.taskFilter;
+  const q = f.q.trim().toLowerCase();
+  return state.tasks.filter((t) => {
+    if ((t.archived ? "archived" : "current") !== f.tab) return false;
+    if (f.status !== "all" && t.status !== f.status) return false;
+    if (f.cat !== "all" && t.cat !== f.cat) return false;
+    if (q && !(`${t.name} ${t.desc} ${t.target} ${t.id}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function renderTasksOpt() {
+  const list = filteredTasks();
+  const f = state.taskFilter;
+  const hasFilter = !!(f.q || f.status !== "all" || f.cat !== "all");
+  const isArchived = f.tab === "archived";
+  return `
+    <div class="page-head">
+      <div><h1 class="h1">任务 ${ann("UI-09")}</h1><div class="sub">按状态、分类与关键字组合筛选；列显示与密度可按你的工作习惯调整</div></div>
+      <button class="btn primary" onclick="openNewTaskModal()">${icon("plus", 14)}新建任务</button>
+    </div>
+    <div class="card">
+      <div class="filter-bar" style="border-bottom:0;padding-bottom:6px;justify-content:space-between;">
+        <div class="seg">
+          <button class="${f.tab === "current" ? "active blue" : ""}" onclick="setTaskTab('current')">当前任务 (${state.tasks.filter((t) => !t.archived).length})</button>
+          <button class="${f.tab === "archived" ? "active blue" : ""}" onclick="setTaskTab('archived')">已归档 (${state.tasks.filter((t) => t.archived).length})</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <input class="input" style="width:200px;" placeholder="搜索名称 / 描述 / 目标 / ID…" value="${esc(f.q)}" oninput="onTaskSearch(this.value)" />
+          <select class="select" onchange="state.taskFilter.status=this.value;renderPage()">
+            ${[["all","全部状态"],["running","运行中"],["paused","已暂停"],["done","已完成"],["failed","失败"],["queued","排队中"]].map(([v, l]) => `<option value="${v}" ${f.status === v ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+          <select class="select" onchange="state.taskFilter.cat=this.value;renderPage()">
+            ${["all", "外网渗透", "内网渗透", "资产测绘"].map((v) => `<option value="${v}" ${f.cat === v ? "selected" : ""}>${v === "all" ? "全部分类" : v}</option>`).join("")}
+          </select>
+          <div style="position:relative;">
+            <button class="btn" onclick="event.stopPropagation();document.querySelector('#col-pop').hidden=!document.querySelector('#col-pop').hidden">${icon("columns", 14)}列显示</button>
+            <div class="dropdown-pop" id="col-pop" hidden>
+              ${[["progress","目标进度"],["findings","发现分布"],["workers","运行 Worker"],["token","Token 消耗"]].map(([k, l]) => `<label class="dropdown-item"><input type="checkbox" ${state.taskCols[k] ? "checked" : ""} onchange="toggleTaskCol('${k}')" />${l}</label>`).join("")}
+            </div>
+          </div>
+          ${hasFilter ? `<button class="btn ghost sm" onclick="resetTaskFilters()">清除筛选 ✕</button>` : ""}
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        ${!list.length ? `<div class="empty-state">${icon("search", 22)}<div class="t">没有符合当前筛选条件的任务</div><div style="font-size:12px;">当前筛选：${esc([f.q && `关键字“${f.q}”`, f.status !== "all" ? TASK_STATUS[f.status].label : "", f.cat !== "all" ? f.cat : ""].filter(Boolean).join(" · "))}</div><button class="btn sm primary" style="margin-top:4px;" onclick="resetTaskFilters()">清除全部筛选条件</button></div>` : isArchived ? `
+          <table class="tbl"><thead><tr><th>任务</th><th>原状态</th><th>分类</th><th>归档时间</th><th>压缩大小</th><th>处理状态</th><th>操作</th></tr></thead><tbody>
+            ${list.map((t) => `<tr><td><b>${esc(t.name)}</b><div class="muted mono" style="font-size:11px;">${t.id}</div></td><td>${taskStatusBadge(t)}</td><td>${esc(t.cat)}</td><td class="tabular">${esc(t.updated)}</td><td class="tabular">${esc(t.size || "—")}</td><td><span class="chip ok">${esc(t.archiveState || "已归档")}</span></td><td><button class="btn sm" onclick="restoreTask('${t.id}')">还原任务</button></td></tr>`).join("")}
+          </tbody></table>` : `
+          <table class="tbl"><thead><tr>
+            <th style="width:34px;"><input type="checkbox" aria-label="全选任务" /></th>
+            <th>名称</th><th>描述</th><th>目标</th>
+            ${state.taskCols.progress ? "<th>目标进度</th>" : ""}
+            ${state.taskCols.findings ? '<th title="严重 / 高 / 中">发现</th>' : ""}
+            ${state.taskCols.workers ? "<th>Worker</th>" : ""}
+            ${state.taskCols.token ? "<th>Token</th>" : ""}
+            <th>状态</th><th>更新时间</th><th>操作</th>
+          </tr></thead><tbody>
+            ${list.map((t) => `<tr>
+              <td><input type="checkbox" aria-label="选择 ${esc(t.name)}" /></td>
+              <td style="min-width:180px;"><button class="link-btn" onclick="openTaskDetail('${t.id}')">${esc(t.name)}</button><div class="muted mono" style="font-size:11px;">${t.id} · ${esc(t.cat)}</div></td>
+              <td class="wrap-cell" title="${esc(t.desc)}">${esc(t.desc)}</td>
+              <td class="mono" style="font-size:11.5px;max-width:170px;overflow:hidden;text-overflow:ellipsis;" title="${esc(t.target)}">${esc(t.target)}</td>
+              ${state.taskCols.progress ? `<td><div class="progress-mini"><div class="p-track"><div class="p-bar" style="width:${Math.round(t.met / t.total * 100)}%;"></div></div><span class="tabular" style="font-size:11.5px;">${t.met}/${t.total}</span></div></td>` : ""}
+              ${state.taskCols.findings ? `<td><div style="display:flex;gap:3px;">${t.findings.c ? `<span class="chip critical" title="严重">${t.findings.c}</span>` : ""}${t.findings.h ? `<span class="chip danger" title="高危">${t.findings.h}</span>` : ""}${t.findings.m ? `<span class="chip warn" title="中危">${t.findings.m}</span>` : ""}${!t.findings.c && !t.findings.h && !t.findings.m ? '<span class="muted">0</span>' : ""}</div></td>` : ""}
+              ${state.taskCols.workers ? `<td class="tabular">${t.workers}</td>` : ""}
+              ${state.taskCols.token ? `<td class="tabular">${t.token}</td>` : ""}
+              <td>${taskStatusBadge(t)}${t.alert ? `<div class="muted" style="font-size:11px;color:var(--danger);margin-top:2px;">${esc(t.alert)}</div>` : ""}</td>
+              <td class="tabular" style="min-width:114px;">${esc(t.updated)}</td>
+              <td><div style="display:flex;gap:4px;align-items:center;">
+                <button class="btn sm" onclick="openTaskDetail('${t.id}')">详情</button>
+                ${t.status === "done" ? `<button class="btn sm ghost" onclick="toast('终态任务不可暂停（禁用原因通过 Tooltip 说明）')">—</button>` : `<button class="btn sm ghost" title="${t.status === "paused" ? "恢复任务" : "暂停任务"}" onclick="toggleTaskPause('${t.id}')">${icon(t.status === "paused" ? "play" : "pause", 13)}</button>`}
+                <button class="btn sm ghost" title="${t.status === "running" || t.status === "queued" ? "运行中或排队任务须先暂停才能归档" : "归档任务"}" onclick="tryArchiveTask('${t.id}')" style="${t.status === "running" || t.status === "queued" ? "opacity:.45;" : ""}">${icon("folder", 13)}</button>
+              </div></td>
+            </tr>`).join("")}
+          </tbody></table>`}
+      </div>
+    </div>`;
+}
+
+function renderTasksLegacy() {
+  const list = state.tasks.filter((t) => !t.archived).slice(0, 4);
+  return `
+    <div class="page-head"><div><h1 class="h1" style="font-size:17px;">任务</h1><div class="legacy-tiny">管理自主渗透测试任务与执行进度</div></div><button class="btn primary sm" onclick="openNewTaskModal()">＋ 新建任务</button></div>
+    <div class="card" style="padding:12px;">
+      <div style="display:flex;gap:8px;margin-bottom:10px;"><input class="input" style="height:28px;width:180px;font-size:11px;" placeholder="搜索…" /><button class="btn sm" style="height:28px;font-size:11px;">全部分类 ▾</button><button class="btn sm" style="height:28px;font-size:11px;">状态筛选 ▾</button></div>
+      <div class="old-scroll"><table class="tbl" style="table-layout:fixed;width:100%;min-width:720px;">
+        <thead><tr><th style="width:32px;">ID</th><th style="width:150px;">描述</th><th style="width:120px;">目标</th><th style="width:80px;">状态</th><th style="width:90px;">目标进度</th><th style="width:38px;">在…</th><th style="width:64px;">更新时间</th><th style="width:50px;">操作</th></tr></thead>
+        <tbody>${list.map((t) => `<tr style="height:38px;">
+          <td class="mono legacy-tiny">${t.id.slice(1)}</td>
+          <td style="overflow:hidden;text-overflow:ellipsis;" class="legacy-tiny">${esc(t.desc)}</td>
+          <td class="mono legacy-tiny" style="overflow:hidden;text-overflow:ellipsis;">${esc(t.target)}</td>
+          <td>${taskStatusBadge(t)}</td>
+          <td class="legacy-tiny">${t.met}/${t.total}</td>
+          <td class="legacy-tiny">-</td>
+          <td style="overflow:hidden;width:64px;" class="legacy-tiny">07-3…</td>
+          <td><button class="btn ghost sm" style="font-size:10px;height:22px;padding:0 4px;" onclick="openTaskDetail('${t.id}')">详情</button></td>
+        </tr>`).join("")}</tbody>
+      </table></div>
+      <div style="height:240px;display:flex;align-items:center;justify-content:center;" class="legacy-tiny">只有 4 行数据，外层卡片却留了近半屏空白；列宽写死后「在途」与日期被裁掉（点「详情」看旧任务页签）${ann("UI-09")}</div>
+    </div>`;
+}
+
+function setTaskTab(tab) { state.taskFilter.tab = tab; renderPage(); }
+function onTaskSearch(v) { state.taskFilter.q = v; renderPage(); const inp = $(".filter-bar input.input"); if (inp) { inp.focus(); inp.setSelectionRange(v.length, v.length); } }
+function toggleTaskCol(k) { state.taskCols[k] = !state.taskCols[k]; renderPage(); const pop = $("#col-pop"); if (pop) pop.hidden = false; }
+function resetTaskFilters() { state.taskFilter = { ...state.taskFilter, q: "", status: "all", cat: "all" }; renderPage(); }
+function toggleTaskPause(id) {
+  const t = state.tasks.find((x) => x.id === id);
+  if (!t) return;
+  t.paused = !t.paused;
+  t.status = t.paused ? "paused" : "running";
+  renderPage();
+  toast(`任务「${t.name}」已${t.paused ? "暂停（保留 frontier 进度）" : "恢复探索"}`, t.paused ? "warn" : "ok");
+}
+function tryArchiveTask(id) {
+  const t = state.tasks.find((x) => x.id === id);
+  if (!t) return;
+  if (t.status === "running" || t.status === "queued") {
+    toast(`无法归档：${t.status === "queued" ? "排队中的" : "运行中的"}任务必须先暂停（禁用原因已说明）`, "warn");
+    return;
+  }
+  openConfirmArchiveModal(id);
+}
+function openConfirmArchiveModal(id) {
+  const t = state.tasks.find((x) => x.id === id);
+  openDialogHtml(`<div class="dlg-head"><h3 class="dlg-title">归档任务 #${id}？</h3><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body">归档会停止任务调度，把任务图谱、LLM 历史、文件以及独占资产压缩到本地冷存储。归档后可在「已归档」页签还原。<br><br>目标：<b>${esc(t.name)}</b></div>
+    <div class="dlg-foot"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="doArchiveTask('${id}')">确认归档</button></div>`);
+}
+function doArchiveTask(id) {
+  const t = state.tasks.find((x) => x.id === id);
+  t.archived = true; t.size = "210 MB"; t.archiveState = "已归档 · 可还原";
+  closeModal();
+  renderPage();
+  toast("任务已加入归档队列（可在「已归档」页还原）", "ok");
+}
+function restoreTask(id) {
+  const t = state.tasks.find((x) => x.id === id);
+  t.archived = false;
+  renderSidebar();
+  renderPage();
+  toast(`已将「${t.name}」还原到当前任务列表`, "ok");
+}
+
+/* 新建任务弹窗 */
+function openNewTaskModal() {
+  state.newTaskDraft = { name: "", target: "acme.com", cat: "外网渗透", model: "claude-sonnet-4-5", workers: "3" };
+  renderNewTaskModal(false);
+}
+function renderNewTaskModal(withError) {
+  const d = state.newTaskDraft;
+  openDialogHtml(`
+    <div class="dlg-head"><div><h3 class="dlg-title">新建渗透测试任务</h3><div class="sub">先明确授权目标与范围，模型链与并发可调默认值</div></div><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body">
+      <div class="field"><label for="nt-name">任务名称 *</label><input id="nt-name" class="input ${withError ? "err" : ""}" value="${esc(d.name)}" placeholder="例如：Acme 官网外部渗透" oninput="state.newTaskDraft.name=this.value" /><span class="field-err" style="display:${withError ? "block" : "none"};">请填写任务名称，便于在列表与审批记录中辨认</span></div>
+      <div class="field"><label for="nt-target">目标与授权范围 *</label><textarea id="nt-target" class="textarea mono" style="min-height:60px;" oninput="state.newTaskDraft.target=this.value">${esc(d.target)}</textarea><span style="font-size:11px;color:var(--muted);">支持根域名、通配符或 CIDR；范围外动作会被资产拦截规则阻断</span></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label>任务分类</label><select class="select" onchange="state.newTaskDraft.cat=this.value">${["外网渗透", "内网渗透", "资产测绘"].map((c) => `<option ${d.cat === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+        <div class="field"><label>Worker 并发</label><select class="select" onchange="state.newTaskDraft.workers=this.value"><option value="0">跟随全局</option><option value="3" ${d.workers === "3" ? "selected" : ""}>固定 3 个槽位</option><option value="5">固定 5 个槽位</option></select></div>
+      </div>
+      <div class="field"><label>模型配置链</label><select class="select" onchange="state.newTaskDraft.model=this.value"><option>claude-sonnet-4-5（主） + gpt-5.4（备）</option><option>claude-opus-4-6（高强度研判）</option></select></div>
+    </div>
+    <div class="dlg-foot"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="submitNewTask()">创建并开始调度</button></div>`);
+}
+function submitNewTask() {
+  const d = state.newTaskDraft;
+  if (!d.name || !d.name.trim()) { renderNewTaskModal(true); return; }
+  const id = "t" + Math.floor(100 + Math.random() * 800);
+  state.tasks.unshift({ id, name: d.name.trim(), desc: "新建任务 · 等待 Planner 拆解目标", target: d.target || "acme.com", cat: d.cat, status: "queued", paused: false, met: 0, total: 3, findings: { c: 0, h: 0, m: 0, l: 0 }, workers: `0/${d.workers === "0" ? 3 : d.workers}`, token: "0", updated: "刚刚", archived: false });
+  state.taskFilter = { tab: "current", q: "", status: "all", cat: "all" };
+  closeModal();
+  state.page = "tasks";
+  renderSidebar();
+  renderPage();
+  toast("任务已创建并进入排队队列", "ok");
+}
+
+/* ==================== 页面 3：任务详情 ==================== */
+const TD_GROUPS = [
+  { key: "exec", label: "会话与轨迹", subs: [["sessions", "Agent 会话"], ["trace", "全链路轨迹"], ["broadcast", "播报板"]] },
+  { key: "topo", label: "态势与资产", subs: [["overview", "任务总览"], ["lineage", "探索链路"], ["topology", "资产与网络拓扑"]] },
+  { key: "vuln", label: "发现与验证", subs: [["findings", "任务发现"], ["evidence", "证据附件"], ["retest", "复测记录"]] },
+  { key: "scope", label: "范围与审批", subs: [["assets", "测试资产"], ["intercept", "拦截审批"], ["review", "收官审核"]] },
+  { key: "deliver", label: "交付", subs: [["files", "工作文件"], ["report", "报告交付"]] }
+];
+
+function renderTaskDetailOpt() {
+  const t = state.tasks.find((x) => x.id === state.activeTaskId) || state.tasks[0];
+  const grp = TD_GROUPS.find((g) => g.key === state.tdGroup) || TD_GROUPS[0];
+  if (!grp.subs.some((s) => s[0] === state.tdSub)) state.tdSub = grp.subs[0][0];
+  const pa = pendingApprovals().length;
+  const terminal = ["done", "failed", "timeout"].includes(t.status);
+  const canArchive = !terminal && t.status === "paused";
+
+  return `
+    <div class="td-header">
+      <div class="td-top">
+        <button class="btn ghost sm" onclick="goPage('tasks')" title="返回任务列表">${icon("arrowLeft", 14)}</button>
+        <h1 style="font-size:15px;font-weight:650;margin:0;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(t.name)}">${esc(t.name)}</h1>
+        <span class="mono muted" style="font-size:11.5px;background:var(--surface-3);padding:2px 6px;border-radius:5px;">${t.id}</span>
+        ${taskStatusBadge(t)}
+        ${ann("UI-05")}
+        <span style="flex:1;"></span>
+        <button class="btn sm" onclick="event.stopPropagation();toggleParamsPop()" aria-expanded="${state.paramsOpen}">${icon("sliders", 14)}运行参数 ▾</button>
+        <button class="btn sm" title="${canArchive ? "归档任务" : terminal ? "终态任务可从列表归档" : "运行中的任务需先暂停才能归档"}" onclick="canArchive ? openConfirmArchiveModal('${t.id}') : toast('归档不可用：运行中的任务必须先暂停', 'warn')" style="${!canArchive ? "opacity:.6;" : ""}">${icon("folder", 14)}归档</button>
+        <button class="btn sm ${!terminal && !t.paused ? "primary" : ""}" ${terminal ? "disabled" : ""} onclick="toggleTaskPause('${t.id}')">${icon(t.paused ? "play" : "pause", 13)}${terminal ? "已结束" : t.paused ? "恢复探索" : "暂停探索"}</button>
+      </div>
+      ${state.paramsOpen ? `<div class="params-pop" onclick="event.stopPropagation()">
+        <div class="params-sec">
+          <div style="font-weight:600;font-size:12px;margin-bottom:6px;">模型配置链</div>
+          <select class="select" style="width:100%;" id="pp-model"><option>claude-sonnet-4-5（当前） · 备用 1 个</option><option>claude-opus-4-6（深度研判）</option></select>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:11px;color:var(--muted);"><span>切换后从下轮 LLM 调用生效</span><button class="btn sm" onclick="toast('模型配置链已更新', 'ok')">保存</button></div>
+        </div>
+        <div class="params-sec">
+          <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Worker 并发（0 = 跟随全局）</div>
+          <div style="display:flex;gap:6px;"><input class="input" type="number" min="0" max="50" value="${t.workers.split("/")[1] || 3}" id="pp-worker" style="flex:1;" /><button class="btn sm" onclick="saveWorkerCount('${t.id}')">保存并发</button></div>
+        </div>
+        <div class="params-sec">
+          <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Engagement 范围标签</div>
+          <div style="display:flex;gap:6px;"><input class="input" value="${esc(t.cat)} · 授权至 2027-06" style="flex:1;" /><button class="btn sm" onclick="toast('Engagement 范围已原子更新', 'ok')">更新</button></div>
+        </div>
+      </div>` : ""}
+      <div class="td-group-bar">
+        ${TD_GROUPS.map((g) => `<button class="td-group-btn ${state.tdGroup === g.key ? "active" : ""}" onclick="setTdGroup('${g.key}')">${g.label}${g.key === "scope" && pa ? `<span class="chip warn" style="height:18px;font-size:10.5px;padding:0 5px;">${pa}</span>` : ""}</button>`).join("")}
+      </div>
+    </div>
+
+    <div class="td-sub-bar">
+      <div class="seg">
+        ${grp.subs.map(([k, label]) => `<button class="${state.tdSub === k ? "active blue" : ""}" onclick="setTdSub('${k}')">${label}</button>`).join("")}
+      </div>
+      <span class="muted" style="font-size:11.5px;">共 ${grp.subs.length} 个子视图，不再与另外 12 个模块挤在一排</span>
+    </div>
+    <div id="td-content">${renderTaskDetailContent(t)}</div>`;
+}
+
+function renderTaskDetailContent(t) {
+  const sub = state.tdSub;
+  if (sub === "sessions") return renderSessionsWorkbench();
+  if (sub === "trace") return renderTraceTimeline();
+  if (sub === "broadcast") return `<div class="card card-body"><b style="font-size:13px;">播报板</b><p class="muted" style="font-size:12px;">Worker 跨会话广播的重要里程碑与防重复通告。过去 1 小时共 4 条关键通告。</p><div class="alert info">worker#3 已在 10.10.20.5 建立立足点，后续 SMB 探测可复用该隧道，请勿重复爆破。</div></div>`;
+  if (sub === "topology") return `<div class="card" style="overflow:hidden;">
+      <div class="card-head"><div class="card-title">资产与网络拓扑 <span class="chip blue">内嵌共享 React Flow 画布（原型联动）</span></div><a href="topology-canvas-prototype.html" target="_blank" rel="noopener" style="font-size:12px;font-weight:500;">新窗口打开完整原型 ${icon("ext", 12)}</a></div>
+      <iframe src="topology-canvas-prototype.html?embed=1" title="内嵌拓扑画布原型" style="width:100%;height:calc(100vh - 285px);min-height:520px;border:0;display:block;background:var(--surface);"></iframe>
+    </div>`;
+  if (sub === "lineage") return renderLineageView();
+  if (sub === "overview") return `<div class="grid-main"><div class="card card-body"><div class="card-title">任务目标与推进</div><p style="font-size:12.5px;line-height:1.7;">${esc(t.desc)}。目标：在授权范围 <span class="mono">${esc(t.target)}</span> 内确认可利用的漏洞链并产出可复核证据。</p><div class="progress-mini" style="max-width:340px;margin-top:12px;"><div class="p-track"><div class="p-bar" style="width:${Math.round(t.met / t.total * 100)}%;"></div></div><span>${t.met}/${t.total}</span></div></div><div class="card card-body"><div class="card-title">覆盖摘要</div><div style="font-size:26px;font-weight:700;margin:8px 0;">68%</div><div class="muted" style="font-size:12px;">范围内资产 42 · 已测 28 · 未测前沿 14</div></div></div>`;
+  if (sub === "findings") return `<div class="card"><div class="card-head"><div class="card-title">本任务发现（与全局发现同一数据源）</div><button class="btn sm" onclick="goPage('findings')">前往全局发现 →</button></div>${miniFindingListHtml()}</div>`;
+  if (sub === "evidence") return `<div class="grid-4">${["登录响应包 · finding:201", "IDOR 对比请求 · finding:205", "终端回显截图 · finding:202", "覆盖边界快照"].map((n, i) => `<div class="card card-body"><div style="height:72px;border-radius:6px;background:var(--surface-3);display:grid;place-items:center;font-family:var(--font-mono);font-size:11px;color:var(--muted);">${["HTTP 302", "HTTP 200", "whoami", "Scope"].map((s) => s)[i]}</div><b style="display:block;margin-top:8px;font-size:12px;">${n}</b><span class="muted" style="font-size:11px;">已绑定证据哈希 · 只读</span></div>`).join("")}</div>`;
+  if (sub === "retest") return `<div class="card"><div class="card-head"><div class="card-title">手动与自动复测</div><button class="btn sm primary" onclick="toast('已创建复测批次：将对选中的 3 条高危发现发送最小复核请求', 'ok')">发起复测</button></div><div class="card-body" style="font-size:12.5px;">✓ XSS (finding:210) 复测通过：原 payload 已无法触发，状态流转为「已处理」。<br><span class="muted" style="font-size:11.5px;">本版复测记录已纳入报告候选证据章节。</span></div></div>`;
+  if (sub === "assets") return `<div class="card card-body"><div class="card-title" style="margin-bottom:8px;">测试范围（Scope）</div><div style="display:flex;gap:6px;flex-wrap:wrap;"><span class="chip blue mono">domain:*.acme.com</span><span class="chip blue mono">cidr:203.0.113.0/28</span><span class="chip warn mono">exclude:blog.acme.com（业务要求排除）</span></div><p class="muted" style="font-size:12px;margin-top:10px;">关联测试资产 42 项 · 范围外连接节点 2 项（只读展示，不会被主动测试）。</p></div>`;
+  if (sub === "intercept") {
+    const list = pendingApprovals();
+    return `<div style="display:flex;flex-direction:column;gap:10px;">${list.length ? list.map((a) => approvalCardHtml(a)).join("") : `<div class="card empty-state"><div class="t">当前没有待处理审批</div><div style="font-size:12px;">可在「会话与轨迹 → Agent 会话」查看已内嵌处理的审批状态。</div></div>`}</div>`;
+  }
+  if (sub === "review") return `<div class="card card-body"><div class="card-title">收官复核闸门</div><div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;"><div>✓ 高危 Finding 已绑定证据流量（4/4）</div><div>✓ 目标侧独立回读核验已完成</div><div style="color:var(--warn);">○ 中危发现复测 1 项待完成</div></div></div>`;
+  if (sub === "files") return `<div class="card tbl-wrap"><table class="tbl"><thead><tr><th>文件名</th><th>类型</th><th>大小</th><th>来源</th><th>操作</th></tr></thead><tbody><tr><td class="mono">subdomains-full.txt</td><td>文本</td><td>14 KB</td><td>subfinder</td><td><button class="btn sm" onclick="toast('已开始下载 subdomains-full.txt（模拟）')">下载</button></td></tr><tr><td class="mono">evidence-pack-202.zip</td><td>压缩包</td><td>2.4 MB</td><td>worker#3</td><td><button class="btn sm" onclick="toast('已开始下载 evidence-pack-202.zip（模拟）')">下载</button></td></tr></tbody></table></div>`;
+  if (sub === "report") return `<div class="card card-body"><div class="card-title">渗透测试报告（DOCX）</div><p class="muted" style="font-size:12.5px;">包含执行摘要、范围与方法、已确认漏洞详情与请求/响应证据、覆盖度附录。复测记录已同步纳入附录。</p><div style="display:flex;align-items:center;gap:8px;margin-top:10px;"><button class="btn primary" id="btn-gen-report" onclick="generateReport(this)">${icon("download", 14)}生成并下载报告</button><span class="muted" style="font-size:11.5px;">仅导出已确认/待处理高危结论，排除误报</span></div></div>`;
+  return "";
+}
+
+function toggleParamsPop() { state.paramsOpen = !state.paramsOpen; renderPage(); }
+document.addEventListener("click", (e) => {
+  if (state.paramsOpen && !e.target.closest(".td-header")) { state.paramsOpen = false; renderPage(); }
+  const colPop = $("#col-pop");
+  if (colPop && !colPop.hidden && !e.target.closest("#col-pop") && !e.target.closest("button.btn")) colPop.hidden = true;
+});
+function saveWorkerCount(id) {
+  const inp = $("#pp-worker");
+  const v = Number(inp?.value);
+  if (!Number.isInteger(v) || v < 0 || v > 50) {
+    inp.style.borderColor = "var(--danger)";
+    toast("并发必须是 0–50 之间的整数（0 = 跟随全局），已在输入框旁给出校验反馈", "warn");
+    return;
+  }
+  state.paramsOpen = false;
+  toast(`Worker 并发已更新为 ${v === 0 ? "跟随全局" : v + " 个固定槽位"}`, "ok");
+  renderPage();
+}
+function setTdGroup(k) {
+  state.tdGroup = k;
+  const g = TD_GROUPS.find((x) => x.key === k);
+  state.tdSub = g.subs[0][0];
+  state.paramsOpen = false;
+  renderPage();
+}
+function setTdSub(s) { state.tdSub = s; state.paramsOpen = false; renderPage(); }
+
+function renderSessionsWorkbench() {
+  const pendingFirst = state.approvals.find((a) => a.id === "ap1");
+  const t1Pending = pendingFirst ? approvalCardHtml(pendingFirst, true) : "";
+  return `<div style="display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:12px;">
+    <div class="card" style="display:flex;flex-direction:column;">
+      <div class="card-head"><div class="card-title">Agent 执行会话 <span class="chip blue">会话流内嵌审批 ${ann("UI-06")}</span></div><div class="seg"><button class="active">全部角色</button><button onclick="toast('已筛选只看主 Agent 决策与人工消息（原型演示）')">主 Agent</button></div></div>
+      <div class="card-body" id="chat-stream" style="display:flex;flex-direction:column;gap:10px;max-height:500px;overflow-y:auto;">
+        <div class="msg-user"><div class="muted" style="font-size:11px;margin-bottom:3px;">任务目标 · 00:12</div>在授权范围 *.acme.com 内深入探测 API 鉴权与后台入口，禁止对 blog.acme.com 发起测试。</div>
+        <div class="msg-agent">
+          <details open style="font-size:12px;"><summary style="cursor:pointer;color:var(--muted);font-weight:600;">Planner 思考摘要 · 已拆解 5 个目标，当前推进第 3 个（点击折叠）</summary><p style="margin:6px 0 0;color:var(--ink-2);">已完成子域枚举与指纹归类，api.acme.com 存在 JWT 鉴权，下一步优先验证越权读取与签名算法弱点，同时并行排查后台默认口令面。</p></details>
+          <div class="tool-card">
+            <div class="tool-head" onclick="toggleToolFold('tool1')"><span class="chip blue mono">Bash</span><span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">curl -s -D- https://api.acme.com/api/v1/orders?id=1002</span><span class="chip ok">200 OK · 0.4s</span><span>${state.openTools.tool1 ? "▾" : "▸"}</span></div>
+            ${state.openTools.tool1 ? `<pre class="code">HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"order_id":1002,"owner":"u_8821","phone":"138****9021","amount":"¥3,280"}</pre>` : ""}
+          </div>
+          <div style="font-size:12px;line-height:1.6;">确认 <b>越权读取订单（IDOR）</b> 成立：用户 A 令牌可读用户 B 订单。已写入结构化漏洞并绑定流量证据（<button class="link-btn mono" style="color:var(--accent);font-weight:500;font-size:12px;" onclick="openFindingDetailModal(205)">finding:205 ↗</button>）。</div>
+          ${t1Pending ? `<div><div style="font-size:11.5px;color:var(--warn);font-weight:600;margin-bottom:4px;">⏸ 执行已在此处挂起，等待人工决策（无需切去其他页签）${ann("UI-04")}</div>${t1Pending}</div>` : `<div class="alert info" style="padding:6px 10px;font-size:11.5px;">✓ 拦截点已获人工放行，Worker 正在继续执行批量探测任务…</div>`}
+          <div class="tool-card">
+            <div class="tool-head" onclick="toggleToolFold('tool2')"><span class="chip blue mono">Bash</span><span class="mono" style="flex:1;">nuclei -u https://api.acme.com -severity medium,high,critical</span><span class="chip warn">● 执行中 8.2s</span><span>${state.openTools.tool2 ? "▾" : "▸"}</span></div>
+            ${state.openTools.tool2 ? `<pre class="code">[INF] Current nuclei version: v3.4.1 (latest)\n[INF] Templates loaded for current scan: 1,482\n[INF] Targets loaded for current scan: 1</pre>` : ""}
+          </div>
+        </div>
+        ${state.sentMessages.map((m) => `<div class="msg-user"><div class="muted" style="font-size:11px;margin-bottom:2px;">admin · 刚刚</div>${esc(m.text)}</div>${m.reply ? `<div class="msg-agent" style="padding:9px 12px;font-size:12.5px;"><span class="chip ok" style="align-self:flex-start;">Planner 已接收</span>${esc(m.reply)}</div>` : ""}`).join("")}
+      </div>
+      <div style="border-top:1px solid var(--line);padding:10px 12px;background:var(--surface-2);border-radius:0 0 10px 10px;">
+        <div style="display:flex;gap:5px;margin-bottom:7px;"><span class="chip outline">@任务目标</span><span class="chip outline">@资产锚点 api.acme.com</span><button class="chip outline" style="cursor:pointer;" onclick="toast('可 @ 探索图节点、历史事实或证据包')">+ 引用上下文</button></div>
+        <div style="display:flex;gap:8px;">
+          <input class="input" id="hint-input" style="flex:1;" placeholder="给主 Agent 下发补充指令、测试账号或方向提示…" ${state.sending ? "disabled" : ""} onkeydown="if(event.key==='Enter')sendHint()" />
+          <button class="btn primary" id="btn-send-hint" ${state.sending ? "disabled" : ""} onclick="sendHint()">${state.sending ? "发送中…" : "发送指令"}</button>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <div class="card card-body">
+        <div class="card-title">运行上下文</div>
+        <div style="font-size:12px;margin-top:8px;display:flex;flex-direction:column;gap:7px;" class="muted"><span>活跃 Worker：<b style="color:var(--ink);">3</b></span><span>队列意图：<b style="color:var(--ink);">14 open · 2 running</b></span><span>本轮预算：<b style="color:var(--ink);">余 38% Token</b></span><span>拦截策略：<b style="color:var(--warn);">Confirm / Danger 需审批</b></span></div>
+      </div>
+      <div class="card card-body">
+        <div class="card-title">快捷指令</div>
+        <div style="display:flex;flex-direction:column;gap:5px;margin-top:8px;">
+          ${["重点复核后台弱口令入口", "暂停对外主动扫描，只做被动分析", "补充测试账号 reader / Reader@123"].map((s) => `<button class="btn sm" style="justify-content:flex-start;white-space:normal;height:auto;padding:6px 8px;text-align:left;" onclick="quickHint('${s}')">${esc(s)}</button>`).join("")}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function toggleToolFold(k) { state.openTools[k] = !state.openTools[k]; renderPage(); }
+function quickHint(text) { const inp = $("#hint-input"); if (inp) inp.value = text; sendHint(); }
+async function sendHint() {
+  if (state.sending) return;
+  const inp = $("#hint-input");
+  const text = (inp?.value || "").trim();
+  if (!text) { toast("请输入指令内容后再发送", "warn"); inp?.focus(); return; }
+  state.sending = true;
+  state.sentMessages.push({ text, reply: null });
+  renderPage();
+  const stream = $("#chat-stream");
+  if (stream) stream.scrollTop = stream.scrollHeight;
+  await delay(650);
+  const last = state.sentMessages[state.sentMessages.length - 1];
+  if (last) last.reply = `已记录人工提示：“${text.slice(0, 36)}”。Planner 将在下一轮唤醒时纳入意图约束（新增意图或调整优先级）。`;
+  state.sending = false;
+  renderPage();
+  const s2 = $("#chat-stream");
+  if (s2) s2.scrollTop = s2.scrollHeight;
+  toast("指令已送达主 Agent 队列", "ok");
+}
+
+function renderTraceTimeline() {
+  return `<div class="card card-body"><div class="card-title" style="margin-bottom:10px;">全 Agent 合并轨迹（按时间排序，支持按 Agent 过滤）</div>${["00:36:12 planner 合并 worker#2 越权证据，提升复核优先级", "00:36:08 worker#2 record_finding(IDOR) 证据硬闸通过", "00:35:54 worker#1 隧道探活心跳正常（延迟 34ms）", "00:35:31 planner 下发意图 #419：验证后台弱口令"].map((x) => `<div style="padding:8px 0;border-bottom:1px solid var(--line);font-size:12.5px;" class="mono">${esc(x)}</div>`).join("")}</div>`;
+}
+
+function renderLineageView() {
+  return `<div class="card card-body">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><div class="card-title">探索链路（事实血缘 DAG）<span class="muted" style="font-weight:400;font-size:12px;margin-left:8px;">与资产归属拓扑分开表达，缩略图不再遮挡节点</span></div><span class="chip outline">只读血缘</span></div>
+    <div style="background:var(--surface-2);border-radius:8px;border:1px solid var(--line);padding:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-x:auto;">
+      ${[["意图 #412<br><span style='color:var(--muted);font-weight:400;'>子域与端口枚举</span>","#eff6ff","#2563eb"],["事实 #901<br><span style='color:var(--muted);font-weight:400;'>api.acme.com 开放 443</span>","#ecfdf5","#059669"],["意图 #419<br><span style='color:var(--muted);font-weight:400;'>JWT 与越权验证</span>","#eff6ff","#2563eb"],["Finding #205<br><span style='color:var(--muted);font-weight:400;'>IDOR 越权（高危）</span>","#fff1f2","#e11d48"]].map(([html, bg, col], i, arr) => `<div style="display:flex;align-items:center;gap:12px;flex:1;"><div style="background:${bg};border:1.5px solid ${col};color:var(--ink);padding:11px 13px;border-radius:9px;font-size:12px;font-weight:600;min-width:148px;" class="mono">${html}</div>${i < arr.length - 1 ? `<span style="color:var(--muted);font-size:18px;">→</span>` : ""}</div>`).join("")}
+    </div>
+    <div class="muted" style="font-size:11.5px;margin-top:10px;">点击节点可高亮完整证据血缘；此视图负责回答「结论怎么来的」，拓扑图负责回答「资产怎么连」。</div>
+  </div>`;
+}
+
+function miniFindingListHtml() {
+  return `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>等级</th><th>标题</th><th>资产</th><th>状态</th><th>操作</th></tr></thead><tbody>${state.findings.filter((f) => f.taskId === state.activeTaskId).map((f) => `<tr><td>${sevBadge(f.severity)}</td><td><button class="link-btn" onclick="openFindingDetailModal(${f.id})">${esc(f.title)}</button></td><td class="mono" style="font-size:11.5px;">${esc(f.ip)}</td><td>${statusBadge(f.status)}</td><td><button class="btn sm" onclick="openFindingDetailModal(${f.id})">详情</button></td></tr>`).join("")}</tbody></table></div>`;
+}
+
+async function generateReport(btn) {
+  btn.disabled = true; btn.textContent = "正在生成并打包证据…";
+  await delay(900);
+  btn.disabled = false; btn.innerHTML = `${icon("download", 14)}生成并下载报告`;
+  toast("DOCX 报告已生成：包含执行摘要、4 条高危证据详情与复测附录（模拟下载）", "ok");
+}
+
+/* 任务详情旧版复刻 */
+function renderTaskDetailLegacy() {
+  const t = state.tasks.find((x) => x.id === state.activeTaskId) || state.tasks[0];
+  const tabs = ["会话", "轨迹", "总览", "探索链路", "播报板", "发现", "证据", "复测", "测试资产", "资产覆盖图", "拦截审批", "审核", "文件", "报告"];
+  return `
+    <div class="card" style="padding:10px 12px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button class="btn ghost sm" onclick="goPage('tasks')">←</button>
+        <b style="font-size:13px;">${esc(t.name)}</b><span class="mono legacy-tiny">${t.id}</span>
+        <button class="btn sm" style="font-size:11px;">🧠 配置 #1</button>
+        <button class="btn sm" style="font-size:11px;">并发 3</button>
+        <button class="btn sm" style="font-size:11px;">Engagement</button>
+        <span class="chip blue" style="font-size:10px;">探索中</span>
+        <span class="chip outline" style="font-size:10px;">收官复核中</span>
+        <button class="btn sm" style="font-size:11px;" onclick="toast('旧版归档禁用只有 hover title，键盘与触屏难发现原因')">归档</button>
+        <button class="btn primary sm" style="font-size:11px;">暂停</button>
+      </div>
+      <div class="legacy-tiny" style="margin:7px 0 10px;">任务目标：在授权范围内寻找高危漏洞并完成证据闭环…（顶栏一排挤了 8 个控件）${ann("UI-05")}</div>
+      <div class="old-scroll"><div class="old-tabs">${tabs.map((x, i) => `<span class="${i === 0 ? "active" : ""}">${x}</span>`).join("")}</div></div>
+      <div class="legacy-tiny" style="margin-top:4px;color:var(--warn);">↑ 共 14 个页签，横向溢出区域被隐藏（右侧的复测/资产/拦截审批/报告需横向滚动才能找到）</div>
+    </div>
+    <div class="card card-body" style="margin-top:12px;">
+      <div class="legacy-tiny" style="margin-bottom:8px;">完整工具输入/输出平铺展示，审批必须手动切到「拦截审批」页签处理 ${ann("UI-06")}</div>
+      ${[1,2,3,4].map((n) => `<div style="border:1px solid var(--line);border-radius:6px;padding:8px;margin-bottom:8px;"><div class="legacy-tiny mono">00:3${n}:1${n} assistant → tool_use Bash (id: call_00${n}x)</div><pre class="code" style="font-size:10px;margin-top:5px;">{"command":"curl -s https://api.acme.com/api/v1/users?page=${n}&size=100 -H 'Authorization: Bearer eyJhbGci...'","timeout":60,"description":"enumerating users"}</pre></div>`).join("")}
+      <div class="approval-inline" style="opacity:.75;"><div style="font-size:11px;font-weight:600;">另有 ${pendingApprovals().length} 条拦截正在别处等待（本页会话流中没有提示）</div><button class="btn sm" onclick="setTdLegacyIntercept()">手动点「拦截审批」处理</button></div>
+    </div>`;
+}
+function setTdLegacyIntercept() {
+  setReviewMode("optimized");
+  state.tdGroup = "scope"; state.tdSub = "intercept";
+  renderPage();
+}
+
+/* ==================== 页面 4：发现列表 ==================== */
+function filteredFindings() {
+  const f = state.fFilter;
+  const q = f.q.trim().toLowerCase();
+  return state.findings.filter((x) => {
+    if (f.sev === "high_plus" && !(x.severity === "critical" || x.severity === "high")) return false;
+    else if (f.sev !== "all" && f.sev !== "high_plus" && x.severity !== f.sev) return false;
+    if (f.status !== "all" && x.status !== f.status) return false;
+    if (f.assetNode !== "all" && x.ip !== f.assetNode && !x.asset.includes(f.assetNode)) return false;
+    if (q && !(`${x.title} ${x.asset} ${x.ip} ${x.task}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function renderFindingsOpt() {
+  const list = filteredFindings();
+  const f = state.fFilter;
+  const stats = [
+    { k: "total", label: "发现总数", val: state.findings.length, color: "var(--ink)" },
+    { k: "pending", label: "待处理", val: state.findings.filter((x) => x.status === "pending").length, color: "var(--warn)" },
+    { k: "critical", label: "严重", val: state.findings.filter((x) => x.severity === "critical").length, color: "var(--critical)" },
+    { k: "high", label: "高危", val: state.findings.filter((x) => x.severity === "high").length, color: "var(--danger)" },
+    { k: "medium", label: "中危", val: state.findings.filter((x) => x.severity === "medium").length, color: "var(--warn)" },
+    { k: "low", label: "低危", val: state.findings.filter((x) => x.severity === "low").length, color: "var(--muted)" }
+  ];
+  const isStatActive = (k) => (k === "total" ? f.sev === "all" && f.status === "all" : k === "pending" ? f.status === "pending" : f.sev === k);
+  const assetNodes = [
+    { id: "all", label: "全部资产" },
+    ...[...new Set(state.findings.map((x) => x.ip))].map((ip) => ({ id: ip, label: ip, sub: state.findings.find((x) => x.ip === ip).asset }))
+  ];
+
+  const rowHtml = (x) => `<tr>
+      <td style="width:32px;"><input type="checkbox" ${state.selectedF.has(x.id) ? "checked" : ""} onchange="toggleFindingSelect(${x.id}, this.checked)" aria-label="选择发现 ${x.id}" /></td>
+      <td>${sevBadge(x.severity)}</td>
+      <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;"><button class="link-btn" onclick="toggleFindingExpand(${x.id})" title="${esc(x.title)}">${esc(x.title)}</button></td>
+      <td>${statusBadge(x.status)}</td>
+      <td class="mono" style="font-size:11.5px;max-width:190px;overflow:hidden;text-overflow:ellipsis;" title="${esc(x.asset)}">${esc(x.asset)}</td>
+      <td class="muted" style="font-size:11.5px;max-width:150px;overflow:hidden;text-overflow:ellipsis;">${esc(x.task)}</td>
+      <td class="muted tabular" style="font-size:11.5px;">${esc(x.time)}</td>
+      <td><button class="btn sm ghost" onclick="toggleFindingExpand(${x.id})">${state.expandedF === x.id ? "收起 ▴" : "展开 ▾"}</button></td>
+    </tr>${state.expandedF === x.id ? renderFindingExpandRow(x) : ""}`;
+
+  let bodyRows = "";
+  if (!list.length) {
+    bodyRows = `<tr><td colspan="8"><div class="empty-state"><div class="t">没有符合条件的发现</div><button class="btn sm primary" onclick="resetFindingFilters()">重置筛选条件</button></div></td></tr>`;
+  } else if (f.view === "task") {
+    const groups = {};
+    list.forEach((x) => { (groups[x.task] ||= []).push(x); });
+    bodyRows = Object.entries(groups).map(([task, items]) => {
+      const collapsed = f.groupCollapsed[task];
+      return `<tr><td colspan="8" style="background:var(--surface-2);height:36px;font-weight:600;font-size:12px;cursor:pointer;" onclick="toggleFindingGroup('${esc(task)}')">${collapsed ? "▸" : "▾"} ${esc(task)} <span class="chip outline" style="margin-left:6px;">${items.length} 条</span></td></tr>${collapsed ? "" : items.map(rowHtml).join("")}`;
+    }).join("");
+  } else {
+    bodyRows = list.map(rowHtml).join("");
+  }
+
+  return `
+    <div class="page-head">
+      <div><h1 class="h1">发现 ${ann("UI-07")}</h1><div class="sub">严重度与处置状态一目了然，统计卡片点击即过滤，行内展开可直接修改</div></div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="openExportFindingsModal()">${icon("download", 14)}导出（${list.length}）</button>
+        <button class="btn danger" onclick="openCleanupFindingsModal()">${icon("trash", 14)}清理</button>
+      </div>
+    </div>
+
+    <div class="grid-6">
+      ${stats.map((s) => `<button class="stat-card ${isStatActive(s.k) ? "active" : ""}" onclick="clickFindingStat('${s.k}')"><div class="stat-label"><span>${s.label}</span>${isStatActive(s.k) && s.k !== "total" ? '<span class="chip blue" style="height:17px;font-size:10px;">筛选中</span>' : ""}</div><div class="stat-val" style="color:${s.color};">${s.val}</div></button>`).join("")}
+    </div>
+
+    <div class="card">
+      <div class="filter-bar">
+        <div class="seg">
+          ${[["all","全部"],["critical","严重"],["high","高危"],["medium","中危"],["low","低危"]].map(([k, l]) => `<button class="${f.sev === k ? "active blue" : ""}" onclick="setFindingSev('${k}')">${l}</button>`).join("")}
+        </div>
+        ${f.sev === "high_plus" ? `<span class="chip blue">严重 + 高危（来自总览跳转）<button class="btn ghost sm" style="height:16px;padding:0 2px;" onclick="setFindingSev('all')">✕</button></span>` : ""}
+        <input class="input" style="width:200px;" placeholder="搜索标题 / 资产 / 任务…" value="${esc(f.q)}" oninput="onFindingQ(this.value)" />
+        <select class="select" onchange="state.fFilter.status=this.value;renderPage()">${[["all","全部状态"],["pending","待处理"],["in_progress","处理中"],["confirmed","已确认"],["resolved","已处理"],["false_positive","误报"]].map(([k, l]) => `<option value="${k}" ${f.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <span style="flex:1;"></span>
+        <div class="seg">${[["flat","全部发现"],["task","按任务分组"],["asset","按资产"]].map(([k, l]) => `<button class="${f.view === k ? "active blue" : ""}" onclick="setFindingView('${k}')">${l}</button>`).join("")}</div>
+      </div>
+      ${(f.assetNode !== "all" || state.selectedF.size > 0) ? `<div style="padding:7px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;font-size:11.5px;background:var(--surface-2);">
+        ${f.assetNode !== "all" ? `<span class="chip blue mono">资产过滤：${esc(f.assetNode)} <button class="btn ghost sm" style="height:16px;padding:0 2px;" onclick="state.fFilter.assetNode='all';renderPage()">✕</button></span>` : ""}
+        ${state.selectedF.size > 0 ? `<span class="chip">已勾选 ${state.selectedF.size} 条</span><button class="btn ghost sm" onclick="state.selectedF.clear();renderPage()">取消勾选</button>` : ""}
+      </div>` : ""}
+      <div style="display:flex;align-items:stretch;">
+        ${f.view === "asset" ? `<div style="width:215px;flex-shrink:0;border-right:1px solid var(--line);padding:9px;background:var(--surface-2);">
+          <div class="muted" style="font-size:11px;font-weight:600;padding:3px 6px;">资产范围树</div>
+          ${assetNodes.map((n) => `<button class="nav-item ${f.assetNode === n.id ? "active" : ""}" style="height:31px;font-size:12px;" onclick="state.fFilter.assetNode='${n.id}';renderPage()"><span class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;">${n.label}</span></button>`).join("")}
+        </div>` : ""}
+        <div class="tbl-wrap" style="flex:1;">
+          <table class="tbl"><thead><tr>
+            <th><input type="checkbox" onchange="selectAllVisibleFindings(this.checked)" ${list.length && list.every((x) => state.selectedF.has(x.id)) ? "checked" : ""} aria-label="全选当前筛选" /></th>
+            <th>等级</th><th>漏洞名称</th><th>处置状态</th><th>资产 / 位置</th><th>所属任务</th><th>发现时间</th><th>展开</th>
+          </tr></thead><tbody>${bodyRows}</tbody></table>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderFindingExpandRow(x) {
+  return `<tr class="expand-f-row"><td colspan="8" style="background:var(--surface-2);height:auto;padding:12px 16px;white-space:normal;">
+    <div style="display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:16px;" class="expand-grid">
+      <div><div style="font-weight:600;font-size:12px;margin-bottom:5px;">证据摘要（硬闸已通过）</div><div style="font-size:12px;line-height:1.6;color:var(--ink-2);">${esc(x.evidence)}</div><div style="display:flex;gap:6px;margin-top:8px;"><button class="btn sm" onclick="openFindingDetailModal(${x.id})">完整 HTTP 证据</button><button class="btn sm" onclick="toast('已提交 finding:${x.id} 复测任务，完成后自动更新状态', 'ok')">发起复测</button></div></div>
+      <div><div style="font-weight:600;font-size:12px;margin-bottom:5px;">请求与响应片段</div><pre class="code" style="border-radius:6px;border:1px solid var(--line);max-height:130px;overflow-y:auto;">${esc(x.http)}</pre></div>
+      <div class="card" style="padding:10px;background:var(--surface);">
+        <div style="font-weight:600;font-size:12px;margin-bottom:7px;">快速编辑（保存后统计卡即时重算）</div>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <label style="font-size:11.5px;color:var(--muted);">严重等级 <select class="select" style="width:100%;margin-top:2px;" id="ef-sev-${x.id}">${Object.entries(SEV_META).map(([k, v]) => `<option value="${k}" ${x.severity === k ? "selected" : ""}>${v.label}</option>`).join("")}</select></label>
+          <label style="font-size:11.5px;color:var(--muted);">处置状态 <select class="select" style="width:100%;margin-top:2px;" id="ef-st-${x.id}">${Object.entries(STATUS_META).map(([k, v]) => `<option value="${k}" ${x.status === k ? "selected" : ""}>${v.label}</option>`).join("")}</select></label>
+          <button class="btn sm primary" style="align-self:flex-end;" onclick="saveFindingInline(${x.id})">保存修改</button>
+        </div>
+      </div>
+    </div>
+  </td></tr>`;
+}
+
+function clickFindingStat(k) {
+  if (k === "total") { state.fFilter.sev = "all"; state.fFilter.status = "all"; }
+  else if (k === "pending") { state.fFilter.status = state.fFilter.status === "pending" ? "all" : "pending"; }
+  else { state.fFilter.sev = state.fFilter.sev === k ? "all" : k; }
+  renderPage();
+}
+function setFindingSev(k) { state.fFilter.sev = k; renderPage(); }
+function onFindingQ(v) { state.fFilter.q = v; renderPage(); const i = $(".filter-bar input.input"); if (i) { i.focus(); i.setSelectionRange(v.length, v.length); } }
+function setFindingView(v) { state.fFilter.view = v; renderPage(); }
+function resetFindingFilters() { state.fFilter = { ...state.fFilter, q: "", sev: "all", status: "all", assetNode: "all" }; renderPage(); }
+function toggleFindingSelect(id, on) { if (on) state.selectedF.add(id); else state.selectedF.delete(id); renderPage(); }
+function selectAllVisibleFindings(on) { filteredFindings().forEach((x) => { if (on) state.selectedF.add(x.id); else state.selectedF.delete(x.id); }); renderPage(); }
+function toggleFindingExpand(id) { state.expandedF = state.expandedF === id ? null : id; renderPage(); }
+function toggleFindingGroup(name) { state.fFilter.groupCollapsed[name] = !state.fFilter.groupCollapsed[name]; renderPage(); }
+function saveFindingInline(id) {
+  const x = state.findings.find((f) => f.id === id);
+  x.severity = $(`#ef-sev-${id}`).value;
+  x.status = $(`#ef-st-${id}`).value;
+  const movedOut = !filteredFindings().some((f) => f.id === id);
+  if (movedOut) state.expandedF = null;
+  renderSidebar();
+  renderPage();
+  toast(`finding:${id} 已更新为「${SEV_META[x.severity].label} · ${STATUS_META[x.status].label}」${movedOut ? "（不再符合当前筛选，已自动收起）" : ""}`, "ok");
+}
+
+function openExportFindingsModal() {
+  const list = filteredFindings();
+  openDialogHtml(`<div class="dlg-head"><div><h3 class="dlg-title">导出安全发现</h3><div class="sub">明确选择导出范围与格式，避免误导出全量敏感数据</div></div><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body">
+      <div class="field"><label>导出范围</label><div style="display:flex;flex-direction:column;gap:6px;">
+        <label style="font-weight:400;font-size:12px;"><input type="radio" name="exp-scope" value="filtered" checked /> 当前筛选结果（<b>${list.length}</b> 条）</label>
+        <label style="font-weight:400;font-size:12px;"><input type="radio" name="exp-scope" value="selected" ${state.selectedF.size ? "" : "disabled"} /> 仅已勾选项（${state.selectedF.size} 条）</label>
+        <label style="font-weight:400;font-size:12px;"><input type="radio" name="exp-scope" value="all" /> 全部发现（${state.findings.length} 条）</label>
+      </div></div>
+      <div class="field"><label>导出格式</label><select class="select" id="exp-fmt" style="width:100%;"><option>Markdown（按漏洞单文件 ZIP）</option><option>CSV（表格汇总）</option><option>JSON（含证据引用与血缘）</option></select></div>
+    </div><div class="dlg-foot"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="closeModal();toast('已按所选范围生成导出包（模拟下载）', 'ok')">开始导出</button></div>`);
+}
+
+function openCleanupFindingsModal() {
+  const list = filteredFindings();
+  openDialogHtml(`<div class="dlg-head"><div><h3 class="dlg-title">清理发现记录（不可撤销）</h3><div class="sub">安全默认值：绝不默认选中「全部」</div></div><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body">
+      <div class="alert warn" style="margin-bottom:12px;">清理仅删除 Finding 记录，不会删除底层证据流量；相关报告版本将标记需要重新生成。</div>
+      <div class="field"><label>清理范围（默认选最窄范围）</label><div style="display:flex;flex-direction:column;gap:7px;">
+        <label style="font-weight:400;font-size:12.5px;"><input type="radio" name="cl-scope" value="selected" checked ${state.selectedF.size ? "" : "disabled"} onchange="updateCleanupBtn()"/> 仅清理已勾选的发现（${state.selectedF.size} 条）</label>
+        <label style="font-weight:400;font-size:12.5px;"><input type="radio" name="cl-scope" value="filtered" ${!state.selectedF.size ? "checked" : ""} onchange="updateCleanupBtn()"/> 清理当前筛选结果（${list.length} 条）</label>
+        <label style="font-weight:400;font-size:12.5px;color:var(--danger);"><input type="radio" name="cl-scope" value="all" onchange="updateCleanupBtn()"/> 危险：清理全部发现（${state.findings.length} 条，含未筛选记录）</label>
+      </div></div>
+      <label style="display:flex;align-items:center;gap:7px;font-size:12px;margin-top:12px;"><input type="checkbox" id="cl-confirm" onchange="updateCleanupBtn()" /> 我已核对上述范围与条数，确认执行清理</label>
+    </div><div class="dlg-foot"><button class="btn" onclick="closeModal()">取消</button><button class="btn danger-solid" id="btn-do-clean" disabled onclick="doCleanupFindings()">确认清理</button></div>`);
+}
+function updateCleanupBtn() {
+  const checkedRadio = $('input[name="cl-scope"]:checked');
+  const btn = $("#btn-do-clean");
+  if (btn) btn.disabled = !$("#cl-confirm")?.checked || !checkedRadio;
+}
+function doCleanupFindings() {
+  const scope = $('input[name="cl-scope"]:checked')?.value;
+  if (scope === "all") {
+    state.findings = [];
+  } else {
+    const targetIds = new Set(scope === "selected" ? [...state.selectedF] : filteredFindings().map((x) => x.id));
+    state.findings = state.findings.filter((x) => !targetIds.has(x.id));
+  }
+  state.selectedF.clear();
+  state.expandedF = null;
+  closeModal();
+  renderSidebar();
+  renderPage();
+  toast("已按确认范围清理发现记录", "ok");
+}
+
+function openFindingDetailModal(id) {
+  const f = state.findings.find((x) => x.id === id);
+  if (!f) { toast("该记录已被清理"); return; }
+  openDialogHtml(`<div class="dlg-head"><div><div style="display:flex;gap:6px;margin-bottom:6px;">${sevBadge(f.severity)}${statusBadge(f.status)}<span class="mono muted" style="font-size:11.5px;">finding:${f.id}</span></div><h3 class="dlg-title">${esc(f.title)}</h3><div class="mono muted" style="font-size:11.5px;margin-top:4px;">${esc(f.asset)} · 任务：${esc(f.task)}</div></div><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body">
+      <p style="margin:0 0 10px;">${esc(f.evidence)}</p>
+      <pre class="code" style="border:1px solid var(--line);border-radius:8px;">${esc(f.http)}</pre>
+      <div style="margin-top:10px;font-size:11.5px;color:var(--muted);">证据血缘：Planner 意图 → Worker 执行 → 目标侧独立回读 → 人工确认；流量 3 条已绑定。</div>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" onclick="closeModal();toast('已跳转流量页并过滤绑定证据（原型演示）')">查看流量</button>
+      <button class="btn" onclick="updateFindingStatusFromModal(${f.id}, 'false_positive')">标记误报</button>
+      <button class="btn primary" onclick="updateFindingStatusFromModal(${f.id}, 'confirmed')">确认有效</button>
+    </div>`);
+}
+function updateFindingStatusFromModal(id, st) {
+  const f = state.findings.find((x) => x.id === id);
+  if (f) f.status = st;
+  renderSidebar();
+  renderPage();
+  openFindingDetailModal(id);
+  toast(`finding:${id} 状态已更新为「${STATUS_META[st].label}」`, "ok");
+}
+
+/* 发现旧版复刻 */
+function renderFindingsLegacy() {
+  const sev = state._legacySev || "all";
+  const list = state.findings.filter((x) => sev === "all" || x.severity === sev);
+  return `
+    <div class="page-head"><div><h1 class="h1" style="font-size:17px;">发现</h1><div class="legacy-tiny">跨任务漏洞清单 · 点击统计卡无反应</div></div><div><button class="btn sm" onclick="openExportFindingsModal()">导出</button> <button class="btn sm danger" onclick="state.selectedF.clear();openCleanupFindingsModal()">清理</button></div></div>
+    <div class="grid-4" style="grid-template-columns:repeat(5,1fr);">
+      ${[["发现总数",state.findings.length,"#0f172a"],["高危",state.findings.filter((x) => x.severity === "high").length,"#ef4444"],["中危",state.findings.filter((x) => x.severity === "medium").length,"#f59e0b"],["低危",state.findings.filter((x) => x.severity === "low").length,"#64748b"],["涉及任务",5,"#0f172a"]].map(([l, v, c]) => `<div class="old-kpi" onclick="toast('旧截图中的统计卡只是展示，点击不会过滤（可对比优化后点击即筛选）')" style="cursor:pointer;"><div class="legacy-tiny">${l}</div><div style="font-size:23px;font-weight:700;color:${c};margin-top:6px;">${v}</div></div>`).join("")}
+    </div>
+    <div class="card">
+      <div style="padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);">
+        <span class="legacy-tiny">严重等级：</span>
+        ${[["all","全部"],["high","高危"],["medium","中危"],["low","低危"]].map(([k, l]) => `<button class="btn sm ${sev === k ? "primary" : ""}" style="height:26px;font-size:11px;" onclick="state._legacySev='${k}';renderPage()">${l}</button>`).join("")}
+        <span class="chip critical" style="font-size:10px;margin-left:auto;">提示：有 4 条「严重」漏洞，但筛选按钮没有「严重」！</span>
+        ${ann("UI-07")}
+      </div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:30px;"><input type="checkbox" /></th><th>严重等级</th><th>漏洞名称</th><th>类别</th><th>资产</th><th>发现时间</th></tr></thead>
+        <tbody>${list.map((x) => `<tr style="height:35px;"><td><input type="checkbox" /></td><td>${sevBadge(x.severity)}</td><td style="font-size:12px;">${esc(x.title)}</td><td class="legacy-tiny">Web 漏洞</td><td class="mono legacy-tiny">${esc(x.ip)}</td><td class="legacy-tiny">${esc(x.time)}</td></tr>`).join("")}</tbody>
+      </table></div>
+    </div>`;
+}
+
+/* ==================== 页面 5：资产列表 ==================== */
+function matchAssetDSL(row, query) {
+  const q = query.trim();
+  if (!q) return true;
+  // 支持多个空格分隔条件
+  return q.split(/\s+/).every((tok) => {
+    const m = tok.match(/^(\w+)(==|~)(.+)$/);
+    if (!m) return (row.label + " " + row.ip + " " + row.services.map((s) => s.port + " " + s.svc + " " + s.title).join(" ")).toLowerCase().includes(tok.toLowerCase());
+    const [, k, op, rawV] = m;
+    const v = rawV.replace(/^["']|["']$/g, "").toLowerCase();
+    const fieldVal = k === "type" ? row.type : k === "ip" ? row.ip : k === "domain" ? row.label : k === "port" ? row.services.map((s) => String(s.port)) : row.label;
+    if (Array.isArray(fieldVal)) return op === "==" ? fieldVal.includes(v) : fieldVal.some((x) => x.includes(v));
+    return op === "==" ? fieldVal.toLowerCase() === v : fieldVal.toLowerCase().includes(v);
+  });
+}
+
+function filteredAssets() {
+  return state.assetRows.filter((r) => {
+    if (state.assetTreeSel === "acme" && r.root !== "acme.com") return false;
+    if (state.assetTreeSel === "cdn" && r.root !== "acme-cdn.net") return false;
+    if (state.assetTreeSel === "cidr" && !r.ip.startsWith("203.0.113.")) return false;
+    return matchAssetDSL(r, state.assetQ);
+  });
+}
+
+function renderAssetsOpt() {
+  const list = filteredAssets();
+  const tree = [
+    ["all", "全部资产", state.assetRows.length],
+    ["acme", "acme.com（主根域）", state.assetRows.filter((r) => r.root === "acme.com").length],
+    ["cdn", "acme-cdn.net（静态域）", state.assetRows.filter((r) => r.root === "acme-cdn.net").length],
+    ["cidr", "203.0.113.0/24", state.assetRows.filter((r) => r.ip.startsWith("203.0.113.")).length]
+  ];
+  return `
+    <div class="page-head">
+      <div><h1 class="h1">资产</h1><div class="sub">支持 DSL 精确语法（输入下方快捷语法试试）或普通关键字模糊匹配</div></div>
+      <div style="display:flex;gap:8px;"><button class="btn" onclick="toast('已触发 ScopeSentry 增量资产同步（原型演示）', 'ok')">${icon("refresh", 14)}同步资产</button><button class="btn primary" onclick="openNewTaskModal()">${icon("plus", 14)}对选中资产建任务</button></div>
+    </div>
+    <div class="card">
+      <div class="card-body" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;gap:8px;align-items:center;">
+          <div style="position:relative;flex:1;">${icon("search", 14)}<input class="input mono" id="asset-dsl-input" style="width:100%;padding-left:30px;font-size:12px;" placeholder='例如 type=="subdomain" 或 port==443 或 domain~api' value="${esc(state.assetQ)}" oninput="state.assetQ=this.value;renderAssetsTableOnly()" /></div>
+          <button class="btn" onclick="state.assetQ='';renderPage()">清除</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);">
+          <span>快捷语法：</span>
+          ${['type=="subdomain"', "port==443", "port==8080", "domain~api", 'type=="ip"'].map((s) => `<button class="chip outline mono" style="cursor:pointer;height:22px;" onclick="setAssetDSL('${s}')">${esc(s)}</button>`).join("")}
+          <span style="margin-left:auto;" id="asset-count-label">匹配 ${list.length} / ${state.assetRows.length} 项资产</span>
+        </div>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:225px minmax(0,1fr);gap:12px;align-items:start;">
+      <div class="card card-body" style="padding:9px;">
+        <div class="muted" style="font-size:11px;font-weight:600;padding:3px 6px 7px;">按企业 / 根域 / 网段浏览</div>
+        ${tree.map(([k, label, cnt]) => `<button class="nav-item ${state.assetTreeSel === k ? "active" : ""}" style="font-size:12px;" onclick="state.assetTreeSel='${k}';renderPage()"><span>${label}</span><span class="muted" style="margin-left:auto;font-size:11px;">${cnt}</span></button>`).join("")}
+      </div>
+      <div class="card" id="asset-table-card">${renderAssetTableInner(list)}</div>
+    </div>`;
+}
+
+function renderAssetTableInner(list) {
+  if (!list.length) return `<div class="empty-state"><div class="t">没有匹配「${esc(state.assetQ || "当前分组")}」的资产</div><div style="font-size:12px;">检查 DSL 语法：支持 ==（精确等于）与 ~（包含），多条件用空格分隔</div><button class="btn sm primary" onclick="state.assetQ='';state.assetTreeSel='all';renderPage()">清除搜索条件</button></div>`;
+  return `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>类型</th><th>资产标识</th><th>IP</th><th>开放服务（点 +N 展开）</th><th>覆盖状态</th><th>漏洞</th><th>操作</th></tr></thead><tbody>
+    ${list.map((r) => {
+      const open = state.assetExpanded.has(r.id);
+      const shownSvcs = open ? r.services : r.services.slice(0, 2);
+      const remain = r.services.length - shownSvcs.length;
+      return `<tr>
+        <td><span class="chip ${r.type === "ip" ? "blue" : "outline"}">${r.type === "ip" ? "IP" : "子域"}</span></td>
+        <td><button class="link-btn mono" style="font-size:12px;" onclick="openAssetDetailModal(${r.id})">${esc(r.label)}</button><div class="muted" style="font-size:11px;">${esc(r.org)}</div></td>
+        <td class="mono" style="font-size:11.5px;">${esc(r.ip)}</td>
+        <td><div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;max-width:280px;padding:5px 0;">
+          ${shownSvcs.map((s) => `<span class="chip mono" title="${esc(s.title || s.svc)}">${s.port} · ${esc(s.svc)}</span>`).join("")}
+          ${remain > 0 ? `<button class="chip blue" style="cursor:pointer;border:0;" onclick="toggleAssetPorts(${r.id})">+${remain}</button>` : open && r.services.length > 2 ? `<button class="chip outline" style="cursor:pointer;border:1px solid var(--line);" onclick="toggleAssetPorts(${r.id})">收起</button>` : ""}
+        </div></td>
+        <td>${r.tested ? `<span style="color:var(--ok);font-size:12px;font-weight:500;">✓ 已测</span>` : `<span class="muted" style="font-size:12px;">○ 未测</span>`}</td>
+        <td>${r.vulns ? `<span class="chip danger">${r.vulns}</span>` : '<span class="muted">0</span>'}</td>
+        <td><button class="btn sm" onclick="openAssetDetailModal(${r.id})">详情</button></td>
+      </tr>`;
+    }).join("")}
+  </tbody></table></div>`;
+}
+
+function renderAssetsTableOnly() {
+  const card = $("#asset-table-card");
+  if (card) card.innerHTML = renderAssetTableInner(filteredAssets());
+  const lbl = $("#asset-count-label");
+  if (lbl) lbl.textContent = `匹配 ${filteredAssets().length} / ${state.assetRows.length} 项资产`;
+}
+function setAssetDSL(s) { state.assetQ = s; renderPage(); }
+function toggleAssetPorts(id) { if (state.assetExpanded.has(id)) state.assetExpanded.delete(id); else state.assetExpanded.add(id); renderAssetsTableOnly(); }
+function openAssetDetailModal(id) {
+  const r = state.assetRows.find((x) => x.id === id);
+  openDialogHtml(`<div class="dlg-head"><div><h3 class="dlg-title mono">${esc(r.label)}</h3><div class="sub">${esc(r.org)} · ${esc(r.root)} · 所属任务：${esc(r.task)}</div></div><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body">
+      <div style="font-weight:600;font-size:12px;margin-bottom:7px;">开放端口与服务（详情抽屉完整展示，不丢弃 services 字段）</div>
+      <div class="tbl-wrap" style="border:1px solid var(--line);border-radius:7px;"><table class="tbl"><thead><tr><th>端口</th><th>协议/服务</th><th>标题</th></tr></thead><tbody>${r.services.map((s) => `<tr><td class="mono">${s.port}</td><td class="mono">${esc(s.svc)}</td><td>${esc(s.title || "—")}</td></tr>`).join("")}</tbody></table></div>
+    </div><div class="dlg-foot"><button class="btn" onclick="closeModal();state.fFilter.q='${esc(r.ip)}';goPage('findings')">查看该资产漏洞</button><a class="btn primary" href="topology-canvas-prototype.html" target="_blank" rel="noopener" onclick="toast('已在新窗口打开拓扑原型，可在搜索框输入该资产 IP 定位')">在拓扑中查看 ↗</a></div>`);
+}
+
+function renderAssetsLegacy() {
+  return `<div class="page-head"><div><h1 class="h1" style="font-size:17px;">资产</h1></div></div><div class="card card-body">
+    <div style="display:flex;justify-content:space-between;"><b style="font-size:12px;">全部资产</b><span class="legacy-tiny">DSL 输入框隐藏在一个图标后面，新用户难以发现</span></div>
+    <div class="tbl-wrap" style="margin-top:10px;"><table class="tbl"><thead><tr><th style="width:40px;"></th><th>名称</th><th>类型</th><th>创建时间</th></tr></thead><tbody><tr><td style="text-align:center;color:#d97706;">▣</td><td style="font-size:12px;">Acme Corp</td><td class="legacy-tiny">公司</td><td class="legacy-tiny">2026-07-31</td></tr></tbody></table></div>
+    <div style="height:300px;display:flex;align-items:center;justify-content:center;" class="legacy-tiny">截图实拍：只有 1 行公司分组时，整个大卡片剩余 70% 都是空白（点行也不会展开主机列表）${ann("UI-09")}</div>
+  </div>`;
+}
+
+/* ==================== 页面 6：内网作战（嵌入拓扑原型联动） ==================== */
+const INTRA_SESSIONS = [
+  { id: "s1", type: "WebShell", host: "web-01", ip: "203.0.113.10", url: "https://203.0.113.10/uploads/shell.php", status: "存活", beat: "12 秒前", task: "t1" },
+  { id: "s2", type: "C2 Beacon", host: "jump-01", ip: "10.10.20.5", url: "smb://10.10.20.5/beacon", status: "存活", beat: "8 秒前", task: "t2" },
+  { id: "s3", type: "WebShell", host: "jump-01", ip: "10.10.20.5", url: "http://10.10.20.5/api/v.jsp", status: "存活", beat: "24 秒前", task: "t2" },
+  { id: "s4", type: "SSH 隧道", host: "app-prod-01", ip: "10.10.99.12", url: "ssh://10.10.99.12:22", status: "存活", beat: "19 秒前", task: "t2" },
+  { id: "s5", type: "WebShell", host: "db-core-01", ip: "10.10.99.23", url: "mssql://10.10.99.23:1433", status: "存活", beat: "41 秒前", task: "t2" }
+];
+
+function renderIntranetOpt() {
+  return `
+    <div class="page-head">
+      <div><h1 class="h1">内网作战 ${ann("UI-12")}</h1><div class="sub">上半屏统一拓扑画布，下半屏会话/隧道/凭据台账 · 点击图节点先开预览，确认后再过滤台账</div></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <span class="chip ok lg">存活会话 7</span><span class="chip blue lg">隧道 6</span><span class="chip outline lg">凭据 12</span>
+        <select class="select" onchange="state.intraTaskFilter=this.value;renderIntraLedgerOnly()"><option value="all">全部任务</option><option value="t1" ${state.intraTaskFilter === "t1" ? "selected" : ""}>Acme 外部渗透</option><option value="t2" ${state.intraTaskFilter === "t2" ? "selected" : ""}>内网横向评估</option></select>
+      </div>
+    </div>
+
+    <div id="intra-filter-slot">${renderIntraHostFilterChip()}</div>
+
+    <div class="card" style="overflow:hidden;">
+      <div class="card-head">
+        <div class="card-title">内网穿透与隧道拓扑 <span class="chip blue">统一 React Flow · 真实中继链</span></div>
+        <div style="display:flex;gap:8px;align-items:center;"><span class="muted" style="font-size:11.5px;">提示：在图中点任意主机 → 右侧详情点「过滤下方会话」</span><a href="topology-canvas-prototype.html" target="_blank" rel="noopener" style="font-size:12px;font-weight:600;">独立窗口 ↗</a></div>
+      </div>
+      <iframe id="intra-topo-frame" src="topology-canvas-prototype.html?embed=1&mode=intranet" title="内网拓扑工作台" style="width:100%;height:540px;border:0;display:block;background:var(--surface);"></iframe>
+    </div>
+
+    <div id="intra-ledger-section">${renderIntraLedgerInner()}</div>`;
+}
+
+function renderIntraHostFilterChip() {
+  const f = state.intraHostFilter;
+  if (!f) return "";
+  return `<div class="alert info" style="padding:7px 12px;">${icon("search", 14)}<span>会话台账当前按主机过滤：<b class="mono">${esc(f.label)}</b>（<span class="mono">${esc(f.ip)}</span>）· 拓扑视图与画布选择保持不变</span><span style="flex:1;"></span><button class="btn sm" onclick="clearIntraHostFilter()">清除主机过滤 ✕</button></div>`;
+}
+
+function renderIntraLedgerInner() {
+  let sessions = INTRA_SESSIONS;
+  if (state.intraTaskFilter !== "all") sessions = sessions.filter((s) => s.task === state.intraTaskFilter);
+  if (state.intraHostFilter) sessions = sessions.filter((s) => s.ip === state.intraHostFilter.ip || s.host === state.intraHostFilter.label);
+
+  let inner = "";
+  if (state.intraTab === "sessions") {
+    inner = `<table class="tbl"><thead><tr><th>类型</th><th>主机</th><th>连接地址</th><th>状态</th><th>最近心跳</th><th>操作</th></tr></thead><tbody>${sessions.length ? sessions.map((s) => `<tr><td><span class="chip blue">${s.type}</span></td><td><b>${esc(s.host)}</b><div class="mono muted" style="font-size:11px;">${esc(s.ip)}</div></td><td class="mono" style="font-size:11.5px;">${esc(s.url)}</td><td><span class="badge-tone green">存活</span></td><td class="tabular muted" style="font-size:11.5px;">${s.beat}</td><td><button class="btn sm primary" onclick="openSessionSimModal('${esc(s.host)}','${esc(s.ip)}')">进入工作台</button></td></tr>`).join("") : `<tr><td colspan="6"><div class="empty-state"><div class="t">当前过滤条件下没有存活会话</div><button class="btn sm" onclick="clearIntraHostFilter();state.intraTaskFilter='all';renderPage()">清除全部过滤</button></div></td></tr>`}</tbody></table>`;
+  } else if (state.intraTab === "tunnels") {
+    inner = `<table class="tbl"><thead><tr><th>隧道类型</th><th>源 → 目标</th><th>监听/转发</th><th>状态</th><th>操作</th></tr></thead><tbody><tr><td>SOCKS5</td><td>平台 → web-01</td><td class="mono">127.0.0.1:20001</td><td><span class="badge-tone green">存活</span></td><td><button class="btn sm" onclick="toast('已复制代理连接串 socks5://127.0.0.1:20001')">复制代理</button></td></tr><tr><td>端口转发</td><td>jump-01 → db-core-01:1433</td><td class="mono">13389 → 1433</td><td><span class="badge-tone green">存活</span></td><td><button class="btn sm" onclick="toast('隧道详情：经由会话 s2 中继（原型演示）')">详情</button></td></tr></tbody></table>`;
+  } else {
+    inner = `<table class="tbl"><thead><tr><th>类型</th><th>账号</th><th>来源资产</th><th>可信域</th><th>操作</th></tr></thead><tbody><tr><td>密码</td><td class="mono">CORP\\opsadmin</td><td class="mono">web-01</td><td>corp.local</td><td><button class="btn sm" onclick="toast('凭据已加入授权保险库视图（原型演示）')">查看权限</button></td></tr></tbody></table>`;
+  }
+  return `<div class="card">
+    <div class="card-head" style="padding-top:8px;padding-bottom:8px;">
+      <div class="seg">${[["sessions","会话"],["tunnels","隧道"],["creds","凭据"]].map(([k, l]) => `<button class="${state.intraTab === k ? "active blue" : ""}" onclick="setIntraTab('${k}')">${l}</button>`).join("")}</div>
+      <span class="muted" style="font-size:11.5px;">下方台账支持 10 秒自动轮询（隐藏页签时暂停）</span>
+    </div>
+    <div class="tbl-wrap">${inner}</div>
+  </div>`;
+}
+
+function setIntraTab(k) { state.intraTab = k; renderIntraLedgerOnly(); }
+function clearIntraHostFilter() {
+  state.intraHostFilter = null;
+  if (state.page === "intranet") {
+    $("#intra-filter-slot").innerHTML = renderIntraHostFilterChip();
+    renderIntraLedgerOnly();
+  } else renderPage();
+}
+function renderIntraLedgerOnly() {
+  const sec = $("#intra-ledger-section");
+  if (sec) sec.innerHTML = renderIntraLedgerInner();
+  const slot = $("#intra-filter-slot");
+  if (slot) slot.innerHTML = renderIntraHostFilterChip();
+}
+
+window.addEventListener("message", (e) => {
+  const d = e.data;
+  if (d && d.type === "ghoul:filter-host" && state.page === "intranet") {
+    state.intraHostFilter = { ip: d.ip, label: d.label };
+    state.intraTab = "sessions";
+    // 只局部刷新台账与 Chip，不重挂载上方 iframe，保留拓扑画布里刚选中的节点和缩放视角
+    renderIntraLedgerOnly();
+    toast(`会话台账已按 ${d.label} 过滤（拓扑画布未重载）`, "ok");
+  }
+});
+
+function openSessionSimModal(host, ip) {
+  openDialogHtml(`<div class="dlg-head"><div><h3 class="dlg-title">会话工作台 · ${esc(host)}</h3><div class="sub mono">${esc(ip)} · 只读模拟终端</div></div><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body"><pre class="code" style="background:#0f172a;color:#cbd5e1;border-color:#1e293b;">$ whoami\nnt authority\\system\n\n$ ipconfig\nIPv4: ${esc(ip)}</pre><div style="display:flex;gap:6px;margin-top:8px;"><input class="input mono" style="flex:1;" value="whoami" /><button class="btn sm" onclick="toast('模拟执行完成：输出已追加到终端记录', 'ok')">执行（模拟）</button></div></div>
+    <div class="dlg-foot"><button class="btn" onclick="closeModal()">关闭</button></div>`);
+}
+
+function renderIntranetLegacy() {
+  return `
+    <div class="page-head"><div><h1 class="h1" style="font-size:17px;">内网作战</h1></div><div style="display:flex;gap:6px;"><span class="chip outline">会话 5/5</span><span class="chip outline">隧道 6</span><span class="chip outline">凭据 12</span><button class="btn sm">全部任务 ▾</button><button class="btn sm">刷新</button></div></div>
+    <div class="card" style="position:relative;overflow:hidden;height:300px;background:#f0f2f7;color:#334155;">
+      <!-- 复刻旧版 G6 力导图：浅底硬编码 + 左上大图例 + 径向散点 -->
+      <svg width="100%" height="100%" viewBox="0 0 1000 300" preserveAspectRatio="xMidYMid slice">
+        <g stroke="#cbd5e1" stroke-width="1.5"><line x1="500" y1="150" x2="330" y2="90"/><line x1="500" y1="150" x2="640" y2="80"/><line x1="500" y1="150" x2="700" y2="200"/><line x1="500" y1="150" x2="380" y2="230"/><line x1="640" y1="80" x2="820" y2="120"/><line x1="700" y1="200" x2="850" y2="240"/></g>
+        <circle cx="500" cy="150" r="24" fill="#475569"/><text x="500" y="185" text-anchor="middle" font-size="12" fill="#475569">平台自身</text>
+        ${[[330,90,"#3b82f6"],[640,80,"#f59e0b"],[700,200,"#10b981"],[380,230,"#8b5cf6"],[820,120,"#06b6d4"],[850,240,"#f43f5e"]].map(([x,y,c], i) => `<circle cx="${x}" cy="${y}" r="16" fill="${c}" stroke="${i < 4 ? "#059669" : "#fff"}" stroke-width="3"/><text x="${x}" y="${y + 30}" text-anchor="middle" font-size="11" fill="#475569">10.10.x.${i + 2}</text>`).join("")}
+      </svg>
+      <div style="position:absolute;top:12px;left:12px;background:rgba(255,255,255,.94);color:#334155;border:1px solid #e2e8f0;border-radius:8px;padding:10px;width:270px;font-size:11px;box-shadow:0 2px 6px rgba(0,0,0,.06);">
+        <div style="display:flex;justify-content:space-between;"><span>主机 <b>7</b> · 存活链路 <b style="color:#059669;">5</b></span><span>↻</span></div>
+        <div style="margin-top:6px;">● DMZ　● 办公网　● 生产网</div>
+        <div style="margin-top:5px;padding-top:5px;border-top:1px solid #e2e8f0;">● 有存活会话　● 平台自身　— 存活隧道</div>
+        <div style="margin-top:5px;color:#94a3b8;font-size:10px;">力导向布局，可拖拽节点、滚轮缩放；点击主机节点可在下方「会话」页签中过滤该主机的会话。</div>
+      </div>
+      ${state.theme === "dark" ? `<div style="position:absolute;top:10px;right:10px;background:#7f1d1d;color:#fecaca;padding:4px 8px;border-radius:5px;font-size:11px;">暗色模式下画布仍是写死的 #f0f2f7 浅色底（UI-10）</div>` : ""}
+    </div>
+    <div class="card card-body" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;">
+      <span class="muted" style="font-size:12px;">旧版问题：单击上方任意圆点 → 页面直接跳去过滤下方会话，图上没有任何节点预览，用户失去拓扑上下文 ${ann("UI-12")}</span>
+      <button class="btn sm" onclick="state.intraTab='sessions';toast('旧版：点击圆点后毫无预览，直接跳到了会话过滤，过滤条件也不在当前视野顶部', 'warn')">模拟点击圆点跳 Tab</button>
+    </div>`;
+}
+
+/* ==================== 通用弹窗 / 命令面板 / 路线图 ==================== */
+const modalEl = $("#modal");
+function openDialogHtml(html, wide = false) {
+  modalEl.classList.toggle("wide", wide);
+  modalEl.dataset.kind = "generic";
+  modalEl.innerHTML = html;
+  if (!modalEl.open) modalEl.showModal();
+}
+function closeModal() { if (modalEl.open) modalEl.close(); }
+modalEl.addEventListener("click", (e) => { if (e.target === modalEl) modalEl.close(); });
+
+const COMMANDS = [
+  { label: "跳转到：总览（态势仪表盘）", run: () => goPage("dashboard") },
+  { label: "跳转到：任务列表", run: () => goPage("tasks") },
+  { label: "新建渗透测试任务", run: () => openNewTaskModal() },
+  { label: "跳转到：发现（漏洞列表）", run: () => goPage("findings") },
+  { label: "跳转到：资产（DSL 搜索）", run: () => goPage("assets") },
+  { label: "跳转到：内网作战（内嵌拓扑）", run: () => goPage("intranet") },
+  { label: "处理待处理拦截审批", run: () => openApprovalsModal() },
+  { label: "打开任务详情：Acme 官网与后台外部渗透", run: () => openTaskDetail("t1") },
+  { label: "切换浅色 / 深色主题", run: () => toggleTheme() },
+  { label: "切换优化标注显示", run: () => toggleAnnotations() },
+  { label: "打开独立拓扑画布原型（新窗口）", run: () => window.open("topology-canvas-prototype.html", "_blank") }
+];
+
+function openCommandPalette() {
+  openDialogHtml(`<div class="dlg-body" style="padding-top:12px;">
+    <div style="position:relative;"><input class="input" id="cmd-input" style="width:100%;height:36px;padding-left:32px;font-size:13px;" placeholder="输入页面名、动作或快捷键关键词…" value="" oninput="renderCmdItems(this.value)" autocomplete="off" /></div>
+    <div id="cmd-list" style="margin-top:9px;display:flex;flex-direction:column;gap:2px;"></div>
+    <div class="muted" style="font-size:11px;margin-top:10px;display:flex;justify-content:space-between;"><span>Enter 执行第一项 · Esc 关闭</span><span class="mono">Ctrl K</span></div>
+  </div>`, false);
+  renderCmdItems("");
+  setTimeout(() => $("#cmd-input")?.focus(), 30);
+  $("#cmd-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { const first = $("#cmd-list .cmd-item"); if (first) first.click(); }
+  });
+}
+function renderCmdItems(q) {
+  const list = COMMANDS.filter((c) => c.label.toLowerCase().includes(q.trim().toLowerCase()));
+  const box = $("#cmd-list");
+  if (!box) return;
+  box.innerHTML = list.length ? list.map((c) => `<div class="cmd-item" data-cmd-label="${esc(c.label)}">${icon("search", 13)}<span>${esc(c.label)}</span></div>`).join("") : `<div class="muted" style="padding:14px;font-size:12px;text-align:center;">没有匹配的页面或动作</div>`;
+  $$(".cmd-item", box).forEach((el) => {
+    el.onclick = () => {
+      const c = COMMANDS.find((x) => x.label === el.dataset.cmdLabel);
+      closeModal();
+      if (c) c.run();
+    };
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if (modalEl.open) closeModal();
+    openCommandPalette();
+  }
+});
+
+function openRoadmapModal() {
+  openDialogHtml(`<div class="dlg-head"><div><h3 class="dlg-title">UI 优化推进路线（P0–P2）</h3><div class="sub">对应文档 docs/plans/ui-ux-and-docs-optimization.md 第四部分</div></div><button class="btn ghost icon sm" onclick="closeModal()">${icon("x")}</button></div>
+    <div class="dlg-body">
+      <div class="tbl-wrap" style="border:1px solid var(--line);border-radius:8px;">
+        <table class="tbl"><thead><tr><th>批次</th><th>包含内容</th><th>关联标注</th></tr></thead><tbody>
+          <tr><td><span class="badge-tone red">第一批 P0</span></td><td>Token 降级与待审批前置、流量口径修正、侧栏分组与统一命名、任务详情 5 组页签</td><td class="mono" style="font-size:11px;">UI-01 · 02 · 05</td></tr>
+          <tr><td><span class="badge-tone amber">第二批 P1</span></td><td>断连快照提示、全局审批状态联动、发现页同源筛选、安全清理/导出、表格列显隐与空态</td><td class="mono" style="font-size:11px;">UI-03 · 04 · 06 · 07 · 08 · 09</td></tr>
+          <tr><td><span class="badge-tone blue">第三批 P1</span></td><td>拓扑迁移 React Flow（见专门方案 4 个 PR），接入任务页与全局内网页，淘汰 G6</td><td class="mono" style="font-size:11px;">UI-12</td></tr>
+          <tr><td><span class="badge-tone slate">第四批 P1/P2</span></td><td>字号与对比度全量验收、Ctrl K 命令面板、皮肤收敛、README 重写与 8–10 张脚本化重拍截图</td><td class="mono" style="font-size:11px;">UI-10 · 11 + README</td></tr>
+        </tbody></table>
+      </div>
+      <div class="alert info" style="margin-top:12px;">建议先在「现状复刻对比」模式下走一遍核心流程，再切回「优化后方案」对照标注逐项确认设计取舍。</div>
+    </div><div class="dlg-foot"><button class="btn primary" onclick="closeModal()">开始对照评审</button></div>`, true);
+}
+
+/* Toast */
+function toast(msg, type = "") {
+  const box = $("#toast-box");
+  while (box.children.length >= 3) box.firstElementChild.remove();
+  const el = document.createElement("div");
+  el.className = "toast " + type;
+  el.innerHTML = `<span>${type === "ok" ? "✓" : type === "warn" ? "⚠" : "•"}</span><span>${esc(msg)}</span>`;
+  box.appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .25s"; setTimeout(() => el.remove(), 260); }, 2800);
+}
+
+/* 初始化 */
+renderAllChrome();
+renderPage();
+</script>
+</body>
+</html>
